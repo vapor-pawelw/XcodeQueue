@@ -52,10 +52,11 @@ banner. The last good state stays visible during a failure.
   (`xq clean --json`) and estimated bytes. `--apply` runs only after an explicit
   confirmation of that preview. The CLI stays authoritative for refusals.
 
-## Interface assumptions (not fixed by XQ-01)
+## CLI compatibility
 
-The foundation fixtures cover only status JSON. The GUI assumes the following,
-to confirm in XQ-10, XQ-15 and XQ-17:
+The [shared CLI contract](../docs/work-items/contract.md) defines status,
+logs, control commands and the cleanup report. The live-binary smoke test
+after XQ-17 verifies these interfaces together.
 
 - `xq logs JOB --tail N` writes plain text to stdout.
 - `xq clean [--apply] --json` writes

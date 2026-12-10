@@ -65,6 +65,17 @@ compose them at the CLI entry point. The numbered work items refine
   exposes status and specific controls. Capture logs in private bounded files, avoid
   recording credentials or the environment in state, and document that child output
   can itself contain sensitive data. Preserve existing Bazel settings.
+- The CLI selects the repository from its current working directory. `xq logs`
+  writes its bounded tail as plain text to stdout. Command refusals exit nonzero
+  with an actionable diagnostic on stderr. GUI controls use the exit status to
+  determine whether the CLI accepted the request.
+- `xq clean [--apply] --json` reports `schema_version` (currently `1`),
+  `applied` (whether cleanup ran), `estimated_bytes`, `entries` (an array with
+  `path`, `bytes` and `kind`) and `failures` (an array with `path` and `message`).
+  Estimates count bytes before deletion. Emit both arrays even when empty. A
+  refusal before cleanup exits nonzero with a diagnostic. When apply returns a
+  report with per-path failures, emit the JSON report and describe the failures
+  on stderr with a nonzero exit status.
 
 ## Agent boundary
 
