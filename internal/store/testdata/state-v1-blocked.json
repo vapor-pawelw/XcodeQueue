@@ -1,0 +1,64 @@
+{
+  "format": "xcodequeue-state",
+  "version": 1,
+  "revision": 3,
+  "next_sequence": 2,
+  "registration": {
+    "repository_id": "example-repo",
+    "git_common_dir": "/Users/example/repos/app/.git",
+    "main_worktree": "/Users/example/repos/app",
+    "state_dir": "/Users/example/.local/state/xcodequeue/example-repo",
+    "builder_mode": "main_worktree",
+    "builder_path": "/Users/example/repos/app"
+  },
+  "paused": true,
+  "checkout_verified": false,
+  "block": {
+    "token": "lease-1",
+    "diagnostic": {
+      "code": "unsafe_restore",
+      "message": "The original branch moved while the job was active.",
+      "hint": "Inspect the builder checkout, then run xq recover."
+    },
+    "active": {
+      "token": "lease-1",
+      "job_id": "job-01",
+      "journal": {
+        "saved_checkout": {
+          "commit": "fedcba9876543210fedcba9876543210fedcba98",
+          "branch_ref": "refs/heads/main"
+        },
+        "stage_started": true,
+        "launch_pending": true,
+        "process_stopped": false
+      }
+    }
+  },
+  "jobs": [
+    {
+      "id": "job-01",
+      "sequence": 1,
+      "request": {
+        "worktree": "/Users/example/worktrees/queue",
+        "working_dir": ".",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "branch": "feature/queue",
+        "argv": [
+          "xcodebuild",
+          "test"
+        ],
+        "wait_timeout_ns": 0,
+        "run_timeout_ns": 0
+      },
+      "outcome": "cancelled",
+      "admitted_at": "2026-01-15T10:00:00Z",
+      "claimed_at": "2026-01-15T10:00:02Z",
+      "finished_at": "2026-01-15T10:00:31Z",
+      "cancel_requested_at": "2026-01-15T10:00:20Z",
+      "diagnostic": {
+        "code": "launch_unverified",
+        "message": "The worker stopped before the launch was confirmed."
+      }
+    }
+  ]
+}

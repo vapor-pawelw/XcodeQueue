@@ -1,0 +1,426 @@
+package store
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+)
+
+// The on-disk format is versioned independently of the CLI status JSON.
+// Version 1 is the only supported version. A change that older readers
+// cannot interpret strictly must increase StateVersion.
+const (
+	StateFormat  = "xcodequeue-state"
+	StateVersion = 1
+)
+
+const corruptHint = "The file was left unchanged. Run xq doctor, confirm no build " +
+	"process is still running, then restore the file from a backup or move it " +
+	"aside and run xq init. Moving it aside discards queue history and recovery evidence."
+
+// StateError reports state that cannot be used safely. It wraps
+// ports.ErrInvalidState, so callers can match it with errors.Is.
+type StateError struct {
+	Path   string
+	Reason string
+	Hint   string
+}
+
+func (e *StateError) Error() string {
+	msg := ports.ErrInvalidState.Error()
+	if e.Path != "" {
+		msg += ": " + e.Path
+	}
+	msg += ": " + e.Reason
+	if e.Hint != "" {
+		msg += ". " + e.Hint
+	}
+	return msg
+}
+
+func (e *StateError) Unwrap() error { return ports.ErrInvalidState }
+
+func corrupt(format string, args ...any) error {
+	return &StateError{Reason: fmt.Sprintf(format, args...), Hint: corruptHint}
+}
+
+// state is the in-memory form of one committed revision.
+type state struct {
+	revision     uint64
+	nextSequence uint64
+	snap         model.QueueSnapshot
+}
+
+type stateDoc struct {
+	Format           string          `json:"format"`
+	Version          int             `json:"version"`
+	Revision         uint64          `json:"revision"`
+	NextSequence     uint64          `json:"next_sequence"`
+	Registration     registrationDoc `json:"registration"`
+	Paused           bool            `json:"paused"`
+	CheckoutVerified bool            `json:"checkout_verified"`
+	Active           *leaseDoc       `json:"active,omitempty"`
+	Maintenance      *maintenanceDoc `json:"maintenance,omitempty"`
+	Block            *blockDoc       `json:"block,omitempty"`
+	Jobs             []jobDoc        `json:"jobs"`
+}
+
+type registrationDoc struct {
+	RepositoryID string `json:"repository_id"`
+	GitCommonDir string `json:"git_common_dir"`
+	MainWorktree string `json:"main_worktree"`
+	StateDir     string `json:"state_dir"`
+	BuilderMode  string `json:"builder_mode"`
+	BuilderPath  string `json:"builder_path"`
+}
+
+type jobDoc struct {
+	ID                string               `json:"id"`
+	Sequence          uint64               `json:"sequence"`
+	Request           requestDoc           `json:"request"`
+	Phase             string               `json:"phase,omitempty"`
+	Outcome           string               `json:"outcome,omitempty"`
+	AdmittedAt        time.Time            `json:"admitted_at"`
+	ClaimedAt         *time.Time           `json:"claimed_at,omitempty"`
+	StartedAt         *time.Time           `json:"started_at,omitempty"`
+	ExitedAt          *time.Time           `json:"exited_at,omitempty"`
+	FinishedAt        *time.Time           `json:"finished_at,omitempty"`
+	LastOutputAt      *time.Time           `json:"last_output_at,omitempty"`
+	CancelRequestedAt *time.Time           `json:"cancel_requested_at,omitempty"`
+	ExitCode          *int                 `json:"exit_code,omitempty"`
+	Diagnostic        *diagnosticDoc       `json:"diagnostic,omitempty"`
+	AssetDiagnostics  []assetDiagnosticDoc `json:"asset_diagnostics,omitempty"`
+}
+
+type requestDoc struct {
+	RequestID     string   `json:"request_id,omitempty"`
+	Worktree      string   `json:"worktree"`
+	WorkingDir    string   `json:"working_dir"`
+	Commit        string   `json:"commit"`
+	Branch        string   `json:"branch"`
+	Argv          []string `json:"argv"`
+	WaitTimeoutNS int64    `json:"wait_timeout_ns"`
+	RunTimeoutNS  int64    `json:"run_timeout_ns"`
+}
+
+type diagnosticDoc struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Hint    string `json:"hint,omitempty"`
+}
+
+type assetDiagnosticDoc struct {
+	Path     string `json:"path"`
+	ObjectID string `json:"object_id"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Hint     string `json:"hint,omitempty"`
+}
+
+type leaseDoc struct {
+	Token   string     `json:"token"`
+	JobID   string     `json:"job_id"`
+	Journal journalDoc `json:"journal"`
+}
+
+type journalDoc struct {
+	SavedCheckout  *savedCheckoutDoc `json:"saved_checkout,omitempty"`
+	StageStarted   bool              `json:"stage_started"`
+	LaunchPending  bool              `json:"launch_pending"`
+	Process        *processDoc       `json:"process,omitempty"`
+	ProcessStopped bool              `json:"process_stopped"`
+}
+
+type savedCheckoutDoc struct {
+	Commit    string `json:"commit"`
+	BranchRef string `json:"branch_ref"`
+}
+
+type processDoc struct {
+	PID     int    `json:"pid"`
+	GroupID int    `json:"group_id"`
+	StartID string `json:"start_id"`
+}
+
+type maintenanceDoc struct {
+	Token string     `json:"token"`
+	Owner processDoc `json:"owner"`
+}
+
+type blockDoc struct {
+	Token       string          `json:"token"`
+	Diagnostic  diagnosticDoc   `json:"diagnostic"`
+	Active      *leaseDoc       `json:"active,omitempty"`
+	Maintenance *maintenanceDoc `json:"maintenance,omitempty"`
+}
+
+func encodeState(st *state) ([]byte, error) {
+	if err := validateState(st); err != nil {
+		// Never persist a state that this package would refuse to load.
+		return nil, fmt.Errorf("refusing to write: %w", err)
+	}
+	s := &st.snap
+	doc := stateDoc{
+		Format:       StateFormat,
+		Version:      StateVersion,
+		Revision:     st.revision,
+		NextSequence: st.nextSequence,
+		Registration: registrationDoc{
+			RepositoryID: s.Registration.Repository.ID,
+			GitCommonDir: s.Registration.Repository.GitCommonDir,
+			MainWorktree: s.Registration.Repository.MainWorktree,
+			StateDir:     s.Registration.Repository.StateDir,
+			BuilderMode:  string(s.Registration.Builder.Mode),
+			BuilderPath:  s.Registration.Builder.Path,
+		},
+		Paused:           s.Paused,
+		CheckoutVerified: s.CheckoutVerified,
+		Active:           leaseToDoc(s.Active),
+		Maintenance:      maintenanceToDoc(s.Maintenance),
+		Jobs:             make([]jobDoc, 0, len(s.Jobs)),
+	}
+	if b := s.Block; b != nil {
+		doc.Block = &blockDoc{
+			Token:       b.Token,
+			Diagnostic:  diagnosticDoc(b.Diagnostic),
+			Active:      leaseToDoc(b.Active),
+			Maintenance: maintenanceToDoc(b.Maintenance),
+		}
+	}
+	for i := range s.Jobs {
+		doc.Jobs = append(doc.Jobs, jobToDoc(&s.Jobs[i]))
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func decodeState(data []byte) (*state, error) {
+	var probe struct {
+		Format  *string `json:"format"`
+		Version *int    `json:"version"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return nil, corrupt("the state file is not valid JSON (%v)", err)
+	}
+	if probe.Format == nil || *probe.Format != StateFormat {
+		return nil, corrupt("the file is not XcodeQueue state (missing or unexpected format marker)")
+	}
+	switch {
+	case probe.Version == nil:
+		return nil, corrupt("the state file has no version")
+	case *probe.Version > StateVersion:
+		return nil, &StateError{
+			Reason: fmt.Sprintf("state version %d is newer than supported version %d", *probe.Version, StateVersion),
+			Hint:   "The file was left unchanged. Use the xq release that wrote it, or upgrade xq.",
+		}
+	case *probe.Version != StateVersion:
+		return nil, &StateError{
+			Reason: fmt.Sprintf("state version %d is not supported (supported version %d)", *probe.Version, StateVersion),
+			Hint:   corruptHint,
+		}
+	}
+
+	var doc stateDoc
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return nil, corrupt("the state file does not match version %d (%v)", StateVersion, err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, corrupt("the state file has trailing data")
+	}
+
+	st := &state{revision: doc.Revision, nextSequence: doc.NextSequence}
+	s := &st.snap
+	s.Registration = model.Registration{
+		Repository: model.Repository{
+			ID:           doc.Registration.RepositoryID,
+			GitCommonDir: doc.Registration.GitCommonDir,
+			MainWorktree: doc.Registration.MainWorktree,
+			StateDir:     doc.Registration.StateDir,
+		},
+		Builder: model.Builder{
+			Mode: model.BuilderMode(doc.Registration.BuilderMode),
+			Path: doc.Registration.BuilderPath,
+		},
+	}
+	s.Paused = doc.Paused
+	s.CheckoutVerified = doc.CheckoutVerified
+	s.Active = leaseFromDoc(doc.Active)
+	s.Maintenance = maintenanceFromDoc(doc.Maintenance)
+	if b := doc.Block; b != nil {
+		s.Block = &model.BuilderBlock{
+			Token:       b.Token,
+			Diagnostic:  model.Diagnostic(b.Diagnostic),
+			Active:      leaseFromDoc(b.Active),
+			Maintenance: maintenanceFromDoc(b.Maintenance),
+		}
+	}
+	s.Jobs = make([]model.Job, 0, len(doc.Jobs))
+	for i := range doc.Jobs {
+		s.Jobs = append(s.Jobs, jobFromDoc(&doc.Jobs[i]))
+	}
+	if err := validateState(st); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+func jobToDoc(j *model.Job) jobDoc {
+	d := jobDoc{
+		ID:       j.ID,
+		Sequence: j.Sequence,
+		Request: requestDoc{
+			RequestID:     j.Request.RequestID,
+			Worktree:      j.Request.Source.Worktree,
+			WorkingDir:    j.Request.Source.WorkingDir,
+			Commit:        j.Request.Source.Commit,
+			Branch:        j.Request.Source.Branch,
+			Argv:          append([]string{}, j.Request.Argv...),
+			WaitTimeoutNS: int64(j.Request.WaitTimeout),
+			RunTimeoutNS:  int64(j.Request.RunTimeout),
+		},
+		Phase:             string(j.Phase),
+		Outcome:           string(j.Outcome),
+		AdmittedAt:        j.AdmittedAt.UTC(),
+		ClaimedAt:         utcPtr(j.ClaimedAt),
+		StartedAt:         utcPtr(j.StartedAt),
+		ExitedAt:          utcPtr(j.ExitedAt),
+		FinishedAt:        utcPtr(j.FinishedAt),
+		LastOutputAt:      utcPtr(j.LastOutputAt),
+		CancelRequestedAt: utcPtr(j.CancelRequestedAt),
+		ExitCode:          intPtr(j.ExitCode),
+	}
+	if j.Diagnostic != nil {
+		diag := diagnosticDoc(*j.Diagnostic)
+		d.Diagnostic = &diag
+	}
+	for _, a := range j.AssetDiagnostics {
+		d.AssetDiagnostics = append(d.AssetDiagnostics, assetDiagnosticDoc{
+			Path: a.Path, ObjectID: a.ObjectID, Code: a.Code, Message: a.Message, Hint: a.Hint,
+		})
+	}
+	return d
+}
+
+func jobFromDoc(d *jobDoc) model.Job {
+	j := model.Job{
+		ID:       d.ID,
+		Sequence: d.Sequence,
+		Request: model.JobRequest{
+			RequestID: d.Request.RequestID,
+			Source: model.Source{
+				Worktree:   d.Request.Worktree,
+				WorkingDir: d.Request.WorkingDir,
+				Commit:     d.Request.Commit,
+				Branch:     d.Request.Branch,
+			},
+			Argv:        append([]string{}, d.Request.Argv...),
+			WaitTimeout: time.Duration(d.Request.WaitTimeoutNS),
+			RunTimeout:  time.Duration(d.Request.RunTimeoutNS),
+		},
+		Phase:             model.JobPhase(d.Phase),
+		Outcome:           model.JobOutcome(d.Outcome),
+		AdmittedAt:        d.AdmittedAt.UTC(),
+		ClaimedAt:         utcPtr(d.ClaimedAt),
+		StartedAt:         utcPtr(d.StartedAt),
+		ExitedAt:          utcPtr(d.ExitedAt),
+		FinishedAt:        utcPtr(d.FinishedAt),
+		LastOutputAt:      utcPtr(d.LastOutputAt),
+		CancelRequestedAt: utcPtr(d.CancelRequestedAt),
+		ExitCode:          intPtr(d.ExitCode),
+	}
+	if d.Diagnostic != nil {
+		diag := model.Diagnostic(*d.Diagnostic)
+		j.Diagnostic = &diag
+	}
+	for _, a := range d.AssetDiagnostics {
+		j.AssetDiagnostics = append(j.AssetDiagnostics, model.AssetDiagnostic{
+			Path:       a.Path,
+			ObjectID:   a.ObjectID,
+			Diagnostic: model.Diagnostic{Code: a.Code, Message: a.Message, Hint: a.Hint},
+		})
+	}
+	return j
+}
+
+func leaseToDoc(l *model.ActiveLease) *leaseDoc {
+	if l == nil {
+		return nil
+	}
+	d := &leaseDoc{Token: l.Token, JobID: l.JobID}
+	j := l.Journal
+	d.Journal = journalDoc{
+		StageStarted:   j.StageStarted,
+		LaunchPending:  j.LaunchPending,
+		ProcessStopped: j.ProcessStopped,
+	}
+	if j.SavedCheckout != nil {
+		d.Journal.SavedCheckout = &savedCheckoutDoc{Commit: j.SavedCheckout.Commit, BranchRef: j.SavedCheckout.BranchRef}
+	}
+	if j.Process != nil {
+		p := processDoc(*j.Process)
+		d.Journal.Process = &p
+	}
+	return d
+}
+
+func leaseFromDoc(d *leaseDoc) *model.ActiveLease {
+	if d == nil {
+		return nil
+	}
+	l := &model.ActiveLease{Token: d.Token, JobID: d.JobID}
+	j := d.Journal
+	l.Journal = model.RecoveryJournal{
+		StageStarted:   j.StageStarted,
+		LaunchPending:  j.LaunchPending,
+		ProcessStopped: j.ProcessStopped,
+	}
+	if j.SavedCheckout != nil {
+		l.Journal.SavedCheckout = &model.SavedCheckout{Commit: j.SavedCheckout.Commit, BranchRef: j.SavedCheckout.BranchRef}
+	}
+	if j.Process != nil {
+		p := model.ProcessIdentity(*j.Process)
+		l.Journal.Process = &p
+	}
+	return l
+}
+
+func maintenanceToDoc(m *model.MaintenanceLease) *maintenanceDoc {
+	if m == nil {
+		return nil
+	}
+	return &maintenanceDoc{Token: m.Token, Owner: processDoc(m.Owner)}
+}
+
+func maintenanceFromDoc(d *maintenanceDoc) *model.MaintenanceLease {
+	if d == nil {
+		return nil
+	}
+	return &model.MaintenanceLease{Token: d.Token, Owner: model.ProcessIdentity(d.Owner)}
+}
+
+func utcPtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC()
+	return &u
+}
+
+func intPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
