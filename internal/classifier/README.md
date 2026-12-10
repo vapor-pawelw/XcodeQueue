@@ -1,0 +1,93 @@
+# XQ-07 classifier and hook contract
+
+The Go package is `xcodequeue/internal/classifier` in the XQ-01 module.
+`Classify(ctx, request, resolve)` accepts shell text and an absolute cwd. It
+consults the supplied `Resolver` for directories that could contain a match
+or need a coverage diagnostic. A resolver returns nil rules for an unrelated
+directory. `RepositoryResolver(repo ports.Repository)` uses the XQ-02 Git
+common directory and builder registration to recognize all registered
+worktrees, including linked task worktrees.
+
+## CLI protocol for XQ-12, XQ-13, XQ-14 and XQ-17
+
+XQ-17 wires `xq hook classify` to
+`classifier.RunHook(ctx, stdin, stdout, classifier.RepositoryResolver(repo))`.
+The adapters send one JSON object on stdin and close stdin. Use the shell event's
+effective cwd, including any client-specific working-directory override.
+
+```json
+{"schema_version":1,"command":"xcodebuild -scheme 'Demo App' test","cwd":"/repo/task"}
+```
+
+A successful invocation exits zero and writes one newline-terminated JSON object
+on stdout. Both decisions use this exit status. A block includes the first
+recognized invocation and a human-readable `message`. `match.tool` is the
+tool basename or configured repository-relative script path. `match.cwd` is
+the effective command directory and `match.action` is one of `build`, `test`,
+`generate`, or `launch`.
+
+```json
+{"schema_version":1,"decision":"block","match":{"tool":"xcodebuild","action":"test","cwd":"/repo/task"},"message":"Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."}
+```
+
+```json
+{"schema_version":1,"decision":"pass"}
+```
+
+An optional `diagnostic` has `code` and `message`. Coverage codes are
+`unsupported_shell_syntax`, `unsupported_wrapper`, and
+`unknown_working_directory`. A pass can carry a diagnostic if the hook could
+not inspect part or all of an in-scope command. A block can carry a diagnostic
+from an earlier part of the command. Use `decision` to select the client
+response, relay `message` for a block, and surface diagnostics through the
+client's available diagnostics channel.
+
+Malformed JSON, unsupported versions, a missing or relative cwd, and
+repository or config errors return an error. XQ-17 writes the error to stderr
+and exits nonzero. Adapters should surface an invocation or protocol error as
+a hook error. An empty command is a pass. The hook contract has no raw argv
+or command echo in its output.
+
+## Repository script rules
+
+For a registered worktree, `RepositoryResolver` reads the optional
+`.xcodequeue/classifier.json` in that worktree root. Version 1 accepts a
+`scripts` mapping from clean slash-separated repository-relative paths to
+actions.
+
+```json
+{"schema_version":1,"scripts":{"scripts/generate-project":"generate","scripts/launch-app":"launch"}}
+```
+
+For example, from the worktree root, `./scripts/generate-project` matches
+the first rule. The same script can be invoked via an absolute path, from a
+subdirectory through a relative path, or as the literal file operand of
+`sh`, `bash`, or another supported shell. Bare command names use the built-in
+tool rules. Path-based script matching uses the resolved worktree and lexical
+script paths. The actual target repository supplies its script names and actions.
+
+## Coverage
+
+- Direct commands, quoted words, literal executable paths, common `env`,
+  `command` and `xcrun` prefixes and shell assignments.
+- Simple lists, `&&`, `||`, pipelines, line continuations and ordinary
+  file redirects. Each pipeline stage uses the incoming cwd. The hook checks
+  syntactically present commands even when a branch might be skipped.
+- A literal `cd DIR && …` changes the cwd on the success branch. The
+  classifier tracks the prior cwd on the failure branch. At a join where the
+  cwd depends on an earlier command result, affected invocations receive a
+  coverage diagnostic. Shell options, `CDPATH` and shell aliases are outside
+  the modeled cwd behavior.
+- `xcodebuild` recognizes default and explicit builds, testing, package
+  resolution and common project-output actions. Help, versions, list and
+  inspection flags pass. Bazel recognizes `build`, `test`, `coverage`,
+  `run` and `mobile-install`. Steve recognizes `build`, `test`,
+  `generate`, `run` and `launch`. Typical help, version and read-only
+  subcommands pass. Direct `xq` commands pass.
+- Shell command strings such as `bash -lc '…'`, eval, sourcing, shell
+  expansions that affect the command or its action, grouping, background
+  jobs, here-documents and other unsupported shell grammar receive coverage
+  diagnostics when the classifier can establish registered scope. Expansion
+  in an ordinary argument does not hide a known literal action.
+- The classifier parses submitted text and reads repository metadata and
+  rules. It never executes, mutates, or rewrites the submitted text.
