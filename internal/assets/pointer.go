@@ -9,10 +9,11 @@ import (
 const pointerLimit = 1024
 
 type pointer struct {
-	path string
-	oid  string
-	size int64
-	raw  []byte
+	path       string
+	oid        string
+	size       int64
+	raw        []byte
+	executable bool
 }
 
 func parsePointer(raw []byte) (pointer, bool, error) {

@@ -2,13 +2,16 @@ package checkout
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"xcodequeue/internal/assets"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -148,6 +151,64 @@ func TestRestorePreservesChanges(t *testing.T) {
 			if got := captureBuilder(t, f.builder.Path, name); got != before {
 				t.Fatalf("restore changed builder: got %+v, want %+v", got, before)
 			}
+			f.assertTaskUnchanged(t)
+		})
+	}
+}
+
+func TestRestoreAfterLFSPreflight(t *testing.T) {
+	const name = "Vendor/asset.bin"
+	const payload = "vendor payload\n"
+	for _, tc := range []struct {
+		name string
+		mode model.BuilderMode
+		edit bool
+	}{
+		{"dedicated", model.BuilderDedicated, false},
+		{"main", model.BuilderMain, false},
+		{"modified", model.BuilderMain, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, tc.mode)
+			oid := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+			pointer := fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", oid, len(payload))
+			writeFile(t, f.task, name, pointer)
+			git(t, f.task, "add", "--", name)
+			git(t, f.task, "commit", "-qm", "add Vendor asset")
+			f.target = git(t, f.task, "rev-parse", "HEAD")
+			common := git(t, f.main, "rev-parse", "--absolute-git-dir")
+			writeFile(t, common, filepath.Join("lfs", "objects", oid[:2], oid[2:4], oid), payload)
+			saved := f.stage(t)
+			request := ports.AssetRequest{
+				Registration: model.Registration{Repository: model.Repository{GitCommonDir: common}, Builder: f.builder},
+				Commit:       f.target, RequiredPaths: []string{name},
+			}
+			if _, err := (assets.Materializer{}).Materialize(t.Context(), request); err != nil {
+				t.Fatal(err)
+			}
+			assertFile(t, f.builder.Path, name, payload)
+			if status := git(t, f.builder.Path, "status", "--short"); status != " M "+name {
+				t.Fatalf("expected an unstaged LFS payload, found %q", status)
+			}
+			if tc.edit {
+				writeFile(t, f.builder.Path, name, "V"+payload[1:])
+				before := captureBuilder(t, f.builder.Path, name)
+				assertError(t, f.checkout.Restore(t.Context(), f.builder, f.target, saved), ports.ErrCheckoutUnsafe, name)
+				if got := captureBuilder(t, f.builder.Path, name); got != before {
+					t.Fatalf("restore changed an edited payload: got %+v, want %+v", got, before)
+				}
+			} else {
+				if err := f.checkout.Restore(t.Context(), f.builder, f.target, saved); err != nil {
+					t.Fatal(err)
+				}
+				if got := fixtureHead(t, f.builder.Path); got != saved {
+					t.Fatalf("builder ended at %+v, want %+v", got, saved)
+				}
+				if _, err := os.Lstat(filepath.Join(f.builder.Path, name)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("job-only Vendor path remains: %v", err)
+				}
+			}
+			assertFile(t, f.task, name, pointer)
 			f.assertTaskUnchanged(t)
 		})
 	}

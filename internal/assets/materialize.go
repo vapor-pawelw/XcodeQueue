@@ -21,38 +21,11 @@ var (
 )
 
 func materialize(ctx context.Context, root *os.Root, cachePath string, p pointer) error {
-	if !validPath(p.path) {
-		return errors.New("unsafe LFS path")
-	}
-	name := filepath.FromSlash(p.path)
-	var parent string
-	var parentInfo os.FileInfo
-	for _, part := range strings.Split(filepath.Dir(name), string(filepath.Separator)) {
-		parent = filepath.Join(parent, part)
-		info, err := root.Lstat(parent)
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("LFS path parent %q is not a directory", parent)
-		}
-		parentInfo = info
-	}
-
-	dir, err := root.OpenRoot(parent)
+	dir, base, err := openAssetDir(root, p.path)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
-	opened, err := dir.Stat(".")
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(parentInfo, opened) {
-		return errors.New("LFS path parent changed while opening")
-	}
-
-	base := filepath.Base(name)
 	current, info, err := openRegular(dir.Lstat, dir.Open, base)
 	if err != nil {
 		return err
@@ -105,7 +78,7 @@ func materialize(ctx context.Context, root *os.Root, cachePath string, p pointer
 	}
 
 	// Recheck the staged file before replacing it after a potentially large copy.
-	staged, latest, err := openRegular(root.Lstat, root.Open, name)
+	staged, latest, err := openRegular(root.Lstat, root.Open, filepath.FromSlash(p.path))
 	if err != nil {
 		return err
 	}
@@ -120,6 +93,36 @@ func materialize(ctx context.Context, root *os.Root, cachePath string, p pointer
 		return err
 	}
 	return dir.Rename(tempName, base)
+}
+
+func openAssetDir(root *os.Root, name string) (*os.Root, string, error) {
+	if !validPath(name) {
+		return nil, "", errors.New("unsafe LFS path")
+	}
+	name = filepath.FromSlash(name)
+	var parent string
+	var parentInfo os.FileInfo
+	for _, part := range strings.Split(filepath.Dir(name), string(filepath.Separator)) {
+		parent = filepath.Join(parent, part)
+		info, err := root.Lstat(parent)
+		if err != nil {
+			return nil, "", err
+		}
+		if !info.IsDir() {
+			return nil, "", fmt.Errorf("LFS path parent %q is not a directory", parent)
+		}
+		parentInfo = info
+	}
+	dir, err := root.OpenRoot(parent)
+	if err != nil {
+		return nil, "", err
+	}
+	opened, err := dir.Stat(".")
+	if err != nil || !os.SameFile(parentInfo, opened) {
+		dir.Close()
+		return nil, "", errors.New("LFS path parent changed while opening")
+	}
+	return dir, filepath.Base(name), nil
 }
 
 func openRegular(lstat func(string) (os.FileInfo, error), open func(string) (*os.File, error), name string) (*os.File, os.FileInfo, error) {

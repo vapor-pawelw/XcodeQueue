@@ -25,12 +25,12 @@ remained modified after enabling a fixture clean filter, even though
 status after a path-specific `git update-index`. The materializer leaves the Git
 index untouched.
 
-Restoration needs to account for both staged pointers and verified payloads.
-With filters disabled, normalize only paths whose index still matches the pinned
-pointer and whose regular worktree file equals the pointer's size and SHA-256.
-Preserve unrelated changes, conflicting content and executable-bit edits. Git
-status alone cannot distinguish a materialized payload from a user edit, and a
-production `git update-index` can stage edits.
+During restoration, checkout can call `RestorePointers` for unstaged changes
+whose index entries still match the pinned commit. It writes the pointer back
+only when both the regular working file and the cached copy match the pointer's
+size and SHA-256. An edited payload, a changed executable bit, or missing cache
+prevents that rewrite. The checkout verifies the index and worktree again before
+switching back. The normalizer does not write the Git index.
 
 ## Verification
 

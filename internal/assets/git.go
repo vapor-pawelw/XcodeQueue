@@ -72,9 +72,10 @@ func cacheObjectDir(ctx context.Context, builder, commonDir string) (string, err
 }
 
 type treeBlob struct {
-	path string
-	oid  string
-	size int
+	path       string
+	oid        string
+	size       int
+	executable bool
 }
 
 func commitPointers(ctx context.Context, builder, commit string, required []string) ([]pointer, error) {
@@ -117,7 +118,7 @@ func commitPointers(ctx context.Context, builder, commit string, required []stri
 			return nil, fmt.Errorf("read staged blob size for %q: %w", name, err)
 		}
 		if size > 0 && size < pointerLimit {
-			blobs = append(blobs, treeBlob{path: name, oid: fields[2], size: size})
+			blobs = append(blobs, treeBlob{path: name, oid: fields[2], size: size, executable: fields[0] == "100755"})
 		}
 	}
 	pointers, err := readPointers(ctx, builder, blobs)
@@ -213,5 +214,6 @@ func readPointer(reader *bufio.Reader, blob treeBlob) (pointer, bool, error) {
 	}
 	p, found, err := parsePointer(data[:blob.size])
 	p.path = blob.path
+	p.executable = blob.executable
 	return p, found, err
 }

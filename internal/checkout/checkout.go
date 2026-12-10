@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"xcodequeue/internal/assets"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -101,6 +102,12 @@ func restore(ctx context.Context, builder model.Builder, commit string, saved mo
 		return fmt.Errorf("unexpected checkout %s (expected %s or %s)", describe(current), describe(staged), describe(saved))
 	}
 	index, err := tree.cleanIndex(ctx)
+	if errors.Is(err, errConflict) && current == staged {
+		if normalizeErr := tree.restoreAssetPointers(ctx, commit); normalizeErr != nil {
+			return errors.Join(err, normalizeErr)
+		}
+		index, err = tree.cleanIndex(ctx)
+	}
 	if err != nil {
 		return err
 	}
@@ -117,6 +124,29 @@ func restore(ctx context.Context, builder model.Builder, commit string, saved mo
 		return fmt.Errorf("restore %s: %w", describe(saved), err)
 	}
 	return tree.verify(ctx, saved)
+}
+
+func (tree worktree) restoreAssetPointers(ctx context.Context, commit string) error {
+	status, err := tree.trackedStatus(ctx)
+	if err != nil {
+		return err
+	}
+	var paths []string
+	for _, entry := range nulFields(status) {
+		name, modified := strings.CutPrefix(entry, " M ")
+		if !modified || name == "" {
+			return fmt.Errorf("checkout has a change outside the working copy of a tracked file: %q", entry)
+		}
+		paths = append(paths, name)
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	commonDir, err := tree.gitPath(ctx, "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	return assets.RestorePointers(ctx, string(tree), commonDir, commit, paths)
 }
 
 func describe(saved model.SavedCheckout) string {

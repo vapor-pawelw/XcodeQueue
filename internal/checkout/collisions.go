@@ -35,7 +35,7 @@ func (tree worktree) cleanIndex(ctx context.Context) (indexPaths, error) {
 			paths[dir] = true
 		}
 	}
-	status, err := tree.run(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none")
+	status, err := tree.trackedStatus(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -43,6 +43,10 @@ func (tree worktree) cleanIndex(ctx context.Context) (indexPaths, error) {
 		return nil, fmt.Errorf("%w: tracked changes at %q", errConflict, first)
 	}
 	return paths, nil
+}
+
+func (tree worktree) trackedStatus(ctx context.Context) ([]byte, error) {
+	return tree.run(ctx, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none")
 }
 
 func (tree worktree) checkCollisions(ctx context.Context, index indexPaths, from, to string) error {
