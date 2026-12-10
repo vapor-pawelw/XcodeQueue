@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "job": {
+    "id": "job-03",
+    "sequence": 3,
+    "outcome": "failed",
+    "commit": "abcdef0123456789abcdef0123456789abcdef01",
+    "branch": "feature/tests",
+    "source_path": "/Users/example/worktrees/other",
+    "argv": ["bazel", "test", "//app:tests"],
+    "admitted_at": "2026-01-15T10:00:10Z",
+    "claimed_at": "2026-01-15T10:00:12Z",
+    "finished_at": "2026-01-15T10:00:14Z",
+    "queue_seconds": 2,
+    "diagnostic": {
+      "code": "required_assets_missing",
+      "message": "One required LFS object is missing from the local cache."
+    },
+    "asset_diagnostics": [
+      {
+        "path": "Vendor/Frameworks/Example.zip",
+        "object_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "code": "missing_lfs_object",
+        "message": "The required LFS object is missing.",
+        "hint": "Fetch the object on the source checkout, then resubmit."
+      }
+    ]
+  }
+}

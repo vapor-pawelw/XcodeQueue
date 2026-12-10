@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "paused": true,
+  "builder": {
+    "mode": "main_worktree",
+    "path": "/Users/example/repos/app",
+    "health": "healthy"
+  },
+  "ready_to_edit": true,
+  "jobs": [
+    {
+      "id": "job-02",
+      "sequence": 2,
+      "phase": "queued",
+      "commit": "abcdef0123456789abcdef0123456789abcdef01",
+      "branch": "feature/tests",
+      "source_path": "/Users/example/worktrees/other",
+      "argv": ["bazel", "test", "//app:tests"],
+      "admitted_at": "2026-01-15T10:00:10Z",
+      "queue_seconds": 20
+    }
+  ]
+}

@@ -1,0 +1,393 @@
+import Foundation
+import Testing
+@testable import XQCore
+
+@MainActor
+@Suite struct ViewModelTests {
+    func mutations(_ cli: FakeCLI) -> [[String]] {
+        cli.calls().filter { ["cancel", "pause", "resume"].contains($0.first ?? "") || $0.contains("--apply") }
+    }
+
+    // MARK: Active and paused
+
+    @Test func activeQueueShowsRunningQueuedAndLogs() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        try cli.write("Compiling App\nTest Case started\n", as: "logs.txt")
+        let model = cli.viewModel()
+        model.selectedJobID = "job-01"
+        await model.refresh()
+
+        #expect(model.connectionError == nil)
+        #expect(model.runningJobs.map(\.id) == ["job-01"])
+        #expect(model.queuedJobs.map(\.id) == ["job-02"])
+        #expect(model.recentJobs.isEmpty)
+        #expect(model.logText == "Compiling App\nTest Case started\n")
+        #expect(model.editSafety == .busy(jobID: "job-01", phase: .running))
+        #expect(model.canPause && !model.canResume)
+        #expect(cli.calls() == [["status", "--json"], ["logs", "job-01", "--tail", "200"]])
+    }
+
+    @Test func pausedQueueIsSafeToEditAndOffersResume() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("paused")
+        let model = cli.viewModel()
+        await model.refresh()
+        #expect(model.editSafety == .safeToEdit)
+        #expect(model.canResume && !model.canPause)
+        #expect(model.queuedJobs.count == 1, "queued work stays visible while paused")
+        await model.resume()
+        #expect(cli.calls().contains(["resume"]))
+    }
+
+    @Test func pauseSendsPlainPause() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        try cli.setStatus("paused", as: "after-pause.json")
+        let model = cli.viewModel()
+        await model.refresh()
+        await model.pause()
+        #expect(cli.calls().contains(["pause"]))
+        #expect(model.status?.paused == true)
+    }
+
+    @Test func recentJobsAreNewestFirst() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("idle") { object in
+            var job = (object["jobs"] as! [[String: Any]])[0]
+            var older = job; older["id"] = "job-00"; older["sequence"] = 0
+            job["id"] = "job-09"; job["sequence"] = 9
+            object["jobs"] = [older, job]
+        }
+        let model = cli.viewModel()
+        await model.refresh()
+        #expect(model.recentJobs.map(\.id) == ["job-09", "job-00"])
+    }
+
+    // MARK: Stale output
+
+    @Test func staleOutputIsDisplayedButNeverCancels() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        let model = cli.viewModel()
+        await model.refresh()
+        let job = try #require(model.activeJob)
+        let last = try #require(job.lastOutputAt)
+
+        #expect(Display.freshness(of: job, now: last.addingTimeInterval(5)) == .fresh(age: 5))
+        #expect(Display.freshness(of: job, now: last.addingTimeInterval(300)) == .stale(age: 300))
+        var silent = job; silent.lastOutputAt = nil
+        #expect(Display.freshness(of: silent, now: Date()) == .waitingForFirstOutput)
+        var queued = job; queued.phase = .queued
+        #expect(Display.freshness(of: queued, now: Date()) == .notApplicable)
+
+        // Repeated refreshes long after the last output: still no control sent.
+        for _ in 0..<3 { await model.refresh() }
+        #expect(mutations(cli).isEmpty)
+    }
+
+    @Test func runTimeAdvancesBetweenPolls() throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let status = try XQDecoding.decoder().decode(QueueStatus.self, from: cli.fixture("active"))
+        let fetched = Date()
+        let run = Display.runSeconds(of: status.jobs[0], fetchedAt: fetched, now: fetched.addingTimeInterval(4))
+        #expect(run == 19.5)
+        let finished = try XQDecoding.decoder().decode(QueueStatus.self, from: cli.fixture("idle")).jobs[0]
+        #expect(Display.runSeconds(of: finished, fetchedAt: fetched, now: fetched.addingTimeInterval(99)) == 55)
+    }
+
+    // MARK: Main-worktree abort
+
+    func mainActive(_ cli: FakeCLI) throws {
+        try cli.setStatus("active") { object in
+            var builder = object["builder"] as! [String: Any]
+            builder["mode"] = "main_worktree"; builder["path"] = "/repo"
+            object["builder"] = builder
+        }
+        try cli.setStatus("stopping", as: "after-pause-abort.json")
+    }
+
+    @Test func mainModeAbortNeedsConfirmationThenShowsStopping() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try mainActive(cli)
+        let model = cli.viewModel()
+        await model.refresh()
+        #expect(model.isMainWorktree && model.canAbortAndPause)
+
+        model.requestAbortAndPause()
+        #expect(model.pendingConfirmation == .abortAndPause)
+        #expect(mutations(cli).isEmpty, "nothing is sent before the user confirms")
+
+        model.dismissConfirmation()
+        #expect(mutations(cli).isEmpty)
+
+        model.requestAbortAndPause()
+        await model.confirmAbortAndPause()
+        #expect(mutations(cli) == [["pause", "--abort"]])
+        #expect(model.pendingConfirmation == nil)
+        #expect(model.editSafety == .stopping(jobID: "job-01"))
+        #expect(model.editSafety?.isSafeToEdit == false)
+        #expect(model.status?.paused == true && model.queuedJobs.count == 1)
+    }
+
+    @Test func restoringIsDistinctFromSafe() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("stopping") { object in
+            var jobs = object["jobs"] as! [[String: Any]]
+            jobs[0]["phase"] = "restoring"
+            object["jobs"] = jobs
+        }
+        let model = cli.viewModel()
+        await model.refresh()
+        #expect(model.editSafety == .restoring(jobID: "job-01"))
+        #expect(model.editSafety?.headline.contains("Not safe to edit") == true)
+        #expect(!model.canAbortAndPause, "already restoring; nothing left to abort")
+    }
+
+    @Test func pausedIdleWithoutVerificationIsNotSafe() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("paused") { $0["ready_to_edit"] = false }
+        let model = cli.viewModel()
+        await model.refresh()
+        #expect(model.editSafety == .awaitingVerification)
+    }
+
+    @Test func dedicatedModeKeepsAbortOutOfPrimaryControls() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        let model = cli.viewModel()
+        await model.refresh()
+        #expect(model.isDedicated && !model.isMainWorktree)
+    }
+
+    @Test func cancellingTheActiveJobAsksFirstButQueuedJobsDoNot() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        let model = cli.viewModel()
+        await model.refresh()
+        let active = try #require(model.activeJob)
+        let queued = try #require(model.queuedJobs.first)
+
+        await model.cancel(active)
+        #expect(model.pendingConfirmation == .cancelActive(jobID: "job-01"))
+        #expect(mutations(cli).isEmpty)
+        await model.confirmCancelActive()
+        #expect(mutations(cli) == [["cancel", "job-01"]])
+
+        await model.cancel(queued)
+        #expect(mutations(cli) == [["cancel", "job-01"], ["cancel", "job-02"]])
+    }
+
+    @Test func finishedAndRestoringJobsCannotBeCancelled() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("idle")
+        let model = cli.viewModel()
+        await model.refresh()
+        let done = try #require(model.recentJobs.first)
+        #expect(!model.canCancel(done))
+        await model.cancel(done)
+        #expect(mutations(cli).isEmpty)
+    }
+
+    @Test func controlFailureSurfacesAndKeepsState() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        try cli.write("builder is busy\n", as: "fail-pause")
+        let model = cli.viewModel()
+        await model.refresh()
+        await model.pause()
+        #expect(model.actionError?.contains("builder is busy") == true)
+        #expect(model.status?.paused == false)
+    }
+
+    // MARK: Blocked restore
+
+    @Test func blockedRestoreIsNeverSafeAndShowsReason() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("blocked")
+        let model = cli.viewModel()
+        await model.refresh()
+        guard case .blocked(let reason)? = model.editSafety else { Issue.record("not blocked"); return }
+        #expect(reason?.code == "unsafe_restore")
+        #expect(model.editSafety?.detail?.contains("xq recover") == true)
+        #expect(model.editSafety?.isSafeToEdit == false)
+        // A cancelled job and a blocked builder are separate facts.
+        #expect(model.recentJobs.first?.outcome == .cancelled)
+        #expect(model.status?.builder.health == .blocked)
+    }
+
+    @Test func blockedWinsOverReadyToEdit() throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        var status = try XQDecoding.decoder().decode(QueueStatus.self, from: cli.fixture("blocked"))
+        status.readyToEdit = true  // contradictory input must still read as unsafe
+        #expect(EditSafety(status).isSafeToEdit == false)
+    }
+
+    // MARK: Cleanup
+
+    func cleanScenario(_ cli: FakeCLI, mode: String = "dedicated", paused: Bool = true, active: Bool = false) throws {
+        try cli.setStatus(active ? "active" : "idle") { object in
+            object["paused"] = paused
+            var builder = object["builder"] as! [String: Any]
+            builder["mode"] = mode
+            object["builder"] = builder
+        }
+        try cli.write(#"""
+        {"schema_version":1,"applied":false,"estimated_bytes":3145728,"entries":[
+          {"path":"/builders/repo/DerivedData","bytes":2097152,"kind":"derived_data"},
+          {"path":"/builders/repo/.build","bytes":1048576,"kind":"build_output"}]}
+        """#, as: "clean-preview.json")
+        try cli.write(#"""
+        {"schema_version":1,"applied":true,"estimated_bytes":3145728,"entries":[
+          {"path":"/builders/repo/DerivedData","bytes":2097152}],
+         "failures":[{"path":"/builders/repo/.build","message":"in use"}]}
+        """#, as: "clean-applied.json")
+    }
+
+    @Test func cleanupPreviewDeletesNothingUntilConfirmed() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cleanScenario(cli)
+        let model = cli.viewModel()
+        await model.refresh()
+        #expect(model.cleanupUnavailableReason == nil)
+
+        await model.confirmCleanup()  // no preview shown yet
+        #expect(model.cleanup == .idle)
+        #expect(!cli.calls().contains { $0.contains("--apply") })
+
+        await model.previewCleanup()
+        guard case .preview(let report) = model.cleanup else { Issue.record("\(model.cleanup)"); return }
+        #expect(report.estimatedBytes == 3_145_728 && report.entries.count == 2)
+        #expect(Display.bytes(report.estimatedBytes).contains("3"))
+        #expect(!cli.calls().contains { $0.contains("--apply") })
+        #expect(cli.calls().contains(["clean", "--json"]))
+
+        model.dismissCleanup()  // user backs out
+        #expect(model.cleanup == .idle)
+        #expect(!cli.calls().contains { $0.contains("--apply") })
+
+        await model.previewCleanup()
+        await model.confirmCleanup()
+        guard case .finished(let done) = model.cleanup else { Issue.record("\(model.cleanup)"); return }
+        #expect(done.applied == true && done.failures.map(\.message) == ["in use"])
+        #expect(cli.calls().filter { $0.contains("--apply") } == [["clean", "--apply", "--json"]])
+    }
+
+    @Test func cleanupRefusedInMainWorktreeWithoutCallingTheCLI() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cleanScenario(cli, mode: "main_worktree")
+        let model = cli.viewModel()
+        await model.refresh()
+        #expect(model.cleanupUnavailableReason != nil)
+        await model.previewCleanup()
+        guard case .failed = model.cleanup else { Issue.record("\(model.cleanup)"); return }
+        #expect(!cli.calls().contains { $0.first == "clean" })
+    }
+
+    @Test func cleanupRequiresPauseAndIdle() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cleanScenario(cli, paused: false)
+        let model = cli.viewModel()
+        await model.refresh()
+        #expect(model.cleanupUnavailableReason == "Pause the queue first.")
+
+        try cleanScenario(cli, paused: true, active: true)
+        await model.refresh()
+        #expect(model.cleanupUnavailableReason == "Wait for the active job to finish.")
+        await model.previewCleanup()
+        #expect(!cli.calls().contains { $0.first == "clean" })
+    }
+
+    @Test func cleanupCLIRefusalIsShown() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cleanScenario(cli)
+        try cli.write("maintenance lease unavailable\n", as: "fail-clean")
+        let model = cli.viewModel()
+        await model.refresh()
+        await model.previewCleanup()
+        guard case .failed(let message) = model.cleanup else { Issue.record("\(model.cleanup)"); return }
+        #expect(message.contains("maintenance lease unavailable"))
+    }
+
+    // MARK: Diagnostics and reattach
+
+    @Test func unconfiguredAndUnavailableStatesAreClear() async throws {
+        let model = QueueViewModel(settings: GUISettings())
+        await model.refresh()
+        #expect(model.connectionError == .notConfigured && model.status == nil)
+
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let missing = QueueViewModel(settings: GUISettings(cliPath: "/no/such/xq", repositoryPath: cli.repository.path))
+        await missing.refresh()
+        #expect(missing.connectionError == .executableUnavailable(path: "/no/such/xq"))
+        #expect(missing.connectionError?.errorDescription?.contains("/no/such/xq") == true)
+
+        let noRepo = QueueViewModel(settings: GUISettings(cliPath: cli.executable.path, repositoryPath: "/no/such/repo"))
+        await noRepo.refresh()
+        #expect(noRepo.connectionError == .repositoryUnavailable(path: "/no/such/repo"))
+    }
+
+    @Test func lastKnownStateSurvivesATransientFailure() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        let model = cli.viewModel()
+        await model.refresh()
+        try cli.write("database is locked\n", as: "fail-status")
+        await model.refresh()
+        #expect(model.connectionError != nil)
+        #expect(model.activeJob?.id == "job-01", "stale snapshot stays visible")
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
+        await model.refresh()
+        #expect(model.connectionError == nil)
+    }
+
+    /// Closing and reopening the GUI mid-job: a fresh view model with nothing
+    /// but the settings reads the same state and sends no control command.
+    @Test func reopenedGUIReattachesWithoutTouchingTheJob() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        try cli.write("running\n", as: "logs.txt")
+
+        let first = cli.viewModel()
+        first.selectedJobID = "job-01"
+        await first.refresh()
+        first.stopPolling()  // window closed
+
+        let second = cli.viewModel()  // window reopened
+        second.selectedJobID = "job-01"
+        await second.refresh()
+
+        #expect(second.status == first.status)
+        #expect(second.logText == first.logText)
+        #expect(mutations(cli).isEmpty)
+        let readOnly = Set(["status", "logs"])
+        #expect(cli.calls().allSatisfy { readOnly.contains($0.first ?? "") })
+    }
+
+    @Test func selectionClearsWhenJobDisappears() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        let model = cli.viewModel()
+        model.selectedJobID = "job-gone"
+        await model.refresh()
+        #expect(model.selectedJobID == nil)
+    }
+
+    @Test func pollingRefreshesUntilStopped() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        let model = cli.viewModel()
+        model.pollInterval = .milliseconds(50)
+        model.startPolling()
+        try await Task.sleep(for: .milliseconds(400))
+        model.stopPolling()
+        let count = cli.calls().count
+        #expect(count >= 2)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(cli.calls().count <= count + 1)
+    }
+
+    @Test func commandLineRenderingIsDisplayOnlyAndQuotesSpaces() {
+        #expect(Display.commandLine(["xcodebuild", "-scheme", "Team App", ""]) == #"xcodebuild -scheme "Team App" """#)
+    }
+}

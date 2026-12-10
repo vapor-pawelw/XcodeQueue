@@ -1,0 +1,149 @@
+import SwiftUI
+import XQCore
+
+struct ContentView: View {
+    @Bindable var model: QueueViewModel
+    @State private var showingSettings = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let error = model.connectionError {
+                DiagnosticBanner(error: error, hasStale: model.snapshot != nil) { showingSettings = true }
+            }
+            if let status = model.status, let safety = model.editSafety {
+                BuilderHeader(status: status, safety: safety)
+                Divider()
+                NavigationSplitView {
+                    JobSidebar(model: model)
+                        .navigationSplitViewColumnWidth(min: 280, ideal: 320)
+                } detail: {
+                    if let job = model.selectedJob {
+                        JobDetail(model: model, job: job)
+                    } else {
+                        ContentUnavailableView("Select a job", systemImage: "list.bullet.rectangle",
+                                               description: Text("Choose a job to see its commit, timing and captured output."))
+                    }
+                }
+            } else if model.connectionError == nil {
+                ProgressView("Reading queue…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView {
+                    Label("Queue unavailable", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text("Fix the problem above, then refresh.")
+                } actions: {
+                    Button("Settings…") { showingSettings = true }
+                }
+            }
+            if let message = model.actionError {
+                ActionErrorBar(message: message) { model.clearActionError() }
+            }
+        }
+        .toolbar { ControlsToolbar(model: model, showingSettings: $showingSettings) }
+        .sheet(isPresented: $showingSettings) { SettingsView(model: model) }
+        .sheet(isPresented: cleanupSheetBinding) { CleanupSheet(model: model) }
+        .confirmationDialog(confirmTitle, isPresented: confirmBinding, titleVisibility: .visible) {
+            switch model.pendingConfirmation {
+            case .abortAndPause?:
+                Button("Cancel Job and Pause", role: .destructive) { Task { await model.confirmAbortAndPause() } }
+            case .cancelActive?:
+                Button("Cancel Job", role: .destructive) { Task { await model.confirmCancelActive() } }
+            case nil: EmptyView()
+            }
+            Button("Keep Running", role: .cancel) { model.dismissConfirmation() }
+        } message: {
+            Text(confirmMessage)
+        }
+    }
+
+    private var cleanupSheetBinding: Binding<Bool> {
+        Binding(get: { model.cleanup != .idle }, set: { if !$0 { model.dismissCleanup() } })
+    }
+    private var confirmBinding: Binding<Bool> {
+        Binding(get: { model.pendingConfirmation != nil }, set: { if !$0 { model.dismissConfirmation() } })
+    }
+    private var confirmTitle: String {
+        model.pendingConfirmation == .abortAndPause ? "Cancel the active job and pause?" : "Cancel the active job?"
+    }
+    private var confirmMessage: String {
+        switch model.pendingConfirmation {
+        case .abortAndPause?:
+            "The build stops and the queue pauses. Queued jobs stay in order. The checkout is safe to edit only after xq reports it restored."
+        default:
+            "xq asks the running build to stop and restores the checkout before the next job."
+        }
+    }
+}
+
+struct ControlsToolbar: ToolbarContent {
+    @Bindable var model: QueueViewModel
+    @Binding var showingSettings: Bool
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup {
+            if model.canResume {
+                Button { Task { await model.resume() } } label: { Label("Resume", systemImage: "play.fill") }
+                    .help("Resume dispatching queued jobs")
+            } else {
+                Button { Task { await model.pause() } } label: { Label("Pause", systemImage: "pause.fill") }
+                    .disabled(!model.canPause)
+                    .help("Pause before the next job. The active job finishes normally")
+            }
+            if model.isMainWorktree {
+                Button(role: .destructive) { model.requestAbortAndPause() } label: {
+                    Label("Abort and Pause", systemImage: "stop.circle")
+                }
+                .disabled(!model.canAbortAndPause)
+                .help("Cancel the active job and pause so you can edit the main worktree")
+            }
+            Menu {
+                if !model.isMainWorktree {
+                    Button("Cancel Active Job and Pause…") { model.requestAbortAndPause() }
+                        .disabled(!model.canAbortAndPause)
+                }
+                Button("Clean Builder…") { Task { await model.previewCleanup() } }
+                    .disabled(model.isMainWorktree || model.status == nil)
+            } label: { Label("More", systemImage: "ellipsis.circle") }
+            Button { Task { await model.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                .disabled(model.isRefreshing)
+            Button { showingSettings = true } label: { Label("Settings", systemImage: "gearshape") }
+        }
+    }
+}
+
+struct DiagnosticBanner: View {
+    let error: XQError
+    let hasStale: Bool
+    let openSettings: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(error.errorDescription ?? "Unknown error").textSelection(.enabled)
+                if hasStale {
+                    Text("Showing the last known state. Jobs are unaffected by this window.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Button("Settings…", action: openSettings)
+        }
+        .padding(10)
+        .background(.orange.opacity(0.15))
+    }
+}
+
+struct ActionErrorBar: View {
+    let message: String
+    let dismiss: () -> Void
+    var body: some View {
+        HStack {
+            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+            Text(message).textSelection(.enabled)
+            Spacer()
+            Button("Dismiss", action: dismiss)
+        }
+        .padding(10).background(.red.opacity(0.12))
+    }
+}
