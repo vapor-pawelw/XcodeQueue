@@ -1,0 +1,3 @@
+## Project builds and runs
+
+Use the `xcodequeue` skill for project builds, tests, generation, and launches. From the task worktree, submit the intended local `HEAD` with `xq run -- PROGRAM ARG...`. Uncommitted edits are excluded. Keep the returned job ID and use `xq status JOB`, `xq logs JOB`, and `xq wait JOB` to check progress and get the result. Leave pause, abort, cancellation, resume, recovery, and cleanup to the user unless the task explicitly calls for them.

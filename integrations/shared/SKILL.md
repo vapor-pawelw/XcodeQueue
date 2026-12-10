@@ -1,0 +1,46 @@
+---
+name: xcodequeue
+description: Submit builds, tests, project generation, and project launches through XcodeQueue in a repository with a registered builder. Use it to verify a task worktree commit and retrieve the queued result.
+---
+
+# XcodeQueue
+
+## Submit from the task worktree
+
+1. Review `git status --short` and commit the intended source and build inputs locally when the task allows it. `xq run` pins the submitting worktree's `HEAD`. Staged, unstaged, and untracked changes are excluded. A local commit is enough, even before a push.
+2. Run `xq run -- PROGRAM ARG...` from the directory in the task worktree where you would normally run the project command. The worker checks out the pinned commit in the registered builder and runs the command from the equivalent directory there. Moving `HEAD` after submission leaves the queued revision pinned.
+3. Keep the job ID and commit reported at admission. Admission means the queue accepted the request. Use `xq wait` to get its outcome.
+
+Use the repository's normal command and arguments. These examples use illustrative schemes, targets, and wrapper names. Substitute the repository's actual values and invoke its scripts from the directory they expect.
+
+```sh
+xq run --wait-timeout 10m --run-timeout 30m -- xcodebuild -scheme 'App Tests' test
+xq run -- bazel build //App:App
+xq run -- ./scripts/generate-project
+xq run -- ./scripts/launch-app 'iPhone 17'
+```
+
+`xq run` takes individual arguments after `--`. Quote an argument with spaces in the submitting shell. For a build that needs multiple steps in the same job, use an existing repository wrapper that performs those steps. When a project hook redirects a direct command, submit the equivalent argv through the queue.
+
+Use `--wait-timeout` before `--` to limit time queued and `--run-timeout` to limit execution after launch. If you supplied `--request-id ID` and admission is uncertain, repeat the same submission with the same ID to retrieve its job ID.
+
+## Get the result
+
+Replace `JOB` with the returned ID. Run these commands from a worktree of the same repository.
+
+```sh
+xq status
+xq status JOB --json
+xq logs JOB --tail 80
+xq wait JOB --timeout 2m
+```
+
+Use job status to confirm the pinned commit and see its phase or terminal outcome. If the wait command reaches its client timeout, the job continues independently. Check or wait on the same ID again. Report the job ID, commit, and terminal outcome, with the exit code or relevant diagnostic when available. Captured command output can contain sensitive data.
+
+## Diagnose setup and builder issues
+
+- **Missing LFS payload.** The pinned commit references a required Git LFS object that is unavailable in the shared local store. Preflight stops before launching the project command. Use the reported path, object ID, and fetch hint to obtain the object outside the build job, then submit the same commit as a new job. If using request IDs, give the new submission a fresh ID.
+- **Blocked builder.** Dispatch is held because the checkout or process state could not be verified safe. Use `xq status` and `xq doctor` to inspect the reason. Builder health is separate from the job outcome. Recovery requires `xq recover` to verify safe checkout and process state before clearing the block.
+- **Missing registration.** `xq doctor` can diagnose setup. The repository needs a registered builder before jobs can run.
+
+Leave queue controls (`xq pause`, `xq pause --abort`, `xq resume`, `xq cancel`), recovery, and builder cleanup to the user unless the task explicitly calls for the action.
