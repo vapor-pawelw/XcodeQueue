@@ -1,0 +1,298 @@
+import Foundation
+
+/// The CLI status wire version this client understands.
+public let supportedStatusSchemaVersion = 1
+
+public enum BuilderMode: Equatable, Sendable {
+    case dedicated, mainWorktree, unknown(String)
+}
+
+public enum BuilderHealth: Equatable, Sendable {
+    case healthy, blocked, unknown(String)
+}
+
+public enum JobPhase: Equatable, Sendable {
+    case queued, staging, checkingAssets, running, stopping, restoring, unknown(String)
+}
+
+public enum JobOutcome: Equatable, Sendable {
+    case succeeded, failed, cancelled, timedOut, unknown(String)
+}
+
+private func decodeString<T>(_ decoder: Decoder, _ map: (String) -> T) throws -> T {
+    map(try decoder.singleValueContainer().decode(String.self))
+}
+
+extension BuilderMode: Codable {
+    public var rawValue: String {
+        switch self {
+        case .dedicated: "dedicated"
+        case .mainWorktree: "main_worktree"
+        case .unknown(let s): s
+        }
+    }
+    public init(from decoder: Decoder) throws {
+        self = try decodeString(decoder) {
+            switch $0 {
+            case "dedicated": .dedicated
+            case "main_worktree": .mainWorktree
+            default: .unknown($0)
+            }
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer(); try c.encode(rawValue)
+    }
+}
+
+extension BuilderHealth: Codable {
+    public var rawValue: String {
+        switch self {
+        case .healthy: "healthy"
+        case .blocked: "blocked"
+        case .unknown(let s): s
+        }
+    }
+    public init(from decoder: Decoder) throws {
+        self = try decodeString(decoder) {
+            switch $0 {
+            case "healthy": .healthy
+            case "blocked": .blocked
+            default: .unknown($0)
+            }
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer(); try c.encode(rawValue)
+    }
+}
+
+extension JobPhase: Codable {
+    public var rawValue: String {
+        switch self {
+        case .queued: "queued"
+        case .staging: "staging"
+        case .checkingAssets: "checking_assets"
+        case .running: "running"
+        case .stopping: "stopping"
+        case .restoring: "restoring"
+        case .unknown(let s): s
+        }
+    }
+    public init(from decoder: Decoder) throws {
+        self = try decodeString(decoder) {
+            switch $0 {
+            case "queued": .queued
+            case "staging": .staging
+            case "checking_assets": .checkingAssets
+            case "running": .running
+            case "stopping": .stopping
+            case "restoring": .restoring
+            default: .unknown($0)
+            }
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer(); try c.encode(rawValue)
+    }
+}
+
+extension JobOutcome: Codable {
+    public var rawValue: String {
+        switch self {
+        case .succeeded: "succeeded"
+        case .failed: "failed"
+        case .cancelled: "cancelled"
+        case .timedOut: "timed_out"
+        case .unknown(let s): s
+        }
+    }
+    public init(from decoder: Decoder) throws {
+        self = try decodeString(decoder) {
+            switch $0 {
+            case "succeeded": .succeeded
+            case "failed": .failed
+            case "cancelled": .cancelled
+            case "timed_out": .timedOut
+            default: .unknown($0)
+            }
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer(); try c.encode(rawValue)
+    }
+}
+
+public struct Diagnostic: Codable, Equatable, Sendable {
+    public var code: String
+    public var message: String
+    public var hint: String?
+    public init(code: String, message: String, hint: String? = nil) {
+        self.code = code; self.message = message; self.hint = hint
+    }
+}
+
+public struct AssetDiagnostic: Codable, Equatable, Sendable {
+    public var path: String
+    public var objectId: String
+    public var code: String
+    public var message: String
+    public var hint: String?
+}
+
+public struct BuilderStatus: Codable, Equatable, Sendable {
+    public var mode: BuilderMode
+    public var path: String
+    public var health: BuilderHealth
+    public var blockReason: Diagnostic?
+}
+
+/// A job is either nonterminal (`phase`) or finished (`outcome`).
+public enum JobState: Equatable, Sendable {
+    case phase(JobPhase)
+    case outcome(JobOutcome)
+}
+
+public struct Job: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var sequence: UInt64
+    public var phase: JobPhase?
+    public var outcome: JobOutcome?
+    public var commit: String
+    public var branch: String
+    public var sourcePath: String
+    public var argv: [String]
+    public var admittedAt: Date
+    public var claimedAt: Date?
+    public var startedAt: Date?
+    public var exitedAt: Date?
+    public var finishedAt: Date?
+    public var lastOutputAt: Date?
+    public var queueSeconds: Double
+    public var runSeconds: Double?
+    public var exitCode: Int?
+    public var diagnostic: Diagnostic?
+    public var assetDiagnostics: [AssetDiagnostic]?
+
+    /// Exactly one of phase/outcome is present on the wire; an outcome wins if
+    /// a future CLI ever sends both.
+    public var state: JobState {
+        if let outcome { return .outcome(outcome) }
+        return .phase(phase ?? .unknown("missing"))
+    }
+    public var isTerminal: Bool { outcome != nil }
+    public var shortCommit: String { String(commit.prefix(8)) }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        sequence = try c.decode(UInt64.self, forKey: .sequence)
+        phase = try c.decodeIfPresent(JobPhase.self, forKey: .phase)
+        outcome = try c.decodeIfPresent(JobOutcome.self, forKey: .outcome)
+        if phase == nil && outcome == nil {
+            throw DecodingError.dataCorruptedError(
+                forKey: .phase, in: c, debugDescription: "job has neither phase nor outcome")
+        }
+        commit = try c.decode(String.self, forKey: .commit)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? ""
+        sourcePath = try c.decode(String.self, forKey: .sourcePath)
+        argv = try c.decode([String].self, forKey: .argv)
+        admittedAt = try c.decode(Date.self, forKey: .admittedAt)
+        claimedAt = try c.decodeIfPresent(Date.self, forKey: .claimedAt)
+        startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
+        exitedAt = try c.decodeIfPresent(Date.self, forKey: .exitedAt)
+        finishedAt = try c.decodeIfPresent(Date.self, forKey: .finishedAt)
+        lastOutputAt = try c.decodeIfPresent(Date.self, forKey: .lastOutputAt)
+        queueSeconds = try c.decode(Double.self, forKey: .queueSeconds)
+        runSeconds = try c.decodeIfPresent(Double.self, forKey: .runSeconds)
+        exitCode = try c.decodeIfPresent(Int.self, forKey: .exitCode)
+        diagnostic = try c.decodeIfPresent(Diagnostic.self, forKey: .diagnostic)
+        assetDiagnostics = try c.decodeIfPresent([AssetDiagnostic].self, forKey: .assetDiagnostics)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sequence, phase, outcome, commit, branch, sourcePath, argv, admittedAt
+        case claimedAt, startedAt, exitedAt, finishedAt, lastOutputAt
+        case queueSeconds, runSeconds, exitCode, diagnostic, assetDiagnostics
+    }
+}
+
+public struct QueueStatus: Codable, Equatable, Sendable {
+    public var schemaVersion: Int
+    public var paused: Bool
+    public var builder: BuilderStatus
+    public var readyToEdit: Bool
+    public var activeJobId: String?
+    public var jobs: [Job]
+
+    public var activeJob: Job? {
+        guard let activeJobId else { return nil }
+        return jobs.first { $0.id == activeJobId }
+    }
+}
+
+public struct SingleJobStatus: Codable, Equatable, Sendable {
+    public var schemaVersion: Int
+    public var job: Job
+}
+
+/// Assumed shape of `xq clean [--apply] --json` (see gui/README.md, "Interface
+/// assumptions"). Decoding is lenient so a richer CLI payload still works.
+public struct CleanReport: Codable, Equatable, Sendable {
+    public struct Entry: Codable, Equatable, Sendable, Identifiable {
+        public var path: String
+        public var bytes: Int64?
+        public var kind: String?
+        public var id: String { path }
+    }
+    public struct Failure: Codable, Equatable, Sendable, Identifiable {
+        public var path: String
+        public var message: String
+        public var id: String { path }
+    }
+    public var schemaVersion: Int?
+    public var applied: Bool?
+    public var estimatedBytes: Int64
+    public var entries: [Entry]
+    public var failures: [Failure]
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion)
+        applied = try c.decodeIfPresent(Bool.self, forKey: .applied)
+        entries = try c.decodeIfPresent([Entry].self, forKey: .entries) ?? []
+        failures = try c.decodeIfPresent([Failure].self, forKey: .failures) ?? []
+        estimatedBytes = try c.decodeIfPresent(Int64.self, forKey: .estimatedBytes)
+            ?? entries.reduce(0) { $0 + ($1.bytes ?? 0) }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, applied, estimatedBytes, entries, failures
+    }
+}
+
+public enum XQDecoding {
+    /// RFC 3339 UTC, with or without fractional seconds.
+    public static func parseDate(_ s: String) -> Date? {
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        if let d = plain.date(from: s) { return d }
+        let frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return frac.date(from: s)
+    }
+
+    public static func decoder() -> JSONDecoder {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        d.dateDecodingStrategy = .custom { decoder in
+            let s = try decoder.singleValueContainer().decode(String.self)
+            guard let date = parseDate(s) else {
+                throw DecodingError.dataCorrupted(.init(
+                    codingPath: decoder.codingPath, debugDescription: "bad timestamp \(s)"))
+            }
+            return date
+        }
+        return d
+    }
+}
