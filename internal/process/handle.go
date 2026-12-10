@@ -1,0 +1,459 @@
+package process
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+)
+
+// Diagnostic codes reported in model.ProcessResult.
+const (
+	DiagGroupAlive       = "process_group_alive"
+	DiagEscapedProcesses = "escaped_processes"
+	DiagToolUnverified   = "tool_activity_unverified"
+	DiagInspectionFailed = "process_inspection_failed"
+	DiagIdentityFailed   = "process_identity_failed"
+	DiagLogWriteFailed   = "log_write_failed"
+	DiagTerminatedSignal = "terminated_by_signal"
+)
+
+type handle struct {
+	s    *Supervisor
+	spec ports.ProcessSpec
+	cmd  *exec.Cmd
+	out  *os.File
+	log  *logWriter
+
+	identity model.ProcessIdentity
+	start    startTime // Kernel start time; zero if it could not be read.
+	started  time.Time
+	mono     time.Time // Monotonic launch time for the run deadline.
+
+	lastOutput atomic.Pointer[time.Time]
+
+	// Daemon tools observed in the session or group and the first failure to
+	// record them as durable evidence. Only touched by the supervise goroutine.
+	daemonTools []string
+	evidenceErr error
+
+	mu       sync.Mutex
+	reason   model.StopReason
+	exited   bool
+	abortMsg string
+	stopReq  chan struct{}
+	stopping chan struct{}
+	done     chan struct{}
+	result   model.ProcessResult
+	err      error
+}
+
+var _ ports.ProcessHandle = (*handle)(nil)
+
+func newHandle(s *Supervisor, spec ports.ProcessSpec, cmd *exec.Cmd, out *os.File, log *logWriter, started time.Time) *handle {
+	return &handle{
+		s: s, spec: spec, cmd: cmd, out: out, log: log,
+		started:  started.UTC(),
+		mono:     time.Now(),
+		stopReq:  make(chan struct{}),
+		stopping: make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+}
+
+func (h *handle) Identity() model.ProcessIdentity { return h.identity }
+func (h *handle) StartedAt() time.Time            { return h.started }
+func (h *handle) Stopping() <-chan struct{}       { return h.stopping }
+func (h *handle) Done() <-chan struct{}           { return h.done }
+
+func (h *handle) LastOutputAt() *time.Time {
+	if t := h.lastOutput.Load(); t != nil {
+		c := *t
+		return &c
+	}
+	return nil
+}
+
+func (h *handle) RequestStop() { h.requestStop(model.StopRequested) }
+
+func (h *handle) requestStop(reason model.StopReason) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.reason != "" || h.abortMsg != "" || h.exited {
+		return
+	}
+	h.reason = reason
+	close(h.stopReq)
+}
+
+// abort stops the child without a stop reason after a supervision failure.
+func (h *handle) abort(msg string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.reason != "" || h.abortMsg != "" || h.exited {
+		return
+	}
+	h.abortMsg = msg
+	close(h.stopReq)
+}
+
+func (h *handle) Wait() (model.ProcessResult, error) {
+	<-h.done
+	return h.result, h.err
+}
+
+func (h *handle) now() time.Time { return h.s.opts.Now().UTC() }
+
+func (h *handle) supervise() {
+	opts := h.s.opts
+	pid := h.identity.PID
+
+	leaderDone := make(chan struct{})
+	var exitedAt time.Time
+	go func() {
+		if err := waitExit(pid); err != nil {
+			// Fall back to polling for the zombie, still without reaping.
+			for {
+				p, err := readProc(pid)
+				if errors.Is(err, errNoProcess) || (err == nil && p.Zombie) {
+					break
+				}
+				time.Sleep(opts.PollPeriod)
+			}
+		}
+		exitedAt = h.now()
+		close(leaderDone)
+	}()
+	readerDone := make(chan struct{})
+	go h.copyOutput(readerDone)
+
+	var deadline <-chan time.Time
+	if h.spec.RunTimeout > 0 {
+		timer := time.NewTimer(h.spec.RunTimeout - time.Since(h.mono))
+		defer timer.Stop()
+		deadline = timer.C
+	}
+	sample := time.NewTicker(opts.SamplePeriod)
+	defer sample.Stop()
+
+	stoppedLive := false
+wait:
+	for {
+		select {
+		case <-leaderDone:
+			h.mu.Lock()
+			h.exited = true
+			h.mu.Unlock()
+			break wait
+		case <-h.stopReq:
+			stoppedLive = true
+			close(h.stopping)
+			h.mu.Lock()
+			if h.reason != "" {
+				h.log.note("stopping: %s", h.reason)
+			} else {
+				h.log.note("stopping: %s", h.abortMsg)
+			}
+			h.mu.Unlock()
+			break wait
+		case <-deadline:
+			h.requestStop(model.StopTimedOut)
+		case <-sample.C:
+			h.sampleDaemons()
+		}
+	}
+
+	var errs []error
+	var diag *model.Diagnostic
+	setDiag := func(code, format string, args ...any) {
+		if diag == nil {
+			diag = &model.Diagnostic{Code: code, Message: fmt.Sprintf(format, args...)}
+		}
+	}
+	activity := model.ActivityStopped
+	unverified := func(code, format string, args ...any) {
+		activity = model.ActivityUnverified
+		setDiag(code, format, args...)
+	}
+
+	// Record daemon tools still present before anything is signalled.
+	h.sampleDaemons()
+
+	// Stop the remaining session and group, which also covers leftovers after
+	// a natural leader exit.
+	remaining, signalledMembers, termErr := h.terminate()
+	if termErr != nil {
+		errs = append(errs, termErr)
+		unverified(DiagInspectionFailed, "could not inspect the process group: %v", termErr)
+	} else if len(remaining) > 0 {
+		unverified(DiagGroupAlive, "%d processes in group %d survived SIGKILL", len(remaining), h.identity.GroupID)
+		h.log.note("process group %d did not terminate: %s", h.identity.GroupID, describe(remaining))
+	}
+
+	result := model.ProcessResult{}
+	signaled := false
+	select {
+	case <-leaderDone:
+	case <-time.After(opts.KillPeriod):
+	}
+	select {
+	case <-leaderDone:
+		var ws syscall.WaitStatus
+		if _, err := syscall.Wait4(pid, &ws, 0, nil); err != nil {
+			errs = append(errs, fmt.Errorf("reap process %d: %w", pid, err))
+			unverified(DiagInspectionFailed, "could not collect the exit status: %v", err)
+		} else if ws.Exited() {
+			code := ws.ExitStatus()
+			result.ExitCode = &code
+		} else if ws.Signaled() {
+			signaled = true
+			h.log.note("process terminated by signal %v", ws.Signal())
+		}
+		h.cmd.Process.Release()
+		t := exitedAt
+		result.ExitedAt = &t
+	default:
+		unverified(DiagGroupAlive, "process %d did not exit after SIGKILL", pid)
+	}
+
+	h.mu.Lock()
+	reason, abortMsg := h.reason, h.abortMsg
+	h.mu.Unlock()
+	if abortMsg != "" {
+		errs = append(errs, errors.New(abortMsg))
+		unverified(DiagIdentityFailed, "%s", abortMsg)
+	}
+
+	// Processes that inherited the job marker but left the session.
+	var escaped []procInfo
+	since := h.start
+	if since == (startTime{}) {
+		since = startTimeOf(h.mono.Add(-time.Second))
+	}
+	found, unreadable, err := markedProcesses(h.spec.Log.JobID, since)
+	if err != nil {
+		errs = append(errs, err)
+		unverified(DiagInspectionFailed, "could not scan for escaped processes: %v", err)
+	} else if len(unreadable) > 0 {
+		unverified(DiagInspectionFailed, "could not inspect processes started after launch: %s", strings.Join(unreadable, ", "))
+	}
+	for _, p := range found {
+		if !containsPID(remaining, p.PID) {
+			escaped = append(escaped, p)
+		}
+	}
+	if len(escaped) > 0 {
+		// Independently observed activity; no tool verdict can clear it.
+		unverified(DiagEscapedProcesses, "processes left the process group and are still running: %s", describe(escaped))
+		h.log.note("processes outside the process group are still running: %s", describe(escaped))
+	}
+	if h.evidenceErr != nil {
+		errs = append(errs, h.evidenceErr)
+		unverified(DiagInspectionFailed, "could not record daemon tool evidence: %v", h.evidenceErr)
+	}
+	tools := slices.Clone(h.daemonTools)
+	if tool, ok := h.s.daemonTool(h.spec.Argv[0]); ok {
+		tools = addTool(tools, tool)
+	}
+	// A daemon client that ran to completion means its server finished the
+	// command. One that was stopped, killed or left behind may not have.
+	if len(tools) > 0 && (stoppedLive || signaled || signalledMembers) {
+		ctx, cancel := context.WithTimeout(context.Background(), opts.TermPeriod)
+		toolActivity, detail, err := h.s.verifyTools(ctx, tools, h.spec)
+		cancel()
+		if toolActivity != model.ActivityStopped {
+			if err != nil {
+				unverified(DiagToolUnverified, "daemon tool interrupted, %s: %v", detail, err)
+			} else {
+				unverified(DiagToolUnverified, "daemon tool interrupted, %s", detail)
+			}
+			h.log.note("daemon tool activity is unverified: %s", detail)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	// Drain output that is already buffered, then stop reading even if an
+	// escaped process still holds the pipe.
+	select {
+	case <-readerDone:
+	case <-time.After(opts.DrainPeriod):
+	}
+	h.out.Close()
+	<-readerDone
+	if err := h.log.close(); err != nil {
+		setDiag(DiagLogWriteFailed, "%v", err)
+	}
+	if signaled {
+		setDiag(DiagTerminatedSignal, "the process was terminated by a signal")
+	}
+
+	result.LastOutputAt = h.LastOutputAt()
+	result.StopReason = reason
+	result.Activity = activity
+	result.Diagnostic = diag
+	h.result = result
+	h.err = errors.Join(errs...)
+	close(h.done)
+}
+
+func (h *handle) copyOutput(done chan<- struct{}) {
+	defer close(done)
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := h.out.Read(buf)
+		if n > 0 {
+			t := h.now()
+			h.lastOutput.Store(&t)
+			h.log.Write(buf[:n])
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// members lists live processes in the child's session or group. It does not
+// check the start discriminator because the supervisor holds the unreaped
+// leader, which reserves its PID as group and session ID.
+func (h *handle) members() ([]procInfo, error) {
+	group, err := listGroup(h.identity.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	session, err := listSession(h.identity.PID)
+	if err != nil {
+		return nil, err
+	}
+	var live []procInfo
+	for _, p := range append(group, session...) {
+		if !p.Zombie && !containsPID(live, p.PID) {
+			live = append(live, p)
+		}
+	}
+	return live, nil
+}
+
+// terminate signals the session's groups with SIGINT, SIGTERM and SIGKILL,
+// waiting for each to take effect, and returns processes still alive and
+// whether any signal was needed.
+func (h *handle) terminate() ([]procInfo, bool, error) {
+	opts := h.s.opts
+	steps := []struct {
+		sig  syscall.Signal
+		wait time.Duration
+	}{
+		{syscall.SIGINT, opts.GracePeriod},
+		{syscall.SIGTERM, opts.TermPeriod},
+		{syscall.SIGKILL, opts.KillPeriod},
+	}
+	var lastErr error
+	check := func() ([]procInfo, bool) {
+		live, err := h.members()
+		lastErr = err
+		return live, err == nil && len(live) == 0
+	}
+	live, empty := check()
+	if empty {
+		return nil, false, nil
+	}
+	h.mu.Lock()
+	leftovers := h.exited
+	h.mu.Unlock()
+	if leftovers && lastErr == nil {
+		h.log.note("stopping %d processes left after exit: %s", len(live), describe(live))
+	}
+	for _, step := range steps {
+		h.signal(step.sig, live)
+		end := time.Now().Add(step.wait)
+		for time.Now().Before(end) {
+			time.Sleep(opts.PollPeriod)
+			var ok bool
+			if live, ok = check(); ok {
+				return nil, true, nil
+			}
+		}
+	}
+	return live, true, lastErr
+}
+
+func (h *handle) signal(sig syscall.Signal, live []procInfo) {
+	groups := []int{h.identity.GroupID}
+	for _, p := range live {
+		if p.PGID > 0 && !containsInt(groups, p.PGID) {
+			groups = append(groups, p.PGID)
+		}
+	}
+	h.log.note("sending %v to process groups %v", sig, groups)
+	for _, g := range groups {
+		if err := syscall.Kill(-g, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+			h.log.note("signal %v to group %d failed: %v", sig, g, err)
+		}
+	}
+}
+
+// sampleDaemons records daemon tools running in the session or group. A newly
+// seen tool is written to the job's durable evidence before it is relied on,
+// so a later supervisor's Inspect cannot miss it after a crash or restart.
+func (h *handle) sampleDaemons() {
+	live, err := h.members()
+	if err != nil {
+		return
+	}
+	added := false
+	for _, p := range live {
+		if tool, ok := h.s.daemonTool(p.Comm); ok && !slices.Contains(h.daemonTools, tool) {
+			h.daemonTools = addTool(h.daemonTools, tool)
+			added = true
+			h.log.note("daemon tool %s detected in process %d", tool, p.PID)
+		}
+	}
+	if added {
+		if err := writeEvidence(h.spec.Log, h.daemonTools); err != nil && h.evidenceErr == nil {
+			h.evidenceErr = err
+		}
+	}
+}
+
+func containsPID(procs []procInfo, pid int) bool {
+	for _, p := range procs {
+		if p.PID == pid {
+			return true
+		}
+	}
+	return false
+}
+
+func containsInt(values []int, v int) bool {
+	for _, x := range values {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func describe(procs []procInfo) string {
+	s := ""
+	for i, p := range procs {
+		if i > 0 {
+			s += ", "
+		}
+		if i == 5 {
+			return s + fmt.Sprintf("and %d more", len(procs)-i)
+		}
+		s += fmt.Sprintf("%d (%s)", p.PID, p.Comm)
+	}
+	return s
+}
