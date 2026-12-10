@@ -1,0 +1,966 @@
+[
+  {
+    "name": "default xcodebuild",
+    "request": {
+      "schema_version": 1,
+      "command": "xcodebuild",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "build",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "quoted args",
+    "request": {
+      "schema_version": 1,
+      "command": "xcodebuild -workspace 'Demo App.xcworkspace' -scheme \"App \\\"Two\\\"\" test",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "test",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "scheme named test",
+    "request": {
+      "schema_version": 1,
+      "command": "xcodebuild -scheme 'test'",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "build",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "literal path",
+    "request": {
+      "schema_version": 1,
+      "command": "'/Applications/Dev Tools/usr/bin/xcodebuild' archive",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "build",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "package resolution",
+    "request": {
+      "schema_version": 1,
+      "command": "xcodebuild -resolvePackageDependencies -project App.xcodeproj",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "generate",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this generate. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "xcode info",
+    "request": {
+      "schema_version": 1,
+      "command": "xcodebuild -scheme App -showBuildSettings",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "xcode list",
+    "request": {
+      "schema_version": 1,
+      "command": "xcodebuild -project App.xcodeproj -list -json",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "xcode version",
+    "request": {
+      "schema_version": 1,
+      "command": "xcodebuild -version",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "bazel test",
+    "request": {
+      "schema_version": 1,
+      "command": "bazel --output_base '/tmp/bazel output' test //App:Tests",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "bazel",
+        "action": "test",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "bazel build",
+    "request": {
+      "schema_version": 1,
+      "command": "bazel --host_jvm_args='-Xmx2g' build //App:App",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "bazel",
+        "action": "build",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "bazel launch",
+    "request": {
+      "schema_version": 1,
+      "command": "bazel run //App:launch -- --help",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "bazel",
+        "action": "launch",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this launch. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "bazel help",
+    "request": {
+      "schema_version": 1,
+      "command": "bazel build --help",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "bazel query",
+    "request": {
+      "schema_version": 1,
+      "command": "bazel query 'kind(rule, //...)' | sort",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "bazel version",
+    "request": {
+      "schema_version": 1,
+      "command": "bazel --version",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "steve generate",
+    "request": {
+      "schema_version": 1,
+      "command": "steve generate",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "steve",
+        "action": "generate",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this generate. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "steve launch",
+    "request": {
+      "schema_version": 1,
+      "command": "steve launch",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "steve",
+        "action": "launch",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this launch. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "steve test",
+    "request": {
+      "schema_version": 1,
+      "command": "steve test",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "steve",
+        "action": "test",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "steve help",
+    "request": {
+      "schema_version": 1,
+      "command": "steve --help",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "script",
+    "request": {
+      "schema_version": 1,
+      "command": "./scripts/generate-project",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "scripts/generate-project",
+        "action": "generate",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this generate. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "script uses interpreter",
+    "request": {
+      "schema_version": 1,
+      "command": "bash ./scripts/launch-app",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "scripts/launch-app",
+        "action": "launch",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this launch. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "script help",
+    "request": {
+      "schema_version": 1,
+      "command": "./scripts/launch-app --help",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "different path same basename",
+    "request": {
+      "schema_version": 1,
+      "command": "./other/generate-project",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "bare script outside PATH coverage",
+    "request": {
+      "schema_version": 1,
+      "command": "generate-project",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "relative script path",
+    "request": {
+      "schema_version": 1,
+      "command": "../scripts/launch-app",
+      "cwd": "/repo/task/App"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "scripts/launch-app",
+        "action": "launch",
+        "cwd": "/repo/task/App"
+      },
+      "message": "Use XcodeQueue for this launch. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "absolute script path",
+    "request": {
+      "schema_version": 1,
+      "command": "'/repo/task/scripts/launch-app'",
+      "cwd": "/repo/task/App"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "scripts/launch-app",
+        "action": "launch",
+        "cwd": "/repo/task/App"
+      },
+      "message": "Use XcodeQueue for this launch. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "script outside configured root",
+    "request": {
+      "schema_version": 1,
+      "command": "/other/scripts/launch-app",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "env and absolute bazel",
+    "request": {
+      "schema_version": 1,
+      "command": "CI=1 /usr/bin/env -i -u DEBUG FOO='a b' /opt/tools/bazel build //App",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "bazel",
+        "action": "build",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "env dynamic value",
+    "request": {
+      "schema_version": 1,
+      "command": "env TARGET=\"$TARGET\" steve generate",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "steve",
+        "action": "generate",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this generate. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "xcrun xcodebuild",
+    "request": {
+      "schema_version": 1,
+      "command": "xcrun --sdk iphonesimulator xcodebuild test",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "test",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "xcrun lookup",
+    "request": {
+      "schema_version": 1,
+      "command": "xcrun --find xcodebuild",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "command lookup",
+    "request": {
+      "schema_version": 1,
+      "command": "command -v xcodebuild && type bazel",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "command invoke",
+    "request": {
+      "schema_version": 1,
+      "command": "command -- xcodebuild build",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "build",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "wrapper",
+    "request": {
+      "schema_version": 1,
+      "command": "bash -lc 'xcodebuild test'",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass",
+      "diagnostic": {
+        "code": "unsupported_wrapper",
+        "message": "The hook could not inspect an indirect shell command."
+      }
+    }
+  },
+  {
+    "name": "env split wrapper",
+    "request": {
+      "schema_version": 1,
+      "command": "env -S 'bazel test //App'",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass",
+      "diagnostic": {
+        "code": "unsupported_wrapper",
+        "message": "The hook could not inspect an indirect shell command."
+      }
+    }
+  },
+  {
+    "name": "opaque then supported",
+    "request": {
+      "schema_version": 1,
+      "command": "sh -c 'true'; steve generate",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "steve",
+        "action": "generate",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this generate. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`.",
+      "diagnostic": {
+        "code": "unsupported_wrapper",
+        "message": "The hook could not inspect an indirect shell command."
+      }
+    }
+  },
+  {
+    "name": "redirect and pipeline",
+    "request": {
+      "schema_version": 1,
+      "command": "bazel test //App 2>&1 | tee /tmp/log",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "bazel",
+        "action": "test",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "piped command",
+    "request": {
+      "schema_version": 1,
+      "command": "printf x | bazel build //App",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "bazel",
+        "action": "build",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "logical sequence",
+    "request": {
+      "schema_version": 1,
+      "command": "git status && echo ready; bazel build //App",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "bazel",
+        "action": "build",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "shell continuation",
+    "request": {
+      "schema_version": 1,
+      "command": "xcode\\\nbuild -scheme App \\\n test",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "test",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "newline after and",
+    "request": {
+      "schema_version": 1,
+      "command": "git status && # next line\n xcodebuild test",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "test",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "literal quoted command",
+    "request": {
+      "schema_version": 1,
+      "command": "echo 'xcodebuild test; bazel build' && printf '%s' \"steve generate\"",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "escaped command-shaped argument",
+    "request": {
+      "schema_version": 1,
+      "command": "echo xcodebuild\\ test\\; bazel build",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "comment",
+    "request": {
+      "schema_version": 1,
+      "command": "echo hello # bazel build //...",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "redirect target named like tool",
+    "request": {
+      "schema_version": 1,
+      "command": ">xcodebuild printf hi",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "queued invocation",
+    "request": {
+      "schema_version": 1,
+      "command": "env CI=1 /opt/bin/xq run -- xcodebuild test",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "already queued in chain",
+    "request": {
+      "schema_version": 1,
+      "command": "cd App && xq run -- steve build",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "cd in",
+    "request": {
+      "schema_version": 1,
+      "command": "cd '/repo/task' && xcodebuild test",
+      "cwd": "/other"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "test",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "cd subdir",
+    "request": {
+      "schema_version": 1,
+      "command": "cd App && xcodebuild test",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "test",
+        "cwd": "/repo/task/App"
+      },
+      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "cd out",
+    "request": {
+      "schema_version": 1,
+      "command": "cd /other && bazel build //App",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "cd failed branch",
+    "request": {
+      "schema_version": 1,
+      "command": "cd /other || xcodebuild test",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "test",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "pipeline cd stays local",
+    "request": {
+      "schema_version": 1,
+      "command": "cd /other | cat; bazel build //App",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "bazel",
+        "action": "build",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "ambiguous cd",
+    "request": {
+      "schema_version": 1,
+      "command": "cd /other; xcodebuild test",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass",
+      "diagnostic": {
+        "code": "unknown_working_directory",
+        "message": "The hook could not determine the command's working directory."
+      }
+    }
+  },
+  {
+    "name": "dynamic cd",
+    "request": {
+      "schema_version": 1,
+      "command": "cd \"$TARGET\" && xcodebuild test",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass",
+      "diagnostic": {
+        "code": "unknown_working_directory",
+        "message": "The hook could not resolve the shell directory change."
+      }
+    }
+  },
+  {
+    "name": "dynamic bazel action",
+    "request": {
+      "schema_version": 1,
+      "command": "bazel \"$ACTION\" //App",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass",
+      "diagnostic": {
+        "code": "unsupported_shell_syntax",
+        "message": "The hook could not determine the tool's action from a shell expansion."
+      }
+    }
+  },
+  {
+    "name": "dynamic Xcode setting value",
+    "request": {
+      "schema_version": 1,
+      "command": "xcodebuild MY_CONFIG=\"$VALUE\"",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "block",
+      "match": {
+        "tool": "xcodebuild",
+        "action": "build",
+        "cwd": "/repo/task"
+      },
+      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+    }
+  },
+  {
+    "name": "unmatched quote",
+    "request": {
+      "schema_version": 1,
+      "command": "echo 'xcodebuild test",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass",
+      "diagnostic": {
+        "code": "unsupported_shell_syntax",
+        "message": "shell syntax is outside classifier coverage"
+      }
+    }
+  },
+  {
+    "name": "command substitution",
+    "request": {
+      "schema_version": 1,
+      "command": "echo \"$(xcodebuild test)\"",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass",
+      "diagnostic": {
+        "code": "unsupported_shell_syntax",
+        "message": "shell syntax is outside classifier coverage"
+      }
+    }
+  },
+  {
+    "name": "subshell",
+    "request": {
+      "schema_version": 1,
+      "command": "(cd App && xcodebuild test)",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass",
+      "diagnostic": {
+        "code": "unsupported_shell_syntax",
+        "message": "shell syntax is outside classifier coverage"
+      }
+    }
+  },
+  {
+    "name": "heredoc",
+    "request": {
+      "schema_version": 1,
+      "command": "cat <<EOF\nbazel build //App\nEOF",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass",
+      "diagnostic": {
+        "code": "unsupported_shell_syntax",
+        "message": "shell syntax is outside classifier coverage"
+      }
+    }
+  },
+  {
+    "name": "unrelated repo",
+    "request": {
+      "schema_version": 1,
+      "command": "xcodebuild test",
+      "cwd": "/other"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "unrelated wrapper",
+    "request": {
+      "schema_version": 1,
+      "command": "sh -c 'xcodebuild test'",
+      "cwd": "/other"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
+    "name": "empty command",
+    "request": {
+      "schema_version": 1,
+      "command": "",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  }
+]
