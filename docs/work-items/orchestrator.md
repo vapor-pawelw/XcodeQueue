@@ -1,0 +1,72 @@
+# XcodeQueue implementation orchestration
+
+Implement the project by assigning one numbered brief to one agent. Start each
+eligible item from the integrated revision containing its dependencies. Use this
+file as the scheduling graph. The input and handoff links in each brief explain
+what data or interface matters to the individual agent.
+
+## Dependency graph
+
+An item can start as soon as its dependencies are merged and its required checks
+pass. Disjoint paths may be worked on concurrently in isolated checkouts. Merge
+through one integration branch and re-run affected checks after each merge.
+
+| Item | Depends on | Output |
+| --- | --- | --- |
+| [01](01-foundation.md) | — | Go project, contract types, seam fixtures |
+| [02](02-setup-and-source.md) | 01 | Builder registration and pinned source |
+| [03](03-durable-state.md) | 01 | Transactional state and queue transitions |
+| [04](04-process-and-logs.md) | 01 | Child supervision, output and cancellation |
+| [05](05-checkout-and-restore.md) | 01 | Builder checkout and restoration |
+| [06](06-lfs-assets.md) | 01 | LFS asset preflight and materialization |
+| [07](07-command-classifier.md) | 01 | Shared command classification |
+| [08](08-agent-skill.md) | — | Shared skill and repo instruction templates |
+| [09](09-runner.md) | 02, 03, 04, 05, 06 | Background runner and builder lease |
+| [10](10-cli.md) | 02, 03 | Core CLI against the shared runner interface |
+| [11](11-installer.md) | 01, 08 | Installer against integration manifest format |
+| [12](12-claude-adapter.md) | 01, 07 | Claude Code hook and manifest |
+| [13](13-codex-adapter.md) | 01, 07 | Codex hook and manifest |
+| [14](14-opencode-adapter.md) | 01, 07 | OpenCode hook and manifest |
+| [15](15-cleanup.md) | 02, 03 | Dedicated builder cleanup |
+| [16](16-gui.md) | 01 | macOS GUI against CLI fixtures |
+| [17](17-binary-integration.md) | 07, 09, 10, 11, 12, 13, 14, 15 | Composed binary and embedded assets |
+| [18](18-end-to-end.md) | 17 | Automated acceptance and recovery scenarios |
+| [19](19-target-mac.md) | 18 | Real repository and client verification |
+
+Start 01 and 08 together. After 01, start 02–07 and 16. Start 11 as soon as 08
+also lands. Once 07 lands, the three client adapters can run together. Start 10 and 15 as soon as 02
+and 03 land, even if runner dependencies are still in flight. 16 is independent
+of the CLI release gate. Once 17 lands, smoke-test the GUI against the real binary
+in parallel with 18 if its build target and test Mac are available.
+
+## Assignment and integration protocol
+
+1. If this directory is still documentation-only, establish a versioned integration
+   baseline before creating isolated implementation checkouts. Preserve the planning
+   documents and any existing user files.
+2. Give the worker its numbered brief, the [shared contract](contract.md), the
+   integrated base revision and the dependency outputs named in its brief. Prefer
+   brief links to dumping the entire project plan into each assignment.
+3. Keep each agent within the paths owned by its item. If the agent needs a change
+   outside its scope or to a frozen interface, resolve it centrally before merging
+   dependent work. Update the contract and notify affected active tasks.
+4. Require the agent to return changed paths, tests and results, contract changes,
+   unresolved issues, and any target-Mac verification still pending. Merge only
+   after the acceptance criteria are met or the unverified portion is explicitly
+   assigned to 19. A local fixture must never be reported as a real Xcode/Bazel run.
+5. If an item is blocked, continue launching eligible independent items. Report
+   the missing dependency, environment, decision, or permission and the affected
+   downstream items. Retry an item on the latest integrated base after the blocker
+   is resolved.
+
+## Gates
+
+- **Interface gate after 01.** Review model fields, CLI JSON fixtures, package
+  ownership and adapter manifest format before broad parallel work.
+- **Integrated CLI gate after 18.** Run the package suite and temporary-repository
+  scenarios for FIFO, cancellation at handoff, safe restore, unsafe restore,
+  builder modes and installer reruns. Keep cleanup and GUI verification traceable.
+- **Target Mac gate after 19.** Record actual Xcode/Steve/Bazel/LFS results and the
+  detected Claude Code, Codex and OpenCode versions. Test the dedicated builder first.
+  Mark main-worktree and GUI smoke checks separately. If the environment is unavailable,
+  ship the implementation status with the real-world checks explicitly pending.

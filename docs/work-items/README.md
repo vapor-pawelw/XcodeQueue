@@ -1,0 +1,10 @@
+# XcodeQueue work items
+
+Each numbered file is a brief for one implementation agent. It gives the agent its
+inputs, file ownership, deliverable and acceptance checks. Read [the shared
+contract](contract.md) and the files linked from your item. The [orchestrator
+brief](orchestrator.md) contains the complete dependency graph and release gates.
+
+The CLI, two builder modes, and cancellation run on temporary Git repositories in
+the automated suite. The real `buyers-app-ios` build and live agent-client smoke
+checks run separately on the target Mac.

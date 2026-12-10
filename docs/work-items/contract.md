@@ -1,0 +1,76 @@
+# Shared implementation contract
+
+Planning decisions for this batch are Go for the local `xq` binary, macOS as the
+first supported platform, and a small native macOS GUI. Use a single local runner
+per repository and file-based state. Keep packages independently testable and
+compose them at the CLI entry point. The numbered work items refine
+[architecture.md](../architecture.md) where it still offers alternative designs.
+
+## Repository and builder
+
+- One queue per canonical Git common directory. A task worktree supplies its local
+  `HEAD` commit, branch and working directory at submission. The CLI reports
+  uncommitted changes as excluded. Local commits need no push. Protect the SHA with
+  a queue-owned local ref until the job is finalized.
+- `xq init` creates a dedicated linked worktree at
+  `~/.local/share/xcodequeue/builders/<repo-id>`. `xq init --use-main-worktree`
+  explicitly registers the repository's main worktree. Setup is idempotent. Changing
+  an existing registration is outside this batch.
+- A job checks out its pinned commit detached in the registered builder. Before
+  switching, record the original branch or detached SHA. The full lease covers
+  preparation, execution and safe restoration. Preserve user changes and block future
+  jobs if restoration is uncertain. Only the registered builder can be switched.
+- Keep state and logs under `~/.local/state/xcodequeue/<repo-id>`, independently of
+  the builder. Temporary fixtures use separate state roots. Never use a Git checkout
+  as the queue state store.
+
+## CLI and state
+
+| Command | Contract |
+| --- | --- |
+| `xq init [--use-main-worktree]` | Register a builder for the current repository. |
+| `xq run [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...` | Save an argv array and pinned commit, return a job ID after admission. The worker runs it from the equivalent directory within the builder. |
+| `xq status [JOB] [--json]` | Return queue state or one job. JSON uses a versioned top-level envelope. |
+| `xq logs JOB [--tail N]` | Read a bounded tail of captured output. |
+| `xq wait JOB [--timeout DURATION]` | Return the terminal outcome. A client timeout leaves the job queued or running. |
+| `xq cancel JOB` | Cancel a queued job or request cancellation of the active job. |
+| `xq pause [--abort]` / `xq resume` | Pause the next dispatch. With `--abort`, also request cancellation of the job active at that instant. |
+| `xq doctor [--json]` / `xq recover` | Read-only diagnostics. Explicit recovery clears a blocked state only after verifying the checkout and process state are safe. |
+| `xq install <claude\|codex\|opencode\|all>` | Install the repo-local skill and hook integration. |
+| `xq clean [--apply] [--json]` | Preview dedicated builder cleanup by default. Apply only on explicit request. |
+
+- Admit in durable FIFO order. `--request-id` retries return the same job ID for
+  the same request and reject reuse with different input. Queue timeout starts at
+  admission and expires only a waiting job. Run timeout starts at child launch.
+- Phases are `queued`, `staging`, `checking_assets`, `running`, `stopping` and
+  `restoring`. Terminal job outcomes are `succeeded`, `failed`, `cancelled` and
+  `timed_out`. Builder health is a separate field. A job can be cancelled and its
+  builder can still be blocked.
+- Queue status exposes `schema_version`, `paused`, builder mode, path, health,
+  block reason, `ready_to_edit`, active job ID and jobs in stable order. Job status
+  exposes ID, sequence, phase or outcome, commit, branch, source path, argv,
+  timestamps, queue duration, run duration, last captured output time, exit code
+  and diagnostic when available. Timestamps are UTC. Durations in JSON are seconds.
+  Last output is optional until the first bytes arrive and is never a cancellation
+  trigger. No source-file activity watcher.
+- Use a short OS-locked transaction for state mutations and atomic replacement for
+  durable state. The same mutation that claims a job checks pause and builder health.
+  Abort-and-pause sets pause and records cancellation for the active job atomically.
+  Later jobs remain queued. `ready_to_edit` requires a paused, idle, healthy builder
+  with verified restoration and no maintenance lease.
+- The worker survives submitter exit. A wedged or crashed worker with unverified child
+  activity or checkout blocks dispatch. Clearing a stale PID alone cannot release a
+  lease. Cancellation and timeout keep the job and its logs in history.
+- Run argv directly without a shell. The CLI is for trusted local callers. The GUI
+  exposes status and specific controls. Capture logs in private bounded files, avoid
+  recording credentials or the environment in state, and document that child output
+  can itself contain sensitive data. Preserve existing Bazel settings.
+
+## Agent boundary
+
+Use one skill and one shared command classifier. Three small adapters translate agent
+events into that classifier. Known build/test/generate/project launch commands in a
+registered repository are blocked with an `xq run` hint. Routine read-only commands,
+already queued commands, and unrelated repos pass. The hook acts before execution and
+does not silently rewrite compound shell expressions. Document coverage by client
+and version. Project hooks, skill and repo instructions are complementary.
