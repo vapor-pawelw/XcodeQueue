@@ -1,0 +1,70 @@
+# XQ-11 installer handoff
+
+Use one selector with `xq install <claude|codex|opencode|all>`.
+There are no install flags. XQ-17 handles help and argument count, resolves the
+current Git **worktree root** from the caller's directory, and passes that root
+and selector to `install.Installer.Install`. Use the source worktree root even
+when a separate builder is registered. Installation works before `xq init`.
+Explicit target selection follows the [Crit quick-install model](https://github.com/tomasz-tomczyk/crit/blob/main/integrations/README.md#quick-install).
+
+## Embed the inputs
+
+Pass the adapter manifests as a slice of `model.InstallManifest`. The built
+command supplies all three. One target only needs its own manifest. The installer
+validates selected manifests, their sources, paths and config values before
+opening the worktree for installation.
+
+`Installer.Assets` is an `fs.FS` using repository-relative asset keys, including
+`integrations/shared/SKILL.md`, `integrations/shared/repository-instructions.md`
+and each manifest's `files[].source`. An embed in the `integrations` package
+has package-relative keys. Its adapter to the installer FS should strip the
+leading `integrations/` before opening an asset. All reads come from this FS.
+
+The skill is copied byte for byte to each selected `skill_destination`. Matching
+shared destinations are installed and reported once. The shared repository
+instruction snippet is returned as `Report.RepositoryInstructions`. Present it
+as a template the user can add to their existing instructions if desired. The
+manifest contract declares no instruction-file destination, so installation
+leaves repository instruction files untouched.
+
+## Handle the report
+
+- Print `Changed` and `Unchanged` as worktree-relative paths. A repeat with the
+  same inputs and files reports zero changes. An existing asset with different
+  bytes or execute permissions is a conflict.
+- Print each `Conflict` with its `Path`, `Reason` and `Resolution`. Return an
+  unsuccessful status if any conflict was reported. A conflict preserves the
+  original file and allows work on independent paths. A selected client's
+  config is skipped if an asset that client requires has a conflict.
+- Print each `TrustStep` with its client and instructions. The client handles
+  its own trust or approval. When there are conflicts, tell the user to resolve
+  them before following any trust steps.
+- An error indicates invalid inputs or an operational failure. Show any partial
+  report alongside the error. Writes are atomic per file, and rerunning can
+  finish after a partial installation.
+
+Destinations must use clean repository-relative slash paths. A symlink or
+incompatible filesystem entry in a destination path is reported as a conflict.
+The installer uses a worktree-scoped lock to serialize concurrent installations.
+
+## Config formats
+
+| Format | Handling |
+| --- | --- |
+| `json` | Strict JSON object. Preserve the existing text and insert only missing entries, with the needed separators. |
+| `jsonc` | JSON object with line comments, block comments and trailing commas. Preserve existing settings and comment text. |
+| `toml` | Provide `Installer.TOML` when a selected manifest uses TOML. For example, set it to `&install.TOMLCodec{Unmarshal: toml.Unmarshal, Marshal: toml.Marshal}` from [go-toml/v2](https://pkg.go.dev/github.com/pelletier/go-toml/v2). The codec must decode tables into `map[string]any`, arrays into `[]any`, and preserve native TOML scalar types. An applied edit re-encodes the document, which may change formatting and drop comments. A no-op keeps the original bytes. |
+
+Edits adhere to the [foundation manifest contract](../../testdata/contracts/README.md).
+`set` adds a missing key. `append` adds an item to an array or creates the array.
+An equal value is already installed. An append match path can identify a
+customized entry with the same identity. Malformed files, incompatible value
+types, and customized entries leave the entire config file intact. Each
+manifest must specify the correct file for the supported client, including its
+JSON or JSONC variant. XQ-17 must supply the TOML dependency centrally if a
+production manifest declares that format.
+
+The installer tests use the foundation Claude fixture and synthetic Codex and
+OpenCode manifests. XQ-17 should check the actual embedded assets and manifest
+paths together. XQ-18 covers the binary rerun and hook smoke test. XQ-19 covers
+client discovery, trust and live hooks on the target Mac.
