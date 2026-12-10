@@ -1,0 +1,317 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+)
+
+const registrationName = "registration.json"
+
+type registrationRecord struct {
+	Version      int                `json:"version"`
+	Registration model.Registration `json:"registration"`
+	Pending      bool               `json:"pending,omitempty"`
+}
+
+func (r *Repository) expectedRegistration(repo model.Repository, mode model.BuilderMode) (model.Registration, error) {
+	if !filepath.IsAbs(repo.GitCommonDir) || repo.ID != repositoryID(repo.GitCommonDir) ||
+		repo.StateDir != filepath.Join(r.stateRoot, repo.ID) {
+		return model.Registration{}, fmt.Errorf("invalid repository identity or state path %q", repo.StateDir)
+	}
+	var builderPath string
+	switch mode {
+	case model.BuilderDedicated:
+		builderPath = filepath.Join(r.builderRoot, repo.ID)
+	case model.BuilderMain:
+		if !filepath.IsAbs(repo.MainWorktree) {
+			return model.Registration{}, errors.New("repository has no main worktree to register")
+		}
+		builderPath = repo.MainWorktree
+	default:
+		return model.Registration{}, fmt.Errorf("invalid builder mode %q", mode)
+	}
+	return model.Registration{Repository: repo, Builder: model.Builder{Mode: mode, Path: builderPath}}, nil
+}
+
+func (r *Repository) readRegistration(repo model.Repository) (registrationRecord, error) {
+	if _, err := r.expectedRegistration(repo, model.BuilderDedicated); err != nil {
+		return registrationRecord{}, err
+	}
+	path := filepath.Join(repo.StateDir, registrationName)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return registrationRecord{}, fmt.Errorf("%w: %q", ports.ErrUnregistered, path)
+	}
+	if err != nil {
+		return registrationRecord{}, err
+	}
+	var record registrationRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return registrationRecord{}, fmt.Errorf("read %q: %w", path, err)
+	}
+	want, err := r.expectedRegistration(repo, record.Registration.Builder.Mode)
+	if record.Version != 1 || err != nil || record.Registration != want ||
+		(record.Pending && want.Builder.Mode != model.BuilderDedicated) {
+		return registrationRecord{}, fmt.Errorf("%w: invalid identity, mode, path or version in %q", ports.ErrRegistrationConflict, path)
+	}
+	return record, nil
+}
+
+func (r *Repository) Registration(ctx context.Context, repo model.Repository) (model.Registration, error) {
+	record, err := r.readRegistration(repo)
+	if err != nil {
+		return model.Registration{}, err
+	}
+	reg := record.Registration
+	if record.Pending {
+		return model.Registration{}, setupError(reg, errors.New("dedicated builder setup is incomplete; rerun init to check the worktree"))
+	}
+	if err := verifyBuilder(ctx, reg); err != nil {
+		return model.Registration{}, setupError(reg, err)
+	}
+	return reg, nil
+}
+
+func (r *Repository) Setup(ctx context.Context, repo model.Repository, mode model.BuilderMode) (model.Registration, error) {
+	reg, err := r.expectedRegistration(repo, mode)
+	if err != nil {
+		return model.Registration{}, err
+	}
+	if err := ensureOutsideCheckout(ctx, repo.StateDir); err != nil {
+		return model.Registration{}, setupError(reg, err)
+	}
+	if err := os.MkdirAll(repo.StateDir, 0700); err != nil {
+		return model.Registration{}, setupError(reg, err)
+	}
+	lock, err := acquireSetupLock(ctx, repo.StateDir)
+	if err != nil {
+		return model.Registration{}, setupError(reg, err)
+	}
+	defer lock.Close()
+
+	if err := r.setupLocked(ctx, reg); err != nil {
+		return model.Registration{}, setupError(reg, err)
+	}
+	return reg, nil
+}
+
+func (r *Repository) setupLocked(ctx context.Context, reg model.Registration) error {
+	repo := reg.Repository
+	record, err := r.readRegistration(repo)
+	switch {
+	case err == nil:
+		if record.Registration != reg {
+			return fmt.Errorf("%w: use the existing %s builder at %q",
+				ports.ErrRegistrationConflict, record.Registration.Builder.Mode, record.Registration.Builder.Path)
+		}
+		if !record.Pending {
+			return verifyBuilder(ctx, reg)
+		}
+	case !errors.Is(err, ports.ErrUnregistered):
+		return err
+	}
+
+	record = registrationRecord{Version: 1, Registration: reg}
+	if reg.Builder.Mode == model.BuilderDedicated {
+		if err := createBuilder(ctx, record); err != nil {
+			return err
+		}
+	}
+	if err := verifyBuilder(ctx, reg); err != nil {
+		return err
+	}
+	return writeRegistration(record)
+}
+
+func createBuilder(ctx context.Context, record registrationRecord) error {
+	repo, path := record.Registration.Repository, record.Registration.Builder.Path
+	if within(path, repo.StateDir) || within(repo.StateDir, path) {
+		return errors.New("builder and state directories must be separate")
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("dedicated builder path %q already exists; inspect it before retrying setup", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := ensureOutsideCheckout(ctx, path); err != nil {
+		return err
+	}
+	trees, err := listWorktrees(ctx, repo.GitCommonDir)
+	if err != nil {
+		return err
+	}
+	for _, tree := range trees {
+		treePath, err := resolvePath(tree.path)
+		if err != nil {
+			return err
+		}
+		if treePath == path {
+			return fmt.Errorf("Git already lists a worktree at %q; inspect git worktree list before retrying setup", path)
+		}
+	}
+	commit, err := git(ctx, repo.GitCommonDir, repo.GitCommonDir, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return fmt.Errorf("resolve the repository's HEAD before creating a builder: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	record.Pending = true
+	if err := writeRegistration(record); err != nil {
+		return err
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		return err
+	}
+	// Disable only the LFS filter and checkout hooks for this setup command.
+	// The asset phase materializes LFS payloads explicitly.
+	_, err = git(ctx, repo.GitCommonDir, repo.GitCommonDir, "-c", "filter.lfs.process=",
+		"-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false", "-c", "core.hooksPath=/dev/null",
+		"worktree", "add", "--detach", "--", path, gitLine(commit))
+	if err != nil {
+		return fmt.Errorf("create dedicated worktree: %w", err)
+	}
+	return nil
+}
+
+func verifyBuilder(ctx context.Context, reg model.Registration) error {
+	path := reg.Builder.Path
+	root, common, err := gitLocation(ctx, path)
+	if err != nil {
+		return err
+	}
+	if root != path || common != reg.Repository.GitCommonDir {
+		return fmt.Errorf("registered builder %q is no longer a worktree of %q", path, reg.Repository.GitCommonDir)
+	}
+	gitDir, err := worktreeGitDir(ctx, path)
+	if err != nil {
+		return err
+	}
+	if reg.Builder.Mode == model.BuilderMain {
+		if gitDir != common {
+			return fmt.Errorf("registered main builder %q now points to a linked worktree", path)
+		}
+		return nil
+	}
+	if gitDir == common {
+		return fmt.Errorf("dedicated builder %q points to the main Git directory", path)
+	}
+
+	// A copied .git file can direct Git to another worktree's branch and
+	// index. Require the linked metadata to point back to this checkout.
+	backlink, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+	if err != nil {
+		return err
+	}
+	dotGit := gitLine(backlink)
+	if !filepath.IsAbs(dotGit) {
+		dotGit = filepath.Join(gitDir, dotGit)
+	}
+	dotGit, err = filepath.EvalSymlinks(dotGit)
+	if err != nil {
+		return err
+	}
+	if dotGit != filepath.Join(path, ".git") {
+		return fmt.Errorf("dedicated builder %q points to Git metadata for %q", path, dotGit)
+	}
+	return nil
+}
+
+func ensureOutsideCheckout(ctx context.Context, path string) error {
+	resolved, err := resolvePath(path)
+	if err != nil {
+		return err
+	}
+	if resolved != path {
+		return fmt.Errorf("directory %q resolves to unexpected location %q", path, resolved)
+	}
+	dir := path
+	for {
+		info, err := os.Stat(dir)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("%q is not a directory", dir)
+			}
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		dir = filepath.Dir(dir)
+	}
+	_, err = git(ctx, dir, "", "rev-parse", "--absolute-git-dir")
+	if err == nil {
+		return fmt.Errorf("directory %q would be inside a Git checkout or metadata directory", path)
+	}
+	if notGitRepository(err) {
+		return nil
+	}
+	return err
+}
+
+func setupError(reg model.Registration, err error) error {
+	return fmt.Errorf("builder %q, queue state %q: %w", reg.Builder.Path, reg.Repository.StateDir, err)
+}
+
+func acquireSetupLock(ctx context.Context, dir string) (*os.File, error) {
+	lock, err := os.OpenFile(filepath.Join(dir, "setup.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	retry := time.NewTicker(20 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			lock.Close()
+			return nil, err
+		}
+		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return lock, nil
+		}
+		if err != syscall.EWOULDBLOCK && err != syscall.EINTR {
+			lock.Close()
+			return nil, fmt.Errorf("lock registration: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-retry.C:
+		}
+	}
+}
+
+func writeRegistration(record registrationRecord) error {
+	dir := record.Registration.Repository.StateDir
+	file, err := os.CreateTemp(dir, ".registration-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if err := json.NewEncoder(file).Encode(record); err != nil {
+		file.Close()
+		return err
+	}
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if err := errors.Join(syncErr, closeErr); err != nil {
+		return err
+	}
+	if err := os.Rename(file.Name(), filepath.Join(dir, registrationName)); err != nil {
+		return err
+	}
+	directory, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	return directory.Sync()
+}
