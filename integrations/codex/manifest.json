@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "target": "codex",
+  "skill_destination": ".agents/skills/xcodequeue/SKILL.md",
+  "files": [
+    {
+      "source": "integrations/codex/pre-command.py",
+      "destination": ".codex/hooks/xcodequeue-pre-command.py"
+    }
+  ],
+  "config_edits": [
+    {
+      "path": ".codex/hooks.json",
+      "format": "json",
+      "key": ["hooks", "PreToolUse"],
+      "action": "append",
+      "value": {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'root=$(git rev-parse --show-toplevel) && exec python3 \"$root/.codex/hooks/xcodequeue-pre-command.py\"'",
+            "timeout": 10
+          }
+        ]
+      },
+      "match": ["hooks", "0", "command"]
+    }
+  ],
+  "trust_step": "Trust the project, then use /hooks in Codex CLI to review and trust the XcodeQueue PreToolUse hook."
+}
