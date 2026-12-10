@@ -201,6 +201,8 @@ func validateSpec(spec ports.ProcessSpec) error {
 // argv[0] or recorded in the job's daemon evidence, for a ToolCheck verdict.
 // With a nil identity the marker scan is bounded by the log's creation, and a
 // missing log verifies that nothing was launched.
+// Recovery calls Inspect under exclusive worker ownership because it records
+// newly observed daemon tools before reporting live activity.
 func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentity, spec ports.ProcessSpec) (model.ProcessActivity, error) {
 	if err := ctx.Err(); err != nil {
 		return model.ActivityUnverified, err
@@ -228,7 +230,7 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 			return model.ActivityUnverified, err
 		}
 		if len(members) > 0 {
-			return model.ActivityLive, nil
+			return s.recordLiveTools(spec.Log, tools, members)
 		}
 	} else {
 		info, err := os.Lstat(path)
@@ -253,7 +255,7 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 		return model.ActivityUnverified, err
 	case len(escaped) > 0:
 		// Independently observed activity; no tool verdict can clear it.
-		return model.ActivityLive, nil
+		return s.recordLiveTools(spec.Log, tools, escaped)
 	case len(unreadable) > 0:
 		return model.ActivityUnverified, fmt.Errorf("processes started after launch could not be inspected: %s", strings.Join(unreadable, ", "))
 	case len(tools) == 0:
@@ -264,6 +266,21 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 		return activity, err
 	}
 	return activity, fmt.Errorf("%s: %w", detail, ErrToolActivityUnverified)
+}
+
+func (s *Supervisor) recordLiveTools(loc ports.LogLocation, tools []string, members []procInfo) (model.ProcessActivity, error) {
+	previous := len(tools)
+	for _, member := range members {
+		if tool, ok := s.daemonTool(member.Comm); ok {
+			tools = addTool(tools, tool)
+		}
+	}
+	if len(tools) > previous {
+		if err := writeEvidence(loc, tools); err != nil {
+			return model.ActivityUnverified, err
+		}
+	}
+	return model.ActivityLive, nil
 }
 
 // verifyTools returns ActivityStopped only when every tool has at least one

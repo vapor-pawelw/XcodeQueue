@@ -59,13 +59,17 @@
 // stopped, killed by a signal or left group members that had to be signalled.
 // Daemon tools (DefaultDaemonTools: bazel, bazelisk, steve) are matched on
 // argv[0] and by sampling session and group members while the job runs and
-// once more before stopping. A natural exit of such a client means its server
-// finished the command.
+// once more before stopping. Natural exit is determined from the leader's
+// status. A wrapper must wait for its tools and propagate interruption.
 //
 // Each sampled tool is recorded as durable per-job evidence in
 // <StateDir>/logs/<JobID>.daemons, replaced atomically and synced before it
 // is relied on and never rotated with the log. Failure to record it makes the
-// result unverified. Inspect, including from a new Supervisor, treats a tool
+// result unverified. Recovery calls Inspect under exclusive worker ownership
+// before any external signal. Inspect records live daemon tools it finds, so
+// a later inspection does not lose that information if the client exits.
+// A wrapped client that exits before a worker sample or recovery inspection
+// may still be missed. Inspect, including from a new Supervisor, treats a tool
 // named by argv[0] or by the evidence as involved and reports
 // ActivityUnverified (wrapping ErrToolActivityUnverified) until every such
 // tool has at least one ToolCheck that applies to it and all applicable

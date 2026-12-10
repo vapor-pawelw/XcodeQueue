@@ -580,6 +580,73 @@ func TestInterruptedLaunchInspection(t *testing.T) {
 	}
 }
 
+func TestInspectRecordsDaemonInOrphanedWrapper(t *testing.T) {
+	for _, savedIdentity := range []bool{false, true} {
+		t.Run("saved_identity="+strconv.FormatBool(savedIdentity), func(t *testing.T) {
+			ctx := t.Context()
+			argv := fixtureArgv("sleep")
+			opts := fastOptions()
+			opts.DaemonTools = []string{filepath.Base(argv[0])}
+			s := New(opts)
+			spec := newSpec(t, append([]string{"/bin/sh", "-c", `"$0" "$@"; :`}, argv...))
+
+			// Simulate a worker lost before it can sample the wrapped tool.
+			path, err := LogPath(spec.Log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			log, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer log.Close()
+			cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
+			cmd.Env = []string{JobEnvVar + "=" + spec.Log.JobID}
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			cmd.Stdout, cmd.Stderr = log, log
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			pid := cmd.Process.Pid
+			t.Cleanup(func() {
+				if cmd.ProcessState == nil {
+					_ = syscall.Kill(-pid, syscall.SIGKILL)
+					_ = cmd.Wait()
+				}
+			})
+			waitForLog(t, s, spec, `ready`, 1)
+			var identity *model.ProcessIdentity
+			if savedIdentity {
+				found, err := s.LookupIdentity(ctx, pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				identity = &found
+			}
+			if activity, err := s.Inspect(ctx, identity, spec); err != nil || activity != model.ActivityLive {
+				t.Fatalf("inspect with orphan: %v %v", activity, err)
+			}
+			members, err := listGroup(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			_ = cmd.Wait()
+			for _, member := range members {
+				assertGone(t, member.PID)
+			}
+			if activity, err := New(opts).Inspect(ctx, identity, spec); activity != model.ActivityUnverified || !errors.Is(err, ErrToolActivityUnverified) {
+				t.Fatalf("fresh inspect after orphan exit: %v %v", activity, err)
+			}
+		})
+	}
+}
+
 func TestInspectRejectsReusedPID(t *testing.T) {
 	s := New(fastOptions())
 	spec := newSpec(t, fixtureArgv("output"))
