@@ -1,0 +1,109 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+)
+
+type doctorReport struct {
+	SchemaVersion    int                  `json:"schema_version"`
+	StateDir         string               `json:"state_dir,omitempty"`
+	Builder          *model.BuilderStatus `json:"builder,omitempty"`
+	CheckoutVerified *bool                `json:"checkout_verified,omitempty"`
+	Paused           *bool                `json:"paused,omitempty"`
+	ReadyToEdit      bool                 `json:"ready_to_edit"`
+	ActiveJobID      string               `json:"active_job_id,omitempty"`
+	Maintenance      bool                 `json:"maintenance_active"`
+	Diagnostics      []model.Diagnostic   `json:"diagnostics"`
+}
+
+func (c *CLI) doctor(ctx context.Context, loc model.Location, discoverErr error, asJSON bool, out io.Writer) error {
+	report := doctorReport{
+		SchemaVersion: model.StatusSchemaVersion,
+		StateDir:      loc.Repository.StateDir,
+		Diagnostics:   []model.Diagnostic{},
+	}
+
+	checkErr := discoverErr
+	code := "repository_unavailable"
+	if checkErr == nil {
+		code = "registration_unavailable"
+		q, err := c.registeredQueue(ctx, loc)
+		checkErr = err
+		if err == nil {
+			code = "state_unavailable"
+			snapshot, err := q.snapshot(ctx)
+			checkErr = err
+			if err == nil {
+				report.record(snapshot)
+			}
+		}
+	}
+	if checkErr != nil {
+		switch {
+		case errors.Is(checkErr, ports.ErrNotRepository):
+			code = "not_repository"
+		case errors.Is(checkErr, ports.ErrUnregistered):
+			code = "unregistered"
+		case errors.Is(checkErr, ports.ErrStateMissing):
+			code = "state_missing"
+		case errors.Is(checkErr, ports.ErrInvalidState):
+			code = "invalid_state"
+		}
+		report.Diagnostics = append(report.Diagnostics, model.Diagnostic{Code: code, Message: checkErr.Error()})
+	} else if report.Builder.BlockReason != nil {
+		reason := *report.Builder.BlockReason
+		if reason.Hint == "" {
+			reason.Hint = "Inspect the builder and run xq recover."
+		}
+		report.Diagnostics = append(report.Diagnostics, reason)
+		checkErr = fmt.Errorf("builder blocked: %s %s", reason.Message, reason.Hint)
+	}
+
+	return errors.Join(checkErr, report.write(out, asJSON))
+}
+
+func (report *doctorReport) record(snapshot model.QueueSnapshot) {
+	builder := toBuilderStatus(snapshot)
+	report.Builder = &builder
+	report.CheckoutVerified = &snapshot.CheckoutVerified
+	report.Paused = &snapshot.Paused
+	report.ReadyToEdit = readyToEdit(snapshot)
+	report.Maintenance = snapshot.Maintenance != nil
+	if snapshot.Active != nil {
+		report.ActiveJobID = snapshot.Active.JobID
+	}
+}
+
+func (report doctorReport) write(out io.Writer, asJSON bool) error {
+	if asJSON {
+		return json.NewEncoder(out).Encode(report)
+	}
+	var text strings.Builder
+	if report.StateDir != "" {
+		fmt.Fprintf(&text, "Queue state at %s\n", report.StateDir)
+	}
+	if report.Builder != nil {
+		fmt.Fprintf(&text, "Builder %s (%s) at %s\n", report.Builder.Health, report.Builder.Mode, report.Builder.Path)
+		fmt.Fprintf(&text, "Queue paused: %t\nCheckout verified: %t\nReady to edit: %t\n",
+			*report.Paused, *report.CheckoutVerified, report.ReadyToEdit)
+		if report.ActiveJobID != "" {
+			fmt.Fprintf(&text, "Active job: %s\n", report.ActiveJobID)
+		}
+		if report.Maintenance {
+			fmt.Fprintln(&text, "Maintenance lease is active.")
+		}
+	}
+	for _, diagnostic := range report.Diagnostics {
+		describeDiagnostic(&text, diagnostic)
+	}
+	_, err := io.WriteString(out, text.String())
+	return err
+}

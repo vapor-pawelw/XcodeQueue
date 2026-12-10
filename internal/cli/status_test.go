@@ -1,0 +1,155 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+)
+
+type statusRepository struct {
+	ports.Repository
+	reg model.Registration
+}
+
+func (r statusRepository) Discover(context.Context, string) (model.Location, error) {
+	return model.Location{Repository: r.reg.Repository}, nil
+}
+
+func (r statusRepository) Registration(context.Context, model.Repository) (model.Registration, error) {
+	return r.reg, nil
+}
+
+type statusStore struct {
+	ports.Store
+	snapshot model.QueueSnapshot
+}
+
+func (s statusStore) Snapshot(context.Context) (model.QueueSnapshot, error) {
+	return s.snapshot, nil
+}
+
+func TestStatusJSONContracts(t *testing.T) {
+	for _, test := range []struct {
+		fixture string
+		now     string
+	}{
+		{"idle", "10:10:00Z"},
+		{"paused", "10:00:30Z"},
+		{"active", "10:00:20.5Z"},
+		{"stopping", "10:00:30Z"},
+		{"blocked", "10:10:00Z"},
+		{"job", "10:10:00Z"},
+	} {
+		t.Run(test.fixture, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "contracts", test.fixture+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reg := model.Registration{
+				Repository: model.Repository{ID: "example-repo", StateDir: "/fixture/state"},
+			}
+			var want model.QueueStatus
+			args := []string{"status", "--json"}
+			if test.fixture == "job" {
+				var single model.SingleJobStatus
+				if err := json.Unmarshal(data, &single); err != nil {
+					t.Fatal(err)
+				}
+				want.Jobs = []model.JobStatus{single.Job}
+				args = []string{"status", single.Job.ID, "--json"}
+			} else if err := json.Unmarshal(data, &want); err != nil {
+				t.Fatal(err)
+			}
+			reg.Builder = model.Builder{Mode: want.Builder.Mode, Path: want.Builder.Path}
+			snapshot := model.QueueSnapshot{
+				Registration:     reg,
+				Paused:           want.Paused,
+				CheckoutVerified: want.ActiveJobID == "" && want.Builder.BlockReason == nil,
+			}
+			if want.ActiveJobID != "" {
+				snapshot.Active = &model.ActiveLease{JobID: want.ActiveJobID}
+			}
+			if want.Builder.BlockReason != nil {
+				snapshot.Block = &model.BuilderBlock{Diagnostic: *want.Builder.BlockReason}
+			}
+			for _, job := range want.Jobs {
+				snapshot.Jobs = append(snapshot.Jobs, fixtureJob(job))
+			}
+			cli := New(statusRepository{reg: reg}, func(string) (ports.Store, error) {
+				return statusStore{snapshot: snapshot}, nil
+			}, nil, nil)
+			now, err := time.Parse(time.RFC3339Nano, "2026-01-15T"+test.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cli.now = func() time.Time { return now }
+			got := invoke(t.Context(), cli, ".", args...)
+			if got.code != 0 || got.stderr != "" {
+				t.Fatalf("status: %+v", got)
+			}
+			var wantJSON, gotJSON any
+			if err := json.Unmarshal(data, &wantJSON); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(got.stdout), &gotJSON); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(gotJSON, wantJSON) {
+				t.Fatalf("status differs from %s.json:\n%s", test.fixture, got.stdout)
+			}
+		})
+	}
+}
+
+func fixtureJob(status model.JobStatus) model.Job {
+	zone := time.FixedZone("fixture-local-time", 3600)
+	local := func(timestamp *time.Time) *time.Time {
+		if timestamp == nil {
+			return nil
+		}
+		converted := timestamp.In(zone)
+		return &converted
+	}
+	return model.Job{
+		ID:       status.ID,
+		Sequence: status.Sequence,
+		Phase:    status.Phase,
+		Outcome:  status.Outcome,
+		Request: model.JobRequest{
+			Source: model.Source{
+				Worktree:   status.SourcePath,
+				WorkingDir: ".",
+				Commit:     status.Commit,
+				Branch:     status.Branch,
+			},
+			Argv: status.Argv,
+		},
+		AdmittedAt:       status.AdmittedAt.In(zone),
+		ClaimedAt:        local(status.ClaimedAt),
+		StartedAt:        local(status.StartedAt),
+		ExitedAt:         local(status.ExitedAt),
+		FinishedAt:       local(status.FinishedAt),
+		LastOutputAt:     local(status.LastOutputAt),
+		ExitCode:         status.ExitCode,
+		Diagnostic:       status.Diagnostic,
+		AssetDiagnostics: status.AssetDiagnostics,
+	}
+}
+
+func TestMaintenancePreventsReadyToEdit(t *testing.T) {
+	snapshot := model.QueueSnapshot{
+		CheckoutVerified: true,
+		Paused:           true,
+		Maintenance:      &model.MaintenanceLease{},
+	}
+	if readyToEdit(snapshot) {
+		t.Fatal("builder reported ready to edit during maintenance")
+	}
+}
