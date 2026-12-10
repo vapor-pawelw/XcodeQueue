@@ -1,0 +1,76 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+)
+
+func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot, loc model.Location, request model.JobRequest, out, stderr io.Writer) error {
+	selection, err := c.repository.ResolveSource(ctx, loc)
+	if err != nil {
+		return err
+	}
+	request.Source = selection.Source
+	id := c.candidateID()
+	if findJob(snapshot, id) != nil {
+		return fmt.Errorf("%w: %s. Retry the submission to generate a new job ID", ports.ErrJobIDConflict, id)
+	}
+	if err := c.repository.Pin(ctx, q.reg.Repository, id, request.Source.Commit); err != nil {
+		return fmt.Errorf("pin commit %s for %s: %w", request.Source.Commit, id, err)
+	}
+
+	admission, err := q.store.Enqueue(ctx, id, request, c.now())
+	switch {
+	case errors.Is(err, ports.ErrCommitUncertain):
+		if request.RequestID != "" {
+			return fmt.Errorf("admission of %s is uncertain: %w. Repeat the same submission with --request-id %q", id, err, request.RequestID)
+		}
+		return fmt.Errorf("admission of %s is uncertain: %w. Check xq status %s before resubmitting", id, err, id)
+	case errors.Is(err, ports.ErrJobIDConflict):
+		// Pin is idempotent for a matching commit, so the existing job may
+		// own this ref even though Pin succeeded.
+		return fmt.Errorf("%w. Retry the submission to generate a new job ID", err)
+	case err != nil:
+		c.releaseUnusedPin(ctx, q, id, request.Source.Commit, stderr)
+		if errors.Is(err, ports.ErrRequestConflict) {
+			return fmt.Errorf("%w. Use a different --request-id for different input", err)
+		}
+		return err
+	case !admission.Created && admission.Job.ID != id:
+		c.releaseUnusedPin(ctx, q, id, request.Source.Commit, stderr)
+	}
+
+	job := admission.Job
+	_, writeErr := fmt.Fprintln(out, job.ID)
+	fmt.Fprintf(stderr, "Selected commit %s\n", job.Request.Source.Commit)
+	if selection.HasExcluded {
+		fmt.Fprintln(stderr, "Uncommitted changes were excluded.")
+	}
+	if job.Outcome == "" {
+		if err := c.worker.Activate(ctx, q.reg); err != nil {
+			return fmt.Errorf("job %s was admitted. Worker activation failed: %w. Run xq resume when ready to dispatch", job.ID, err)
+		}
+	}
+	return writeErr
+}
+
+func (c *CLI) releaseUnusedPin(ctx context.Context, q queue, id, commit string, stderr io.Writer) {
+	// Cleanup is best effort even if the submitting client was interrupted.
+	// Inspect durable history before deleting a pin because request replay
+	// can take precedence over a candidate collision in Enqueue.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	snapshot, err := q.snapshot(ctx)
+	if err == nil && findJob(snapshot, id) == nil {
+		err = c.repository.Unpin(ctx, q.reg.Repository, id, commit)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Could not release the candidate ref for %s: %v\n", id, err)
+	}
+}

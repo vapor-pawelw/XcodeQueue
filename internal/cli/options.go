@@ -1,0 +1,106 @@
+package cli
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"slices"
+	"time"
+
+	"xcodequeue/internal/model"
+)
+
+const usage = `Usage:
+  xq init [--use-main-worktree]
+  xq run [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
+  xq status [JOB] [--json]
+  xq logs JOB [--tail N]
+  xq wait JOB [--timeout DURATION]
+  xq cancel JOB
+  xq pause [--abort]
+  xq resume
+  xq doctor [--json]
+  xq recover
+
+Wait defaults to five minutes. Log tail defaults to the last 100 lines.`
+
+type command struct {
+	name    string
+	jobID   string
+	main    bool
+	json    bool
+	abort   bool
+	tail    int
+	timeout time.Duration
+	request model.JobRequest
+}
+
+func parse(args []string) (command, error) {
+	if len(args) == 0 {
+		return command{}, errors.New(usage)
+	}
+	cmd := command{name: args[0]}
+	args = args[1:]
+	flags := flag.NewFlagSet(cmd.name, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	switch cmd.name {
+	case "init":
+		flags.BoolVar(&cmd.main, "use-main-worktree", false, "")
+	case "run":
+		end := slices.Index(args, "--")
+		if end < 0 || end+1 == len(args) || args[end+1] == "" {
+			return command{}, errors.New("usage: xq run [options] -- PROGRAM ARG...")
+		}
+		cmd.request.Argv = args[end+1:]
+		args = args[:end]
+		flags.StringVar(&cmd.request.RequestID, "request-id", "", "")
+		flags.DurationVar(&cmd.request.WaitTimeout, "wait-timeout", 0, "")
+		flags.DurationVar(&cmd.request.RunTimeout, "run-timeout", 0, "")
+	case "status", "doctor":
+		flags.BoolVar(&cmd.json, "json", false, "")
+	case "logs":
+		flags.IntVar(&cmd.tail, "tail", 100, "")
+	case "wait":
+		flags.DurationVar(&cmd.timeout, "timeout", 5*time.Minute, "")
+	case "pause":
+		flags.BoolVar(&cmd.abort, "abort", false, "")
+	case "cancel", "resume", "recover":
+	default:
+		return command{}, fmt.Errorf("unknown command %q. Run xq --help", cmd.name)
+	}
+
+	if err := flags.Parse(args); err != nil {
+		return command{}, fmt.Errorf("xq %s: %w", cmd.name, err)
+	}
+	rest := flags.Args()
+	switch cmd.name {
+	case "status", "logs", "wait", "cancel":
+		// Accept options before or after the single job ID.
+		if len(rest) > 0 {
+			cmd.jobID = rest[0]
+			if err := flags.Parse(rest[1:]); err != nil {
+				return command{}, fmt.Errorf("xq %s: %w", cmd.name, err)
+			}
+			rest = flags.Args()
+			if cmd.jobID == "" {
+				return command{}, fmt.Errorf("xq %s: job ID is empty", cmd.name)
+			}
+		}
+		if cmd.name != "status" && cmd.jobID == "" {
+			return command{}, fmt.Errorf("xq %s requires a job ID", cmd.name)
+		}
+	}
+	if len(rest) > 0 {
+		return command{}, fmt.Errorf("xq %s: unexpected argument %q", cmd.name, rest[0])
+	}
+	switch {
+	case cmd.request.WaitTimeout < 0 || cmd.request.RunTimeout < 0:
+		return command{}, errors.New("xq run: timeouts must be non-negative")
+	case cmd.name == "wait" && cmd.timeout <= 0:
+		return command{}, errors.New("xq wait: --timeout must be positive")
+	case cmd.name == "logs" && cmd.tail <= 0:
+		return command{}, errors.New("xq logs: --tail must be positive")
+	}
+	return cmd, nil
+}

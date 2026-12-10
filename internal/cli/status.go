@@ -1,0 +1,184 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"xcodequeue/internal/model"
+)
+
+func writeStatus(out io.Writer, snapshot model.QueueSnapshot, id string, asJSON bool, now time.Time) error {
+	if id != "" {
+		job := findJob(snapshot, id)
+		if job == nil {
+			return missingJob(id)
+		}
+		status := toJobStatus(*job, now)
+		if asJSON {
+			return json.NewEncoder(out).Encode(model.SingleJobStatus{SchemaVersion: model.StatusSchemaVersion, Job: status})
+		}
+		return writeJobWithBuilder(out, status, snapshot)
+	}
+
+	status := toQueueStatus(snapshot, now)
+	if asJSON {
+		return json.NewEncoder(out).Encode(status)
+	}
+	var text strings.Builder
+	fmt.Fprintf(&text, "Queue paused: %t\nReady to edit: %t\n", status.Paused, status.ReadyToEdit)
+	describeBuilder(&text, status.Builder)
+	if status.ActiveJobID != "" {
+		fmt.Fprintf(&text, "Active job: %s\n", status.ActiveJobID)
+	}
+	if len(status.Jobs) == 0 {
+		fmt.Fprintln(&text, "No jobs.")
+	}
+	for _, job := range status.Jobs {
+		describeJob(&text, job)
+	}
+	_, err := io.WriteString(out, text.String())
+	return err
+}
+
+func toQueueStatus(snapshot model.QueueSnapshot, now time.Time) model.QueueStatus {
+	status := model.QueueStatus{
+		SchemaVersion: model.StatusSchemaVersion,
+		Paused:        snapshot.Paused,
+		Builder:       toBuilderStatus(snapshot),
+		ReadyToEdit:   readyToEdit(snapshot),
+		Jobs:          make([]model.JobStatus, 0, len(snapshot.Jobs)),
+	}
+	if snapshot.Active != nil {
+		status.ActiveJobID = snapshot.Active.JobID
+	}
+	// The store returns snapshots in ascending admission sequence.
+	for _, job := range snapshot.Jobs {
+		status.Jobs = append(status.Jobs, toJobStatus(job, now))
+	}
+	return status
+}
+
+func toBuilderStatus(snapshot model.QueueSnapshot) model.BuilderStatus {
+	builder := model.BuilderStatus{
+		Mode:   snapshot.Registration.Builder.Mode,
+		Path:   snapshot.Registration.Builder.Path,
+		Health: model.BuilderHealthy,
+	}
+	if snapshot.Block != nil {
+		builder.Health = model.BuilderBlocked
+		builder.BlockReason = &snapshot.Block.Diagnostic
+	}
+	return builder
+}
+
+func readyToEdit(snapshot model.QueueSnapshot) bool {
+	return snapshot.Paused && snapshot.Active == nil && snapshot.Maintenance == nil &&
+		snapshot.Block == nil && snapshot.CheckoutVerified
+}
+
+func toJobStatus(job model.Job, now time.Time) model.JobStatus {
+	source := job.Request.Source
+	status := model.JobStatus{
+		ID:               job.ID,
+		Sequence:         job.Sequence,
+		Phase:            job.Phase,
+		Outcome:          job.Outcome,
+		Commit:           source.Commit,
+		Branch:           source.Branch,
+		SourcePath:       source.Worktree,
+		Argv:             job.Request.Argv,
+		AdmittedAt:       job.AdmittedAt.UTC(),
+		ClaimedAt:        utc(job.ClaimedAt),
+		StartedAt:        utc(job.StartedAt),
+		ExitedAt:         utc(job.ExitedAt),
+		FinishedAt:       utc(job.FinishedAt),
+		LastOutputAt:     utc(job.LastOutputAt),
+		ExitCode:         job.ExitCode,
+		Diagnostic:       job.Diagnostic,
+		AssetDiagnostics: job.AssetDiagnostics,
+	}
+
+	queueEnd := now
+	if job.ClaimedAt != nil {
+		queueEnd = *job.ClaimedAt
+	} else if job.FinishedAt != nil {
+		queueEnd = *job.FinishedAt
+	}
+	status.QueueSeconds = elapsedSeconds(job.AdmittedAt, queueEnd)
+	if job.StartedAt != nil {
+		runEnd := now
+		if job.ExitedAt != nil {
+			runEnd = *job.ExitedAt
+		}
+		seconds := elapsedSeconds(*job.StartedAt, runEnd)
+		status.RunSeconds = &seconds
+	}
+	return status
+}
+
+func utc(timestamp *time.Time) *time.Time {
+	if timestamp == nil {
+		return nil
+	}
+	converted := timestamp.UTC()
+	return &converted
+}
+
+func elapsedSeconds(start, end time.Time) float64 {
+	return max(0, end.Sub(start).Seconds())
+}
+
+func writeJobWithBuilder(out io.Writer, job model.JobStatus, snapshot model.QueueSnapshot) error {
+	var text strings.Builder
+	describeJob(&text, job)
+	describeBuilder(&text, toBuilderStatus(snapshot))
+	_, err := io.WriteString(out, text.String())
+	return err
+}
+
+func describeJob(out *strings.Builder, job model.JobStatus) {
+	state := string(job.Phase)
+	if job.Outcome != "" {
+		state = string(job.Outcome)
+	}
+	fmt.Fprintf(out, "Job %s %s (commit %s)", job.ID, state, job.Commit)
+	if job.ExitCode != nil {
+		fmt.Fprintf(out, ", exit code %d", *job.ExitCode)
+	}
+	fmt.Fprintf(out, ", queued %.3fs", job.QueueSeconds)
+	if job.RunSeconds != nil {
+		fmt.Fprintf(out, ", ran %.3fs", *job.RunSeconds)
+	}
+	branch := job.Branch
+	if branch == "" {
+		branch = "detached HEAD"
+	}
+	fmt.Fprintf(out, "\n  Source: %s (%s)\n  Argv: %q\n", job.SourcePath, branch, job.Argv)
+	if job.LastOutputAt != nil {
+		fmt.Fprintf(out, "  Last output: %s\n", job.LastOutputAt.Format(time.RFC3339Nano))
+	}
+	if job.Diagnostic != nil {
+		describeDiagnostic(out, *job.Diagnostic)
+	}
+	for _, asset := range job.AssetDiagnostics {
+		fmt.Fprintf(out, "  Asset %s (%s)\n", asset.Path, asset.ObjectID)
+		describeDiagnostic(out, asset.Diagnostic)
+	}
+}
+
+func describeBuilder(out *strings.Builder, builder model.BuilderStatus) {
+	fmt.Fprintf(out, "Builder %s (%s) at %s\n", builder.Health, builder.Mode, builder.Path)
+	if builder.BlockReason != nil {
+		describeDiagnostic(out, *builder.BlockReason)
+	}
+}
+
+func describeDiagnostic(out *strings.Builder, diagnostic model.Diagnostic) {
+	fmt.Fprintf(out, "  %s\n", diagnostic.Message)
+	if diagnostic.Hint != "" {
+		fmt.Fprintf(out, "  %s\n", diagnostic.Hint)
+	}
+}
