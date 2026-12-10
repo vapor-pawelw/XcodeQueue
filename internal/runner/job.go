@@ -1,0 +1,441 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+)
+
+// outputRecordInterval bounds state writes for the last output time.
+const outputRecordInterval = time.Second
+
+var (
+	errJobCancelled   = errors.New("job cancellation was requested")
+	errWorkerStopping = errors.New("the queue worker is stopping")
+	errLeaseLost      = errors.New("the builder lease no longer belongs to this job")
+)
+
+// run is one claimed job under its builder lease.
+type run struct {
+	w       *worker
+	token   string
+	job     model.Job
+	journal model.RecoveryJournal
+	ctx     context.Context // Cancelled by persisted cancellation or worker shutdown.
+	cancel  context.CancelCauseFunc
+}
+
+// end describes how a job finishes after it may have touched the builder.
+type end struct {
+	outcome model.JobOutcome
+	diag    *model.Diagnostic
+	assets  []model.AssetDiagnostic
+	process model.ProcessResult
+	staged  bool // Staging was attempted, so the checkout must be restored.
+}
+
+// runJob executes a claimed job. busy reports a requeue that should wait for
+// the recheck interval. An error means state could not be updated, so the
+// worker must stop dispatching; any lease left behind is recovered later.
+func (w *worker) runJob(parent context.Context, token string, job model.Job) (busy bool, err error) {
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(parent))
+	defer cancel(nil)
+	stopParent := context.AfterFunc(parent, func() { cancel(errWorkerStopping) })
+	defer stopParent()
+	watchDone := make(chan struct{})
+	defer close(watchDone)
+	go w.watchCancellation(ctx, cancel, token, job.ID, watchDone)
+
+	r := &run{w: w, token: token, job: job, ctx: ctx, cancel: cancel}
+	return r.execute()
+}
+
+// watchCancellation polls durable state for a cancellation request.
+func (w *worker) watchCancellation(ctx context.Context, cancel context.CancelCauseFunc, token, jobID string, done <-chan struct{}) {
+	tick := time.NewTicker(w.opts().CancelPollInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+		}
+		snap, err := w.store.Snapshot(ctx)
+		if err != nil {
+			continue // Transient; the lease is still ours.
+		}
+		if a := snap.Active; a == nil || a.Token != token {
+			cancel(errLeaseLost)
+			return
+		}
+		if job := findJob(snap, jobID); job != nil && job.CancelRequestedAt != nil {
+			cancel(errJobCancelled)
+			return
+		}
+	}
+}
+
+func (r *run) checkpoint(ctx context.Context, cp Checkpoint) {
+	if f := r.w.opts().Checkpoint; f != nil {
+		f(ctx, r.job.ID, cp)
+	}
+}
+
+func (r *run) stopped() bool { return r.ctx.Err() != nil }
+
+// cancelled re-reads durable state before a builder mutation or launch, so a
+// cancellation recorded before that point is honored without waiting for the
+// poller. A cancellation arriving later is handled as an in-flight stop.
+func (r *run) cancelled() bool {
+	if r.stopped() {
+		return true
+	}
+	snap, err := r.w.store.Snapshot(r.ctx)
+	if err != nil {
+		return r.stopped()
+	}
+	if a := snap.Active; a == nil || a.Token != r.token {
+		r.cancel(errLeaseLost)
+	} else if job := findJob(snap, r.job.ID); job != nil && job.CancelRequestedAt != nil {
+		r.cancel(errJobCancelled)
+	}
+	return r.stopped()
+}
+
+func (r *run) builder() model.Builder { return r.w.reg.Builder }
+
+func (r *run) commit() string { return r.job.Request.Source.Commit }
+
+func (r *run) execute() (bool, error) {
+	w := r.w
+	r.checkpoint(r.ctx, CheckpointClaimed)
+	if r.stopped() {
+		return false, r.requeue(r.cancelDiag())
+	}
+	saved, err := w.deps().Checkout.Preflight(r.ctx, r.builder(), r.commit())
+	if r.cancelled() {
+		return false, r.requeue(r.cancelDiag())
+	}
+	if err != nil {
+		diag := model.Diagnostic{
+			Code: "builder_busy",
+			Message: fmt.Sprintf("The builder at %s has changes that prevent staging: %v.",
+				r.builder().Path, err),
+			Hint: fmt.Sprintf("Commit, stash or move the changes in the builder. The queue rechecks every %s.",
+				w.opts().RecheckInterval),
+		}
+		if !errors.Is(err, ports.ErrBuilderBusy) {
+			diag.Code = "builder_unavailable"
+			diag.Message = fmt.Sprintf("The builder at %s could not be verified before staging: %v.", r.builder().Path, err)
+			diag.Hint = fmt.Sprintf("Run xq doctor and fix the builder checkout. The queue rechecks every %s.",
+				w.opts().RecheckInterval)
+		}
+		return true, r.requeue(diag)
+	}
+
+	r.journal = model.RecoveryJournal{SavedCheckout: &saved, StageStarted: true}
+	if err := r.record(ports.ActiveUpdate{}); err != nil {
+		// The intent may not be durable, so staging must not start. A
+		// requeue is refused if the intent did commit; restore instead.
+		if rerr := r.requeue(model.Diagnostic{Code: "state_write_failed", Message: err.Error()}); rerr == nil {
+			return false, nil
+		}
+		return false, r.finish(end{outcome: model.OutcomeFailed, staged: true, diag: stateDiag(err)})
+	}
+	// Staging is not interrupted part way; cancellation is honored after it.
+	if err := w.deps().Checkout.Stage(context.WithoutCancel(r.ctx), r.builder(), r.commit(), saved); err != nil {
+		return false, r.finish(end{outcome: model.OutcomeFailed, staged: true, diag: &model.Diagnostic{
+			Code:    "stage_failed",
+			Message: fmt.Sprintf("Could not check out %s in the builder: %v.", r.commit(), err),
+		}})
+	}
+	_ = r.record(ports.ActiveUpdate{Phase: model.PhaseCheckingAssets})
+	r.checkpoint(r.ctx, CheckpointStaged)
+	if r.cancelled() {
+		return false, r.finish(r.cancelEnd())
+	}
+
+	if e, ok := r.materialize(); !ok {
+		return false, r.finish(e)
+	}
+	r.checkpoint(r.ctx, CheckpointLaunch)
+	if r.cancelled() {
+		return false, r.finish(r.cancelEnd())
+	}
+	return false, r.finish(r.launch())
+}
+
+func (r *run) materialize() (end, bool) {
+	w := r.w
+	var paths []string
+	if f := w.opts().RequiredPaths; f != nil {
+		var err error
+		if paths, err = f(r.ctx, w.reg, r.job); err != nil {
+			if r.stopped() {
+				return r.cancelEnd(), false
+			}
+			return end{outcome: model.OutcomeFailed, staged: true, diag: &model.Diagnostic{
+				Code:    "asset_config_invalid",
+				Message: fmt.Sprintf("Could not read the required LFS path configuration: %v.", err),
+			}}, false
+		}
+	}
+	diags, err := w.deps().Assets.Materialize(r.ctx, ports.AssetRequest{
+		Registration: w.reg, Commit: r.commit(), RequiredPaths: paths,
+	})
+	switch {
+	case err == nil:
+		return end{}, true
+	case r.stopped():
+		e := r.cancelEnd()
+		e.assets = diags
+		return e, false
+	case errors.Is(err, ports.ErrAssetsMissing):
+		return end{outcome: model.OutcomeFailed, staged: true, assets: diags, diag: &model.Diagnostic{
+			Code:    "assets_missing",
+			Message: "Required LFS objects are missing from the local cache, so the command was not launched.",
+			Hint:    "Fetch the listed objects with git lfs fetch, then resubmit the job.",
+		}}, false
+	default:
+		return end{outcome: model.OutcomeFailed, staged: true, assets: diags, diag: &model.Diagnostic{
+			Code:    "asset_check_failed",
+			Message: fmt.Sprintf("The LFS asset check failed, so the command was not launched: %v.", err),
+		}}, false
+	}
+}
+
+func (r *run) launch() end {
+	w := r.w
+	r.journal.LaunchPending = true
+	if err := r.record(ports.ActiveUpdate{Phase: model.PhaseRunning}); err != nil {
+		return end{outcome: model.OutcomeFailed, staged: true, diag: stateDiag(err),
+			process: model.ProcessResult{Activity: model.ActivityStopped}}
+	}
+	if r.cancelled() {
+		e := r.cancelEnd()
+		e.process.Activity = model.ActivityStopped
+		return e
+	}
+	spec := r.spec()
+	res, err := w.deps().Process.Start(r.ctx, spec)
+	h := res.Handle
+	if h == nil {
+		activity := res.Activity
+		if activity != model.ActivityStopped {
+			activity = model.ActivityUnverified
+		}
+		e := end{outcome: model.OutcomeFailed, staged: true, process: model.ProcessResult{Activity: activity},
+			diag: &model.Diagnostic{
+				Code:    "launch_failed",
+				Message: fmt.Sprintf("Could not launch %q: %v.", spec.Argv[0], err),
+			}}
+		if r.stopped() && activity == model.ActivityStopped {
+			e = r.cancelEnd()
+			e.process.Activity = activity
+		}
+		return e
+	}
+	if err != nil {
+		w.logf("job %s: launch reported %v; supervising the started process", r.job.ID, err)
+	}
+
+	id, started := h.Identity(), h.StartedAt()
+	r.journal.Process, r.journal.LaunchPending = &id, false
+	if err := r.record(ports.ActiveUpdate{StartedAt: &started}); err != nil {
+		w.logf("job %s: journal process identity: %v; stopping it", r.job.ID, err)
+		h.RequestStop()
+	}
+	result, werr := r.supervise(h)
+
+	stopped := result.Activity == model.ActivityStopped
+	if stopped {
+		r.journal.ProcessStopped = true
+		if err := r.record(ports.ActiveUpdate{ExitedAt: result.ExitedAt, LastOutputAt: result.LastOutputAt}); err != nil {
+			w.logf("job %s: journal process exit: %v", r.job.ID, err)
+		}
+	}
+	e := end{process: result, staged: true}
+	switch {
+	case result.StopReason == model.StopTimedOut:
+		e.outcome = model.OutcomeTimedOut
+	case result.StopReason == model.StopRequested:
+		e.outcome = model.OutcomeCancelled
+		if errors.Is(context.Cause(r.ctx), errWorkerStopping) {
+			e.diag = &model.Diagnostic{Code: "worker_stopped", Message: "The queue worker stopped while the job was running."}
+		}
+	case result.ExitCode != nil && *result.ExitCode == 0 && werr == nil:
+		e.outcome = model.OutcomeSucceeded
+	default:
+		e.outcome = model.OutcomeFailed
+	}
+	if werr != nil && result.Diagnostic == nil {
+		e.diag = &model.Diagnostic{Code: "process_supervision_failed", Message: werr.Error()}
+	}
+	return e
+}
+
+// supervise waits for the child, forwarding cancellation and output times.
+func (r *run) supervise(h ports.ProcessHandle) (model.ProcessResult, error) {
+	tick := time.NewTicker(r.w.opts().CancelPollInterval)
+	defer tick.Stop()
+	cancelled := r.ctx.Done()
+	stopping := h.Stopping()
+	var lastOutput, lastWrite time.Time
+	for {
+		select {
+		case <-h.Done():
+			return h.Wait()
+		case <-cancelled:
+			cancelled = nil
+			h.RequestStop()
+		case <-stopping:
+			stopping = nil
+			_ = r.record(ports.ActiveUpdate{Phase: model.PhaseStopping})
+		case <-tick.C:
+			// Each record is a synced state write, so output times are
+			// recorded at most once per outputRecordInterval.
+			if t := h.LastOutputAt(); t != nil && t.After(lastOutput) && time.Since(lastWrite) >= outputRecordInterval {
+				lastOutput, lastWrite = *t, time.Now()
+				_ = r.record(ports.ActiveUpdate{LastOutputAt: t})
+			}
+		}
+	}
+}
+
+// finish restores the checkout when that is safe and releases the lease.
+func (r *run) finish(e end) error {
+	w := r.w
+	safety := ports.SafetyResult{CheckoutVerified: true}
+	switch {
+	case e.process.Activity == model.ActivityLive || e.process.Activity == model.ActivityUnverified:
+		safety = blocked(processDiag(r.job, r.journal.Process, e.process))
+	case e.staged:
+		_ = r.record(ports.ActiveUpdate{Phase: model.PhaseRestoring})
+		if err := w.restore(r.ctx, r.job, *r.journal.SavedCheckout); err != nil {
+			safety = blocked(restoreDiag(r.builder(), *r.journal.SavedCheckout, err))
+		}
+	}
+	if e.outcome == "" {
+		e.outcome = model.OutcomeFailed
+	}
+	job, err := w.finalize(r.ctx, r.token, r.job.ID, ports.Completion{
+		Outcome:          e.outcome,
+		FinishedAt:       w.now(),
+		Process:          e.process,
+		Diagnostic:       e.diag,
+		AssetDiagnostics: e.assets,
+		Safety:           safety,
+	})
+	if err != nil {
+		return fmt.Errorf("finalize job %s: %w", r.job.ID, err)
+	}
+	if !safety.CheckoutVerified {
+		w.logf("job %s finished %s; builder blocked: %s", job.ID, job.Outcome, safety.BlockReason.Message)
+	}
+	return nil
+}
+
+// restore runs with a fresh, bounded context so cancellation cannot
+// interrupt it.
+func (w *worker) restore(ctx context.Context, job model.Job, saved model.SavedCheckout) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.opts().RestoreTimeout)
+	defer cancel()
+	if f := w.opts().Checkpoint; f != nil {
+		f(ctx, job.ID, CheckpointRestore)
+	}
+	return w.deps().Checkout.Restore(ctx, w.reg.Builder, job.Request.Source.Commit, saved)
+}
+
+func (r *run) requeue(diag model.Diagnostic) error {
+	if _, err := r.w.requeue(r.ctx, r.token, r.job.ID, diag); err != nil {
+		return fmt.Errorf("requeue job %s: %w", r.job.ID, err)
+	}
+	return nil
+}
+
+// record journals the current evidence with an update.
+func (r *run) record(u ports.ActiveUpdate) error {
+	journal := r.journal
+	u.Journal = &journal
+	return r.w.update(r.ctx, r.token, u)
+}
+
+func (r *run) spec() ports.ProcessSpec {
+	return jobSpec(r.w.reg, r.job)
+}
+
+func jobSpec(reg model.Registration, job model.Job) ports.ProcessSpec {
+	return ports.ProcessSpec{
+		Argv:       append([]string(nil), job.Request.Argv...),
+		Directory:  filepath.Join(reg.Builder.Path, filepath.FromSlash(job.Request.Source.WorkingDir)),
+		RunTimeout: job.Request.RunTimeout,
+		Log:        ports.LogLocation{StateDir: reg.Repository.StateDir, JobID: job.ID},
+	}
+}
+
+func (r *run) cancelDiag() model.Diagnostic {
+	if errors.Is(context.Cause(r.ctx), errJobCancelled) {
+		return model.Diagnostic{Code: "cancelled_before_staging", Message: "Cancellation was requested before staging."}
+	}
+	return model.Diagnostic{
+		Code:    "worker_stopped",
+		Message: "The queue worker stopped before staging; the job keeps its place in the queue.",
+		Hint:    "Run xq resume to restart dispatch.",
+	}
+}
+
+func (r *run) cancelEnd() end {
+	e := end{outcome: model.OutcomeCancelled, staged: true}
+	if !errors.Is(context.Cause(r.ctx), errJobCancelled) {
+		e.diag = &model.Diagnostic{Code: "worker_stopped", Message: "The queue worker stopped before the command was launched."}
+	}
+	return e
+}
+
+func blocked(d model.Diagnostic) ports.SafetyResult {
+	return ports.SafetyResult{BlockReason: &d}
+}
+
+func stateDiag(err error) *model.Diagnostic {
+	return &model.Diagnostic{Code: "state_write_failed", Message: fmt.Sprintf("Could not record job progress: %v.", err)}
+}
+
+func processDiag(job model.Job, id *model.ProcessIdentity, result model.ProcessResult) model.Diagnostic {
+	detail := "its process state"
+	if result.Diagnostic != nil {
+		detail = result.Diagnostic.Message
+	}
+	group := "processes carrying XQ_JOB_ID=" + job.ID
+	if id != nil {
+		group = fmt.Sprintf("process group %d of job %s", id.GroupID, job.ID)
+	}
+	if result.Activity == model.ActivityLive {
+		return model.Diagnostic{
+			Code:    "process_live",
+			Message: fmt.Sprintf("Build activity from %s is still running, so the builder was not restored.", group),
+			Hint:    "Wait for it to exit or stop it, then run xq recover.",
+		}
+	}
+	return model.Diagnostic{
+		Code:    "process_unverified",
+		Message: fmt.Sprintf("Termination of %s could not be verified (%s), so the builder was not restored.", group, detail),
+		Hint:    "Confirm that no build processes or tool daemons are still working for the job, then run xq recover.",
+	}
+}
+
+func restoreDiag(builder model.Builder, saved model.SavedCheckout, err error) model.Diagnostic {
+	target := "detached HEAD at " + saved.Commit
+	if saved.BranchRef != "" {
+		target = saved.BranchRef + " at " + saved.Commit
+	}
+	return model.Diagnostic{
+		Code:    "restore_failed",
+		Message: fmt.Sprintf("The builder at %s could not be safely restored to %s: %v.", builder.Path, target, err),
+		Hint:    "Preserve any changes in the builder, return it to the original checkout, then run xq recover.",
+	}
+}

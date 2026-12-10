@@ -1,0 +1,262 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+)
+
+// recoverStale handles a lease left by a dead owner. The caller holds the
+// worker lock, which proves that no other worker owns an active lease. A
+// lease that cannot be verified becomes a builder block, which is not an
+// error here; dispatch stays unavailable until Recover clears it.
+func (w *worker) recoverStale(ctx context.Context) error {
+	snap, err := w.store.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if a := snap.Active; a != nil {
+		if _, err := w.recoverActive(ctx, snap, *a); err != nil {
+			return err
+		}
+	}
+	if snap, err = w.store.Snapshot(ctx); err != nil {
+		return err
+	}
+	if m := snap.Maintenance; m != nil {
+		if _, err := w.recoverMaintenance(ctx, *m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recoverActive finalizes an orphaned job from its journal. It returns the
+// safety result that was recorded.
+func (w *worker) recoverActive(ctx context.Context, snap model.QueueSnapshot, lease model.ActiveLease) (ports.SafetyResult, error) {
+	job := findJob(snap, lease.JobID)
+	if job == nil {
+		return ports.SafetyResult{}, fmt.Errorf("%w: active lease names unknown job %s", ports.ErrInvalidState, lease.JobID)
+	}
+	j := lease.Journal
+	w.logf("recovering job %s left by a stopped worker", job.ID)
+	if !j.StageStarted && !j.LaunchPending && j.Process == nil && job.StartedAt == nil {
+		// Nothing touched the builder; keep the job's queue position.
+		_, err := w.requeue(ctx, lease.Token, job.ID, model.Diagnostic{
+			Code:    "worker_interrupted",
+			Message: "The queue worker stopped before staging; the job keeps its place in the queue.",
+		})
+		return ports.SafetyResult{CheckoutVerified: true}, err
+	}
+
+	safety, activity := w.verifyLease(ctx, *job, j)
+	if activity == model.ActivityStopped && j.Process != nil && !j.ProcessStopped {
+		next := j
+		next.ProcessStopped = true
+		if err := w.update(ctx, lease.Token, ports.ActiveUpdate{Journal: &next}); err != nil {
+			w.logf("journal recovered process exit for %s: %v", job.ID, err)
+		}
+	}
+	_, err := w.finalize(ctx, lease.Token, job.ID, ports.Completion{
+		Outcome:    model.OutcomeFailed,
+		FinishedAt: w.now(),
+		Process:    model.ProcessResult{Activity: activity},
+		Diagnostic: &model.Diagnostic{
+			Code:    "worker_interrupted",
+			Message: "The queue worker stopped while it held the builder; the command's result is unknown.",
+			Hint:    "Resubmit the command.",
+		},
+		Safety: safety,
+	})
+	if err != nil {
+		return ports.SafetyResult{}, fmt.Errorf("finalize recovered job %s: %w", job.ID, err)
+	}
+	return safety, nil
+}
+
+// verifyLease checks recorded process activity before the checkout. A
+// process is inspected before anything else touches the builder, and the
+// checkout is restored only after the process is verified stopped.
+func (w *worker) verifyLease(ctx context.Context, job model.Job, j model.RecoveryJournal) (ports.SafetyResult, model.ProcessActivity) {
+	activity := model.ActivityStopped
+	var inspectErr error
+	switch {
+	case j.ProcessStopped:
+	case j.Process != nil:
+		id := *j.Process
+		activity, inspectErr = w.deps().Process.Inspect(ctx, &id, jobSpec(w.reg, job))
+	case j.LaunchPending:
+		activity, inspectErr = w.deps().Process.Inspect(ctx, nil, jobSpec(w.reg, job))
+	}
+	if activity != model.ActivityStopped && activity != model.ActivityLive {
+		activity = model.ActivityUnverified
+	}
+	if activity == model.ActivityStopped && inspectErr != nil {
+		activity = model.ActivityUnverified
+	}
+	if activity != model.ActivityStopped {
+		result := model.ProcessResult{Activity: activity}
+		if inspectErr != nil {
+			result.Diagnostic = &model.Diagnostic{Code: "process_inspection", Message: inspectErr.Error()}
+		}
+		return blocked(processDiag(job, j.Process, result)), activity
+	}
+	if j.StageStarted {
+		if j.SavedCheckout == nil {
+			return blocked(model.Diagnostic{
+				Code:    "restore_failed",
+				Message: "Staging was recorded without the original checkout.",
+				Hint:    "Inspect the builder and queue state with xq doctor.",
+			}), activity
+		}
+		if err := w.restore(ctx, job, *j.SavedCheckout); err != nil {
+			return blocked(restoreDiag(w.reg.Builder, *j.SavedCheckout, err)), activity
+		}
+	}
+	return ports.SafetyResult{CheckoutVerified: true}, activity
+}
+
+// recoverMaintenance releases a maintenance lease only when its owner is
+// verified gone and the builder checkout passes preflight. A live owner is
+// left alone. It reports whether the lease was released.
+func (w *worker) recoverMaintenance(ctx context.Context, m model.MaintenanceLease) (bool, error) {
+	gone, err := w.ownerGone(ctx, m.Owner)
+	if err != nil || !gone {
+		return false, nil
+	}
+	w.logf("releasing maintenance lease of stopped process %d", m.Owner.PID)
+	safety := ports.SafetyResult{CheckoutVerified: true}
+	if err := w.verifyIdleCheckout(ctx); err != nil {
+		safety = blocked(model.Diagnostic{
+			Code:    "maintenance_interrupted",
+			Message: fmt.Sprintf("A maintenance operation stopped and the builder at %s could not be verified: %v.", w.reg.Builder.Path, err),
+			Hint:    "Inspect the builder checkout, then run xq recover.",
+		})
+	}
+	dctx, cancel := w.durable(ctx)
+	defer cancel()
+	err = w.store.EndMaintenance(dctx, m.Token, safety)
+	if errors.Is(err, ports.ErrCommitUncertain) || errors.Is(err, ports.ErrLeaseConflict) {
+		snap, serr := w.store.Snapshot(dctx)
+		if serr == nil && (snap.Maintenance == nil || snap.Maintenance.Token != m.Token) {
+			return true, nil
+		}
+	}
+	return err == nil, err
+}
+
+func (w *worker) ownerGone(ctx context.Context, owner model.ProcessIdentity) (bool, error) {
+	id, err := w.deps().Process.LookupIdentity(ctx, owner.PID)
+	switch {
+	case errors.Is(err, ports.ErrProcessMissing):
+		return true, nil
+	case err != nil:
+		return false, err
+	default:
+		return id.StartID != owner.StartID, nil
+	}
+}
+
+// verifyIdleCheckout verifies a builder that no job holds: Git state is
+// readable, no operation is in progress and no tracked change exists.
+func (w *worker) verifyIdleCheckout(ctx context.Context) error {
+	head, err := w.deps().BuilderHead(ctx, w.reg.Builder)
+	if err != nil {
+		return err
+	}
+	_, err = w.deps().Checkout.Preflight(ctx, w.reg.Builder, head)
+	return err
+}
+
+// recoverBlock clears a builder block after verifying its evidence again.
+func (w *worker) recoverBlock(ctx context.Context) error {
+	snap, err := w.store.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	b := snap.Block
+	if b == nil {
+		return nil
+	}
+	var job *model.Job
+	safety := ports.SafetyResult{CheckoutVerified: true}
+	switch {
+	case b.Active != nil:
+		if job = findJob(snap, b.Active.JobID); job == nil {
+			return fmt.Errorf("%w: the builder block names unknown job %s", ports.ErrRecoveryUnsafe, b.Active.JobID)
+		}
+		safety, _ = w.verifyLease(ctx, *job, b.Active.Journal)
+	case b.Maintenance != nil:
+		gone, err := w.ownerGone(ctx, b.Maintenance.Owner)
+		switch {
+		case err != nil:
+			safety = blocked(model.Diagnostic{Code: "maintenance_unverified", Message: err.Error()})
+		case !gone:
+			safety = blocked(model.Diagnostic{
+				Code:    "maintenance_live",
+				Message: fmt.Sprintf("Maintenance process %d is still running.", b.Maintenance.Owner.PID),
+			})
+		default:
+			if err := w.verifyIdleCheckout(ctx); err != nil {
+				safety = blocked(model.Diagnostic{Code: "checkout_unverified", Message: err.Error()})
+			}
+		}
+	default:
+		safety = blocked(model.Diagnostic{Code: "block_unexplained", Message: "The builder block has no recorded lease evidence."})
+	}
+	if !safety.CheckoutVerified {
+		d := safety.BlockReason
+		msg := d.Message
+		if d.Hint != "" {
+			msg += " " + d.Hint
+		}
+		return fmt.Errorf("%w: %s", ports.ErrRecoveryUnsafe, msg)
+	}
+
+	// Clear only the block that was verified.
+	dctx, cancel := w.durable(ctx)
+	defer cancel()
+	current, err := w.store.Snapshot(dctx)
+	if err != nil {
+		return err
+	}
+	if current.Block == nil || current.Block.Token != b.Token {
+		return fmt.Errorf("%w: the builder block changed during recovery; run xq recover again", ports.ErrRecoveryUnsafe)
+	}
+	err = w.store.ClearBlock(dctx, b.Token)
+	if errors.Is(err, ports.ErrCommitUncertain) {
+		if after, serr := w.store.Snapshot(dctx); serr == nil && (after.Block == nil || after.Block.Token != b.Token) {
+			err = nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	w.logf("cleared builder block %s", b.Diagnostic.Code)
+	if job != nil && job.Outcome != "" {
+		w.unpin(ctx, *job)
+	}
+	return nil
+}
+
+// gitHead reads the builder's checked-out commit without inheriting a
+// caller's Git environment.
+func gitHead(ctx context.Context, builder model.Builder) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", builder.Path, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}")
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("read builder HEAD: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
