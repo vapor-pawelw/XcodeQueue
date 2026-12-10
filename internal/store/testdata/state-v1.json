@@ -1,0 +1,109 @@
+{
+  "format": "xcodequeue-state",
+  "version": 1,
+  "revision": 12,
+  "next_sequence": 4,
+  "registration": {
+    "repository_id": "example-repo",
+    "git_common_dir": "/Users/example/repos/app/.git",
+    "main_worktree": "/Users/example/repos/app",
+    "state_dir": "/Users/example/.local/state/xcodequeue/example-repo",
+    "builder_mode": "dedicated",
+    "builder_path": "/Users/example/.local/share/xcodequeue/builders/example-repo"
+  },
+  "paused": true,
+  "checkout_verified": false,
+  "active": {
+    "token": "lease-7",
+    "job_id": "job-02",
+    "journal": {
+      "saved_checkout": {
+        "commit": "fedcba9876543210fedcba9876543210fedcba98",
+        "branch_ref": "refs/heads/main"
+      },
+      "stage_started": true,
+      "launch_pending": false,
+      "process": {
+        "pid": 4242,
+        "group_id": 4242,
+        "start_id": "1736935205.123456"
+      },
+      "process_stopped": false
+    }
+  },
+  "jobs": [
+    {
+      "id": "job-01",
+      "sequence": 1,
+      "request": {
+        "worktree": "/Users/example/worktrees/queue",
+        "working_dir": ".",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "branch": "feature/queue",
+        "argv": [
+          "xcodebuild",
+          "test",
+          "-scheme",
+          "Team App"
+        ],
+        "wait_timeout_ns": 0,
+        "run_timeout_ns": 0
+      },
+      "outcome": "succeeded",
+      "admitted_at": "2026-01-15T10:00:00Z",
+      "claimed_at": "2026-01-15T10:00:02Z",
+      "started_at": "2026-01-15T10:00:05Z",
+      "exited_at": "2026-01-15T10:01:00Z",
+      "finished_at": "2026-01-15T10:01:03Z",
+      "last_output_at": "2026-01-15T10:00:59.5Z",
+      "exit_code": 0
+    },
+    {
+      "id": "job-02",
+      "sequence": 2,
+      "request": {
+        "request_id": "agent-42",
+        "worktree": "/Users/example/worktrees/other",
+        "working_dir": "App/Sources",
+        "commit": "abcdef0123456789abcdef0123456789abcdef01",
+        "branch": "",
+        "argv": [
+          "bazel",
+          "test",
+          "//app:tests"
+        ],
+        "wait_timeout_ns": 600000000000,
+        "run_timeout_ns": 1800000000000
+      },
+      "phase": "stopping",
+      "admitted_at": "2026-01-15T10:00:10Z",
+      "claimed_at": "2026-01-15T10:01:04Z",
+      "started_at": "2026-01-15T10:01:08Z",
+      "last_output_at": "2026-01-15T10:01:30Z",
+      "cancel_requested_at": "2026-01-15T10:01:40Z"
+    },
+    {
+      "id": "job-03",
+      "sequence": 3,
+      "request": {
+        "worktree": "/Users/example/worktrees/queue",
+        "working_dir": ".",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "branch": "feature/queue",
+        "argv": [
+          "xcodebuild",
+          "build"
+        ],
+        "wait_timeout_ns": 0,
+        "run_timeout_ns": 0
+      },
+      "phase": "queued",
+      "admitted_at": "2026-01-15T10:01:20Z",
+      "diagnostic": {
+        "code": "builder_busy",
+        "message": "The builder has tracked changes.",
+        "hint": "Commit or stash the changes in the builder."
+      }
+    }
+  ]
+}

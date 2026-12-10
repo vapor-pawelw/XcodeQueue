@@ -1,0 +1,23 @@
+{
+  "format": "xcodequeue-state",
+  "version": 1,
+  "revision": 12,
+  "next_sequence": 4,
+  "registration": {
+    "repository_id": "example-repo",
+    "git_common_dir": "/Users/example/repos/app/.git",
+    "main_worktree": "/Users/example/repos/app",
+    "state_dir": "/Users/example/.local/state/xcodequeue/example-repo",
+    "builder_mode": "dedicated",
+    "builder_path": "/Users/example/.local/share/xcodequeue/builders/example-repo"
+  },
+  "paused": true,
+  "checkout_verified": false,
+  "active": {
+    "token": "lease-7",
+    "job_id": "job-02",
+    "journal": {
+      "saved_checkout": {
+        "commit": "fedcba9876543210fedcba9876543210fedcba98",
+        "branch_ref": "refs/heads/main"
+ 
