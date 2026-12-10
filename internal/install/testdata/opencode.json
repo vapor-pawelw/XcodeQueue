@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "target": "opencode",
+  "skill_destination": ".agents/skills/xcodequeue/SKILL.md",
+  "files": [
+    {
+      "source": "integrations/opencode/plugin.ts",
+      "destination": ".opencode/xcodequeue.ts"
+    }
+  ],
+  "config_edits": [
+    {
+      "path": "opencode.jsonc",
+      "format": "jsonc",
+      "key": ["plugin"],
+      "action": "append",
+      "value": "./.opencode/xcodequeue.ts"
+    }
+  ]
+}
