@@ -51,9 +51,11 @@ in parallel with 18 if its build target and test Mac are available.
    outside its scope or to a frozen interface, resolve it centrally before merging
    dependent work. Update the contract and notify affected active tasks.
 4. Require the agent to return changed paths, tests and results, contract changes,
-   unresolved issues, and any target-Mac verification still pending. Inspect the
-   actual diff and independently run the checks relevant to acceptance. Send
-   substantive findings back with a concrete reproduction and severity. Resolve
+   unresolved issues, and any target-Mac verification still pending. Assign an
+   independent reviewer the numbered brief, relevant contract and candidate
+   revision. Ask the reviewer to inspect the actual diff, run acceptance checks
+   and report concise findings with severity and reproduction. The orchestrator
+   decides whether to merge and reruns the affected integration checks. Resolve
    critical and high findings before merging, with no cap on correction rounds.
    For lower-severity findings, request up to two correction rounds per item.
    Fix small findings during integration. Merge only after the acceptance criteria
