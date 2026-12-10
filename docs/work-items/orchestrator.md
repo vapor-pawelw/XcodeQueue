@@ -69,4 +69,4 @@ in parallel with 18 if its build target and test Mac are available.
 - **Target Mac gate after 19.** Record actual Xcode/Steve/Bazel/LFS results and the
   detected Claude Code, Codex and OpenCode versions. Test the dedicated builder first.
   Mark main-worktree and GUI smoke checks separately. If the environment is unavailable,
-  ship the implementation status with the real-world checks explicitly pending.
+  run the surrogate checks in XQ-19 and record the real-world checks still pending.

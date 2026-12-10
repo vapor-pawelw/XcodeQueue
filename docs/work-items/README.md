@@ -8,3 +8,5 @@ brief](orchestrator.md) contains the complete dependency graph and release gates
 The CLI, two builder modes, and cancellation run on temporary Git repositories in
 the automated suite. The real `buyers-app-ios` build and live agent-client smoke
 checks run separately on the target Mac.
+If the checkout is unavailable, XQ-19 exercises an isolated surrogate repository
+and records which checks still require the real repository or clients.

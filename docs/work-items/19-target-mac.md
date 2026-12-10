@@ -16,6 +16,20 @@ workspace and Bazel output base. Smoke-test the three installed agent hooks with
 one intercepted command and one allowed command each. Verify main-worktree mode
 in a safe checkout before using it on a live editing workspace.
 
+When `buyers-app-ios` is unavailable, create an isolated, reproducible surrogate
+repo on this Mac and exercise both builder modes. Include a linked task worktree
+with a local-only commit, a project command run from a repository subdirectory,
+and a Vendor asset with a valid LFS pointer. Verify with a locally cached payload
+and with the object missing in a separate fixture. Use a minimal Xcode project
+with the installed toolchain for build, test and repeat-build checks when the SDK
+permits it. Use small Steve/Bazel stand-ins to check direct argv, stable working
+directory and cancellation when the real tools are unavailable. Exercise
+installed hooks with local clients when possible and with their documented event
+fixtures otherwise. Include commands or fixture source needed to reproduce the
+surrogate results. Use the GUI against the real `xq` binary if available.
+
 **Accept** · Record exact commands, target IDs and tool versions, observed outcomes
 and remaining gaps. Never treat a synthetic result as a target-repo result.
-Leave checks pending if the required Mac, checkout or client version is unavailable.
+Report which surrogate checks used real tools and which used stand-ins. Leave
+repo-specific settings, build behavior and live-client checks pending where the
+required checkout or client is unavailable.
