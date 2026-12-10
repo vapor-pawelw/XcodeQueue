@@ -1,0 +1,33 @@
+[
+  {
+    "name": "recognized build",
+    "command": "xcodebuild -scheme 'Demo App' build",
+    "cwd": "main",
+    "decision": "block"
+  },
+  {
+    "name": "queued invocation",
+    "command": "xq run -- xcodebuild -scheme 'Demo App' build",
+    "cwd": "main",
+    "decision": "pass"
+  },
+  {
+    "name": "routine command",
+    "command": "git status --short",
+    "cwd": "main/subdir",
+    "decision": "pass"
+  },
+  {
+    "name": "local workdir override to a linked checkout",
+    "command": "./scripts/generate-project",
+    "cwd": "linked checkout/subdir",
+    "decision": "block"
+  },
+  {
+    "name": "session launched from a linked checkout subdirectory",
+    "command": "bazel test //app:tests",
+    "session_cwd": "linked checkout/subdir",
+    "cwd": "linked checkout/subdir",
+    "decision": "block"
+  }
+]
