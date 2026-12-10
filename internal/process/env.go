@@ -1,0 +1,68 @@
+package process
+
+import (
+	"os"
+	"slices"
+	"strings"
+)
+
+// JobEnvVar carries the job ID into every launched child. Descendants inherit
+// it, which lets Inspect find processes from an interrupted launch or ones that
+// left the process group. Nested tooling can also use it to detect that it is
+// already running inside a queued job.
+const JobEnvVar = "XQ_JOB_ID"
+
+// DefaultEnvNames is the documented build environment allowlist. Only these
+// variables, any LC_* locale variable and Options.ExtraEnvNames pass from the
+// worker's environment to the child. Values are never written to state or logs.
+var DefaultEnvNames = []string{
+	"PATH",
+	"HOME",
+	"USER",
+	"LOGNAME",
+	"SHELL",
+	"TMPDIR",
+	"LANG",
+	"TZ",
+	"DEVELOPER_DIR", // Xcode selection, e.g. for xcodebuild and xcrun.
+	"SSH_AUTH_SOCK", // Agent socket path for dependency fetches over SSH.
+}
+
+// fixedEnv is always set for the child. NSUnbufferedIO makes Foundation tools
+// such as xcodebuild flush output to the log pipe as it is produced.
+var fixedEnv = []string{"NSUnbufferedIO=YES"}
+
+func buildEnv(base []string, extra []string, jobID string) []string {
+	allowed := func(name string) bool {
+		return strings.HasPrefix(name, "LC_") ||
+			slices.Contains(DefaultEnvNames, name) || slices.Contains(extra, name)
+	}
+	if base == nil {
+		base = os.Environ()
+	}
+	values := map[string]string{}
+	var order []string
+	set := func(name, value string) {
+		if _, ok := values[name]; !ok {
+			order = append(order, name)
+		}
+		values[name] = value
+	}
+	for _, kv := range base {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || name == "" || name == JobEnvVar || !allowed(name) {
+			continue
+		}
+		set(name, value)
+	}
+	for _, kv := range fixedEnv {
+		name, value, _ := strings.Cut(kv, "=")
+		set(name, value)
+	}
+	set(JobEnvVar, jobID)
+	env := make([]string, 0, len(order))
+	for _, name := range order {
+		env = append(env, name+"="+values[name])
+	}
+	return env
+}
