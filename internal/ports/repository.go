@@ -1,0 +1,45 @@
+// Package ports defines the contracts between XcodeQueue's component packages.
+package ports
+
+import (
+	"context"
+	"errors"
+
+	"xcodequeue/internal/model"
+)
+
+var (
+	ErrNotRepository        = errors.New("not a Git worktree")
+	ErrUnregistered         = errors.New("builder is not registered")
+	ErrRegistrationConflict = errors.New("existing builder registration differs")
+	ErrPinConflict          = errors.New("job ref points to a different commit")
+)
+
+// Repository is owned by internal/repository (XQ-02). Paths in its results are
+// absolute except Location.WorkingDir and Source.WorkingDir. Its implementation
+// owns Git calls, canonicalization, setup locking and default root resolution.
+type Repository interface {
+	// Discover identifies the repository and caller's location. It returns
+	// ErrNotRepository for a directory outside a Git worktree.
+	Discover(ctx context.Context, cwd string) (model.Location, error)
+
+	// Registration reads the existing registration or returns ErrUnregistered.
+	Registration(ctx context.Context, repo model.Repository) (model.Registration, error)
+
+	// Setup creates or reads an identical registration under a setup lock.
+	// ErrRegistrationConflict preserves any existing incompatible registration.
+	// A partial setup returns an error identifying the worktree and state paths.
+	Setup(ctx context.Context, repo model.Repository, mode model.BuilderMode) (model.Registration, error)
+
+	// ResolveSource selects and verifies the caller's full HEAD object ID. An
+	// unborn HEAD or unavailable source returns an error before admission.
+	ResolveSource(ctx context.Context, loc model.Location) (model.SourceSelection, error)
+
+	// Pin creates the queue-owned ref refs/xcodequeue/jobs/<jobID> at commit.
+	// The operation is idempotent for the same ID and commit.
+	Pin(ctx context.Context, repo model.Repository, jobID, commit string) error
+
+	// Unpin removes that ref only if it still points at commit. A missing ref
+	// is success. Pin and Unpin return ErrPinConflict for a different object.
+	Unpin(ctx context.Context, repo model.Repository, jobID, commit string) error
+}

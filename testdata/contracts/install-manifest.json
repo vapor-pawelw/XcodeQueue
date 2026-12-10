@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "target": "claude",
+  "skill_destination": ".claude/skills/xcodequeue/SKILL.md",
+  "files": [
+    {
+      "source": "integrations/claude/pre-command.sh",
+      "destination": ".claude/hooks/xcodequeue-pre-command.sh",
+      "executable": true
+    }
+  ],
+  "config_edits": [
+    {
+      "path": ".claude/settings.json",
+      "format": "json",
+      "key": ["hooks", "PreToolUse"],
+      "action": "append",
+      "value": {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.claude/hooks/xcodequeue-pre-command.sh\""
+          }
+        ]
+      },
+      "match": ["hooks", "0", "command"]
+    }
+  ],
+  "trust_step": "Review the project hook in the client before enabling it."
+}

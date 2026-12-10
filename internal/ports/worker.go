@@ -1,0 +1,68 @@
+package ports
+
+import (
+	"context"
+	"errors"
+
+	"xcodequeue/internal/model"
+)
+
+var (
+	ErrBuilderBusy       = errors.New("builder checkout is temporarily busy")
+	ErrCheckoutUnsafe    = errors.New("builder checkout safety could not be verified")
+	ErrAssetsMissing     = errors.New("required LFS objects are missing")
+	ErrWorkerUnavailable = errors.New("queue worker could not be activated")
+	ErrRecoveryUnsafe    = errors.New("queue recovery safety could not be verified")
+)
+
+// Checkout is owned by internal/checkout (XQ-05). Only the registered Builder
+// is eligible for mutation. The runner must hold the lease, save the original
+// checkout and write staging intent before calling Stage.
+type Checkout interface {
+	// Preflight inspects the current checkout without mutating it. It returns
+	// ErrBuilderBusy for tracked changes or collisions that prevent safe
+	// staging, and ErrCheckoutUnsafe if the starting state is unverifiable.
+	Preflight(ctx context.Context, builder model.Builder, commit string) (model.SavedCheckout, error)
+
+	// Stage checks out the pinned commit detached after revalidating the
+	// restore point and collision checks. A failed stage may have mutated the
+	// checkout. Consult Restore before releasing the lease.
+	Stage(ctx context.Context, builder model.Builder, commit string, saved model.SavedCheckout) error
+
+	// Restore safely restores and verifies the original checkout after staging
+	// was attempted. It also handles the already-restored or partially staged
+	// case. It returns ErrCheckoutUnsafe when it cannot verify restoration.
+	Restore(ctx context.Context, builder model.Builder, commit string, saved model.SavedCheckout) error
+}
+
+// Assets is owned by internal/assets (XQ-06). Materialize checks the staged
+// commit, uses cached LFS objects and verifies payloads. RequiredPaths nil
+// selects all LFS paths. A non-nil list selects the explicit repo-relative paths.
+// It never fetches over the network. Missing objects return path/OID diagnostics
+// with ErrAssetsMissing. Cancellation returns the context error and any
+// diagnostics already found. Any error prevents child launch.
+type Assets interface {
+	Materialize(ctx context.Context, request AssetRequest) ([]model.AssetDiagnostic, error)
+}
+
+type AssetRequest struct {
+	Registration  model.Registration
+	Commit        string
+	RequiredPaths []string
+}
+
+// Worker is owned by internal/runner (XQ-09). The CLI calls it through this port.
+// The runner owns worker lifetime locking, recovery and polling cross-process
+// cancellations from Store.
+type Worker interface {
+	// Activate ensures an independent worker is live, or arranges its
+	// race-safe startup. Repeated calls coalesce. A successful result does not
+	// promise dispatch. Failure wraps ErrWorkerUnavailable and leaves any
+	// already-admitted job and its pin durable.
+	Activate(ctx context.Context, reg model.Registration) error
+
+	// Recover checks durable lease evidence, process activity and the builder
+	// checkout before clearing a block. It is idempotent on a safe queue and
+	// returns ErrRecoveryUnsafe with a diagnostic if verification fails.
+	Recover(ctx context.Context, reg model.Registration) error
+}
