@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "paused": false,
+  "builder": {
+    "mode": "dedicated",
+    "path": "/Users/example/.local/share/xcodequeue/builders/example-repo",
+    "health": "healthy"
+  },
+  "ready_to_edit": false,
+  "active_job_id": "job-01",
+  "jobs": [
+    {
+      "id": "job-01",
+      "sequence": 1,
+      "phase": "running",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "branch": "feature/queue",
+      "source_path": "/Users/example/worktrees/queue",
+      "argv": ["xcodebuild", "test", "-scheme", "Team App"],
+      "admitted_at": "2026-01-15T10:00:00Z",
+      "claimed_at": "2026-01-15T10:00:02Z",
+      "started_at": "2026-01-15T10:00:05Z",
+      "last_output_at": "2026-01-15T10:00:17Z",
+      "queue_seconds": 2,
+      "run_seconds": 15.5
+    },
+    {
+      "id": "job-02",
+      "sequence": 2,
+      "phase": "queued",
+      "commit": "abcdef0123456789abcdef0123456789abcdef01",
+      "branch": "",
+      "source_path": "/Users/example/worktrees/other",
+      "argv": ["bazel", "test", "//app:tests"],
+      "admitted_at": "2026-01-15T10:00:10Z",
+      "queue_seconds": 10.5
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+// Package model defines data exchanged between XcodeQueue components.
+package model
+
+type BuilderMode string
+
+const (
+	BuilderDedicated BuilderMode = "dedicated"
+	BuilderMain      BuilderMode = "main_worktree"
+)
+
+type BuilderHealth string
+
+const (
+	BuilderHealthy BuilderHealth = "healthy"
+	BuilderBlocked BuilderHealth = "blocked"
+)
+
+// Repository identifies a queue by its canonical Git common directory.
+type Repository struct {
+	ID           string
+	GitCommonDir string
+	MainWorktree string
+	StateDir     string
+}
+
+// Location adds the caller's worktree and directory to the repository identity.
+type Location struct {
+	Repository Repository
+	Worktree   string
+	WorkingDir string // Slash-separated path relative to Worktree, "." at its root.
+}
+
+type Builder struct {
+	Mode BuilderMode
+	Path string
+}
+
+type Registration struct {
+	Repository Repository
+	Builder    Builder
+}
+
+// Source is the immutable input selected from the submitting worktree.
+type Source struct {
+	Worktree   string
+	WorkingDir string // Slash-separated path relative to Worktree, "." at its root.
+	Commit     string // Full Git object ID, for either supported Git object format.
+	Branch     string // Short branch name, empty for a detached HEAD.
+}
+
+// SourceSelection includes submission feedback that does not affect a retry's identity.
+type SourceSelection struct {
+	Source      Source
+	HasExcluded bool // Staged, unstaged or untracked changes were excluded.
+}
+
+// SavedCheckout is the restore point observed before staging.
+type SavedCheckout struct {
+	Commit    string // Full object ID, including when BranchRef is set.
+	BranchRef string // Full refs/heads/... name, empty for a detached checkout.
+}
