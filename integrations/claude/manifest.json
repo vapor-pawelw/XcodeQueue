@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "target": "claude",
+  "skill_destination": ".claude/skills/xcodequeue/SKILL.md",
+  "files": [
+    {
+      "source": "integrations/claude/pre-command.sh",
+      "destination": ".claude/hooks/xcodequeue-pre-command.sh",
+      "executable": true
+    }
+  ],
+  "config_edits": [
+    {
+      "path": ".claude/settings.json",
+      "format": "json",
+      "key": ["hooks", "PreToolUse"],
+      "action": "append",
+      "value": {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/xcodequeue-pre-command.sh",
+            "timeout": 15
+          }
+        ]
+      },
+      "match": ["hooks", "0", "command"]
+    }
+  ],
+  "trust_step": "Claude Code asks you to trust project hooks. Review .claude/settings.json and .claude/hooks/xcodequeue-pre-command.sh in the client, then accept them. Requires xq on the hook's PATH."
+}
