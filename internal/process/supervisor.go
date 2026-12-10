@@ -33,9 +33,12 @@ var (
 var DefaultDaemonTools = []string{"bazel", "bazelisk", "steve"}
 
 // ToolCheck verifies that a tool's out-of-group daemon is not doing work for a
-// job. Check must return ActivityStopped only on positive evidence.
+// job. Applies reports whether the check verifies the named daemon tool (an
+// entry of Options.DaemonTools) for the job. Only applicable checks can clear
+// uncertainty about that tool. Check must return ActivityStopped only on
+// positive evidence. A check never clears a live job-marked process.
 type ToolCheck interface {
-	Applies(spec ports.ProcessSpec) bool
+	Applies(tool string, spec ports.ProcessSpec) bool
 	Check(ctx context.Context, spec ports.ProcessSpec) (model.ProcessActivity, error)
 }
 
@@ -194,9 +197,10 @@ func validateSpec(spec ports.ProcessSpec) error {
 }
 
 // Inspect looks for the identified session and process group, for any process
-// that inherited the job's environment marker, and, for daemon tools, for a
-// ToolCheck verdict. With a nil identity the marker scan is bounded by the
-// log's creation, and a missing log verifies that nothing was launched.
+// that inherited the job's environment marker, and, for daemon tools named by
+// argv[0] or recorded in the job's daemon evidence, for a ToolCheck verdict.
+// With a nil identity the marker scan is bounded by the log's creation, and a
+// missing log verifies that nothing was launched.
 func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentity, spec ports.ProcessSpec) (model.ProcessActivity, error) {
 	if err := ctx.Err(); err != nil {
 		return model.ActivityUnverified, err
@@ -205,6 +209,10 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 		return model.ActivityUnverified, errUnsupported
 	}
 	path, err := LogPath(spec.Log)
+	if err != nil {
+		return model.ActivityUnverified, err
+	}
+	tools, err := readEvidence(spec.Log)
 	if err != nil {
 		return model.ActivityUnverified, err
 	}
@@ -225,6 +233,9 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 	} else {
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
+			if len(tools) > 0 {
+				return model.ActivityUnverified, errors.New("daemon evidence exists but the launch log is missing")
+			}
 			return model.ActivityStopped, nil
 		}
 		if err != nil {
@@ -233,52 +244,70 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 		// Allow for coarse file timestamps relative to process start times.
 		since = startTimeOf(fileBirth(info).Add(-time.Second))
 	}
+	if tool, ok := s.daemonTool(spec.Argv[0]); ok {
+		tools = addTool(tools, tool)
+	}
 	escaped, unreadable, err := markedProcesses(spec.Log.JobID, since)
-	if err != nil {
-		return model.ActivityUnverified, err
-	}
-	daemon := s.isDaemonTool(spec.Argv[0])
-	if len(escaped) == 0 && len(unreadable) == 0 && !daemon {
-		return model.ActivityStopped, nil
-	}
-	if activity, checked, err := s.runToolChecks(ctx, spec); checked {
-		return activity, err
-	}
 	switch {
+	case err != nil:
+		return model.ActivityUnverified, err
 	case len(escaped) > 0:
+		// Independently observed activity; no tool verdict can clear it.
 		return model.ActivityLive, nil
 	case len(unreadable) > 0:
 		return model.ActivityUnverified, fmt.Errorf("processes started after launch could not be inspected: %s", strings.Join(unreadable, ", "))
-	default:
-		return model.ActivityUnverified, fmt.Errorf("%s: %w", filepath.Base(spec.Argv[0]), ErrToolActivityUnverified)
+	case len(tools) == 0:
+		return model.ActivityStopped, nil
 	}
+	activity, detail, err := s.verifyTools(ctx, tools, spec)
+	if activity == model.ActivityStopped || err != nil {
+		return activity, err
+	}
+	return activity, fmt.Errorf("%s: %w", detail, ErrToolActivityUnverified)
 }
 
-// runToolChecks reports checked=false when no check applies. Every applicable
-// check must report stopped for the combined verdict to be stopped.
-func (s *Supervisor) runToolChecks(ctx context.Context, spec ports.ProcessSpec) (model.ProcessActivity, bool, error) {
-	checked := false
-	for _, check := range s.opts.ToolChecks {
-		if !check.Applies(spec) {
-			continue
-		}
-		checked = true
-		activity, err := check.Check(ctx, spec)
-		if err != nil || activity != model.ActivityStopped {
-			if activity == model.ActivityStopped || activity == "" {
-				activity = model.ActivityUnverified
+// verifyTools returns ActivityStopped only when every tool has at least one
+// applicable check and every applicable check reports stopped. Otherwise it
+// returns the first non-stopped verdict (live is kept, anything else is
+// unverified), a description and any check error.
+func (s *Supervisor) verifyTools(ctx context.Context, tools []string, spec ports.ProcessSpec) (model.ProcessActivity, string, error) {
+	done := make(map[int]bool)
+	for _, tool := range tools {
+		relevant := false
+		for i, check := range s.opts.ToolChecks {
+			if !check.Applies(tool, spec) {
+				continue
 			}
-			return activity, true, err
+			relevant = true
+			if done[i] {
+				continue
+			}
+			done[i] = true
+			activity, err := check.Check(ctx, spec)
+			if err != nil || activity != model.ActivityStopped {
+				if activity != model.ActivityLive {
+					activity = model.ActivityUnverified
+				}
+				return activity, fmt.Sprintf("%s check reported %s", tool, activity), err
+			}
+		}
+		if !relevant {
+			return model.ActivityUnverified, fmt.Sprintf("%s: no tool check is configured", tool), nil
 		}
 	}
-	return model.ActivityStopped, checked, nil
+	return model.ActivityStopped, "", nil
 }
 
-func (s *Supervisor) isDaemonTool(name string) bool {
+// daemonTool returns the configured daemon tool that name (a path or a
+// process command name) refers to.
+func (s *Supervisor) daemonTool(name string) (string, bool) {
 	base := filepath.Base(name)
-	return slices.ContainsFunc(s.opts.DaemonTools, func(tool string) bool {
-		return base == tool || strings.HasPrefix(base, tool+"-")
-	})
+	for _, tool := range s.opts.DaemonTools {
+		if base == tool || strings.HasPrefix(base, tool+"-") {
+			return tool, true
+		}
+	}
+	return "", false
 }
 
 // liveMembers lists non-zombie processes in the identified session or group.

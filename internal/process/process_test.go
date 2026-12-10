@@ -352,12 +352,14 @@ func TestEscapedDaemonIsUnverified(t *testing.T) {
 	}
 }
 
+// fakeCheck verifies one daemon tool.
 type fakeCheck struct {
+	tool     string
 	activity model.ProcessActivity
 	calls    int
 }
 
-func (f *fakeCheck) Applies(ports.ProcessSpec) bool { return true }
+func (f *fakeCheck) Applies(tool string, _ ports.ProcessSpec) bool { return tool == f.tool }
 func (f *fakeCheck) Check(context.Context, ports.ProcessSpec) (model.ProcessActivity, error) {
 	f.calls++
 	return f.activity, nil
@@ -371,8 +373,13 @@ func TestInterruptedDaemonToolNeedsToolCheck(t *testing.T) {
 		want   model.ProcessActivity
 	}{
 		{"no check", nil, model.ActivityUnverified},
-		{"check clears", []ToolCheck{&fakeCheck{activity: model.ActivityStopped}}, model.ActivityStopped},
-		{"check live", []ToolCheck{&fakeCheck{activity: model.ActivityLive}}, model.ActivityUnverified},
+		{"check clears", []ToolCheck{&fakeCheck{tool: exe, activity: model.ActivityStopped}}, model.ActivityStopped},
+		{"check live", []ToolCheck{&fakeCheck{tool: exe, activity: model.ActivityLive}}, model.ActivityUnverified},
+		{"irrelevant check", []ToolCheck{&fakeCheck{tool: "other", activity: model.ActivityStopped}}, model.ActivityUnverified},
+		{"one relevant check live", []ToolCheck{
+			&fakeCheck{tool: exe, activity: model.ActivityStopped},
+			&fakeCheck{tool: exe, activity: model.ActivityLive},
+		}, model.ActivityUnverified},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			opts := fastOptions()
@@ -392,8 +399,19 @@ func TestInterruptedDaemonToolNeedsToolCheck(t *testing.T) {
 			}
 			identity := h.Identity()
 			activity, err := s.Inspect(context.Background(), &identity, spec)
-			if tt.checks == nil && (activity != model.ActivityUnverified || !errors.Is(err, ErrToolActivityUnverified)) {
-				t.Fatalf("inspect without a check: %v %v", activity, err)
+			switch tt.name {
+			case "no check", "irrelevant check":
+				if activity != model.ActivityUnverified || !errors.Is(err, ErrToolActivityUnverified) {
+					t.Fatalf("inspect without a relevant check: %v %v", activity, err)
+				}
+			case "check clears":
+				if activity != model.ActivityStopped || err != nil {
+					t.Fatalf("inspect with a clearing check: %v %v", activity, err)
+				}
+			default:
+				if activity != model.ActivityLive {
+					t.Fatalf("inspect with a live check: %v %v", activity, err)
+				}
 			}
 		})
 	}
@@ -420,8 +438,113 @@ func TestDaemonToolDetectedBelowWrapper(t *testing.T) {
 	waitForLog(t, s, spec, `ready`, 1)
 	time.Sleep(100 * time.Millisecond) // Allow a sample.
 	h.RequestStop()
-	if res := wait(t, h); res.Activity != model.ActivityUnverified {
+	if res := wait(t, h); res.Activity != model.ActivityUnverified ||
+		res.Diagnostic == nil || res.Diagnostic.Code != DiagToolUnverified {
 		t.Fatalf("unexpected result %+v", res)
+	}
+
+	// Every marked group member has exited, yet an unmarked daemon server
+	// started before the job could still be building for it. A fresh
+	// supervisor must not lose the detected involvement, even after the log
+	// rotated away the detection note.
+	identity := h.Identity()
+	assertGone(t, identity.PID)
+	path, _ := LogPath(spec.Log)
+	if err := os.Rename(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("rotated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inspect := func(checks []ToolCheck, id *model.ProcessIdentity) (model.ProcessActivity, error) {
+		fresh := opts
+		fresh.ToolChecks = checks
+		return New(fresh).Inspect(context.Background(), id, spec)
+	}
+	tool := opts.DaemonTools[0]
+	for _, id := range []*model.ProcessIdentity{&identity, nil} {
+		for _, checks := range [][]ToolCheck{
+			nil,
+			{&fakeCheck{tool: "other", activity: model.ActivityStopped}},
+		} {
+			if activity, err := inspect(checks, id); activity != model.ActivityUnverified || !errors.Is(err, ErrToolActivityUnverified) {
+				t.Fatalf("fresh inspect (identity %v, %d checks): %v %v", id, len(checks), activity, err)
+			}
+		}
+		if activity, err := inspect([]ToolCheck{&fakeCheck{tool: tool, activity: model.ActivityLive}}, id); activity != model.ActivityLive {
+			t.Fatalf("fresh inspect with a live tool check: %v %v", activity, err)
+		}
+		if activity, err := inspect([]ToolCheck{&fakeCheck{tool: tool, activity: model.ActivityStopped}}, id); activity != model.ActivityStopped || err != nil {
+			t.Fatalf("fresh inspect with a clearing tool check: %v %v", activity, err)
+		}
+	}
+	// Evidence without a launch log is inconsistent, not proof of no launch.
+	os.Remove(path)
+	os.Remove(path + ".1")
+	if activity, err := inspect(nil, nil); activity != model.ActivityUnverified || err == nil {
+		t.Fatalf("inspect with evidence but no log: %v %v", activity, err)
+	}
+}
+
+func TestToolCheckCannotClearMarkedProcess(t *testing.T) {
+	opts := fastOptions()
+	opts.DaemonTools = []string{filepath.Base(fixtureArgv("daemon")[0])}
+	opts.ToolChecks = []ToolCheck{&fakeCheck{tool: opts.DaemonTools[0], activity: model.ActivityStopped}}
+	s := New(opts)
+	// The leader is killed, so the daemon tool counts as interrupted and the
+	// check runs, but its child in a new session still carries the marker.
+	spec := newSpec(t, fixtureArgv("daemon-wait"))
+	h := start(t, s, spec)
+	daemon := pids(t, waitForLog(t, s, spec, `pid (\d+)`, 1))[0]
+	t.Cleanup(func() { syscall.Kill(daemon, syscall.SIGKILL) })
+	h.RequestStop()
+	res, _ := h.Wait()
+	if res.Activity != model.ActivityUnverified || res.Diagnostic == nil || res.Diagnostic.Code != DiagEscapedProcesses {
+		t.Fatalf("unexpected result %+v", res)
+	}
+	if opts.ToolChecks[0].(*fakeCheck).calls == 0 {
+		t.Fatal("tool check was not consulted")
+	}
+	identity := h.Identity()
+	for _, id := range []*model.ProcessIdentity{&identity, nil} {
+		if activity, err := s.Inspect(context.Background(), id, spec); err != nil || activity != model.ActivityLive {
+			t.Fatalf("inspect with marked process (identity %v): %v %v", id, activity, err)
+		}
+	}
+	syscall.Kill(daemon, syscall.SIGKILL)
+	assertGone(t, daemon)
+	if activity, err := s.Inspect(context.Background(), &identity, spec); err != nil || activity != model.ActivityStopped {
+		t.Fatalf("inspect after daemon exit: %v %v", activity, err)
+	}
+}
+
+func TestDaemonEvidence(t *testing.T) {
+	loc := ports.LogLocation{StateDir: t.TempDir(), JobID: "job-1"}
+	if tools, err := readEvidence(loc); err != nil || tools != nil {
+		t.Fatalf("missing evidence: %v %v", tools, err)
+	}
+	if err := os.MkdirAll(filepath.Join(loc.StateDir, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, set := range [][]string{{"bazel"}, {"bazel", "bazelisk"}} {
+		if err := writeEvidence(loc, set); err != nil {
+			t.Fatal(err)
+		}
+		tools, err := readEvidence(loc)
+		if err != nil || strings.Join(tools, ",") != strings.Join(set, ",") {
+			t.Fatalf("read evidence: %v %v", tools, err)
+		}
+	}
+	path, _ := evidencePath(loc)
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("evidence permissions: %v %v", info, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
+		t.Fatalf("temporary evidence files left behind: %v", entries)
+	}
+	os.WriteFile(path, nil, 0o600)
+	if _, err := readEvidence(loc); err == nil {
+		t.Fatal("empty evidence must not read as no evidence")
 	}
 }
 

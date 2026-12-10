@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,7 +41,11 @@ type handle struct {
 	mono     time.Time // Monotonic launch time for the run deadline.
 
 	lastOutput atomic.Pointer[time.Time]
-	daemonSeen bool // Only touched by the supervise goroutine.
+
+	// Daemon tools observed in the session or group and the first failure to
+	// record them as durable evidence. Only touched by the supervise goroutine.
+	daemonTools []string
+	evidenceErr error
 
 	mu       sync.Mutex
 	reason   model.StopReason
@@ -181,9 +186,12 @@ wait:
 		setDiag(code, format, args...)
 	}
 
+	// Record daemon tools still present before anything is signalled.
+	h.sampleDaemons()
+
 	// Stop the remaining session and group, which also covers leftovers after
 	// a natural leader exit.
-	remaining, termErr := h.terminate()
+	remaining, signalledMembers, termErr := h.terminate()
 	if termErr != nil {
 		errs = append(errs, termErr)
 		unverified(DiagInspectionFailed, "could not inspect the process group: %v", termErr)
@@ -244,22 +252,32 @@ wait:
 			escaped = append(escaped, p)
 		}
 	}
-	daemon := h.s.isDaemonTool(h.spec.Argv[0]) || h.daemonSeen
-	if len(escaped) > 0 || (daemon && (stoppedLive || signaled)) {
+	if len(escaped) > 0 {
+		// Independently observed activity; no tool verdict can clear it.
+		unverified(DiagEscapedProcesses, "processes left the process group and are still running: %s", describe(escaped))
+		h.log.note("processes outside the process group are still running: %s", describe(escaped))
+	}
+	if h.evidenceErr != nil {
+		errs = append(errs, h.evidenceErr)
+		unverified(DiagInspectionFailed, "could not record daemon tool evidence: %v", h.evidenceErr)
+	}
+	tools := slices.Clone(h.daemonTools)
+	if tool, ok := h.s.daemonTool(h.spec.Argv[0]); ok {
+		tools = addTool(tools, tool)
+	}
+	// A daemon client that ran to completion means its server finished the
+	// command. One that was stopped, killed or left behind may not have.
+	if len(tools) > 0 && (stoppedLive || signaled || signalledMembers) {
 		ctx, cancel := context.WithTimeout(context.Background(), opts.TermPeriod)
-		toolActivity, checked, err := h.s.runToolChecks(ctx, h.spec)
+		toolActivity, detail, err := h.s.verifyTools(ctx, tools, h.spec)
 		cancel()
-		switch {
-		case checked && toolActivity == model.ActivityStopped:
-		case len(escaped) > 0:
-			unverified(DiagEscapedProcesses, "processes left the process group and are still running: %s", describe(escaped))
-			h.log.note("processes outside the process group are still running: %s", describe(escaped))
-		case checked && err != nil:
-			unverified(DiagToolUnverified, "tool check reported %s: %v", toolActivity, err)
-		case checked:
-			unverified(DiagToolUnverified, "tool check reported %s", toolActivity)
-		default:
-			unverified(DiagToolUnverified, "a daemon-backed tool was interrupted and no tool check is configured")
+		if toolActivity != model.ActivityStopped {
+			if err != nil {
+				unverified(DiagToolUnverified, "daemon tool interrupted, %s: %v", detail, err)
+			} else {
+				unverified(DiagToolUnverified, "daemon tool interrupted, %s", detail)
+			}
+			h.log.note("daemon tool activity is unverified: %s", detail)
 		}
 		if err != nil {
 			errs = append(errs, err)
@@ -328,8 +346,9 @@ func (h *handle) members() ([]procInfo, error) {
 }
 
 // terminate signals the session's groups with SIGINT, SIGTERM and SIGKILL,
-// waiting for each to take effect, and returns processes still alive.
-func (h *handle) terminate() ([]procInfo, error) {
+// waiting for each to take effect, and returns processes still alive and
+// whether any signal was needed.
+func (h *handle) terminate() ([]procInfo, bool, error) {
 	opts := h.s.opts
 	steps := []struct {
 		sig  syscall.Signal
@@ -347,7 +366,7 @@ func (h *handle) terminate() ([]procInfo, error) {
 	}
 	live, empty := check()
 	if empty {
-		return nil, nil
+		return nil, false, nil
 	}
 	h.mu.Lock()
 	leftovers := h.exited
@@ -362,11 +381,11 @@ func (h *handle) terminate() ([]procInfo, error) {
 			time.Sleep(opts.PollPeriod)
 			var ok bool
 			if live, ok = check(); ok {
-				return nil, nil
+				return nil, true, nil
 			}
 		}
 	}
-	return live, lastErr
+	return live, true, lastErr
 }
 
 func (h *handle) signal(sig syscall.Signal, live []procInfo) {
@@ -384,18 +403,25 @@ func (h *handle) signal(sig syscall.Signal, live []procInfo) {
 	}
 }
 
+// sampleDaemons records daemon tools running in the session or group. A newly
+// seen tool is written to the job's durable evidence before it is relied on,
+// so a later supervisor's Inspect cannot miss it after a crash or restart.
 func (h *handle) sampleDaemons() {
-	if h.daemonSeen {
-		return
-	}
 	live, err := h.members()
 	if err != nil {
 		return
 	}
+	added := false
 	for _, p := range live {
-		if h.s.isDaemonTool(p.Comm) {
-			h.daemonSeen = true
-			return
+		if tool, ok := h.s.daemonTool(p.Comm); ok && !slices.Contains(h.daemonTools, tool) {
+			h.daemonTools = addTool(h.daemonTools, tool)
+			added = true
+			h.log.note("daemon tool %s detected in process %d", tool, p.PID)
+		}
+	}
+	if added {
+		if err := writeEvidence(h.spec.Log, h.daemonTools); err != nil && h.evidenceErr == nil {
+			h.evidenceErr = err
 		}
 	}
 }

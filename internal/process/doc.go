@@ -56,11 +56,21 @@
 // The result is ActivityUnverified when members survive SIGKILL, when
 // processes carrying the job marker remain outside the session, when process
 // state cannot be read, or when a daemon tool was involved and the job was
-// stopped or killed by a signal. Daemon tools (DefaultDaemonTools: bazel,
-// bazelisk, steve) are matched on argv[0] and by sampling group members
-// while the job runs. A natural exit of such a client means its server
-// finished the command. Otherwise only a configured ToolCheck that reports
-// stopped clears the result. Inspect applies the same rules for recovery.
+// stopped, killed by a signal or left group members that had to be signalled.
+// Daemon tools (DefaultDaemonTools: bazel, bazelisk, steve) are matched on
+// argv[0] and by sampling session and group members while the job runs and
+// once more before stopping. A natural exit of such a client means its server
+// finished the command.
+//
+// Each sampled tool is recorded as durable per-job evidence in
+// <StateDir>/logs/<JobID>.daemons, replaced atomically and synced before it
+// is relied on and never rotated with the log. Failure to record it makes the
+// result unverified. Inspect, including from a new Supervisor, treats a tool
+// named by argv[0] or by the evidence as involved and reports
+// ActivityUnverified (wrapping ErrToolActivityUnverified) until every such
+// tool has at least one ToolCheck that applies to it and all applicable
+// checks report stopped. A check never clears a live process carrying the job
+// marker or unreadable process state.
 //
 // # Logs
 //

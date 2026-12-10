@@ -27,6 +27,7 @@ import (
 //	graceful   exit 0 on SIGINT
 //	leftover   leave a background child in the group, exit 0
 //	daemon     start a child in a new session, exit 0
+//	daemon-wait start a child in a new session, then sleep
 //	flood N    write N numbered lines
 //	env        print the working directory and environment
 func TestMain(m *testing.M) {
@@ -91,6 +92,9 @@ func runFixture(mode string, args []string) int {
 		fmt.Printf("pid %d\n", spawnFixture("sleep", false))
 	case "daemon":
 		fmt.Printf("pid %d\n", spawnFixture("sleep", true))
+	case "daemon-wait":
+		fmt.Printf("pid %d\n", spawnFixture("sleep", true))
+		time.Sleep(time.Hour)
 	case "flood":
 		n, _ := strconv.Atoi(args[0])
 		for i := 1; i <= n; i++ {
