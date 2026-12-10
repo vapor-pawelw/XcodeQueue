@@ -51,9 +51,14 @@ in parallel with 18 if its build target and test Mac are available.
    outside its scope or to a frozen interface, resolve it centrally before merging
    dependent work. Update the contract and notify affected active tasks.
 4. Require the agent to return changed paths, tests and results, contract changes,
-   unresolved issues, and any target-Mac verification still pending. Merge only
-   after the acceptance criteria are met or the unverified portion is explicitly
-   assigned to 19. A local fixture must never be reported as a real Xcode/Bazel run.
+   unresolved issues, and any target-Mac verification still pending. Inspect the
+   actual diff and independently run the checks relevant to acceptance. Send
+   substantive findings back with a concrete reproduction and severity. Resolve
+   critical and high findings before merging, with no cap on correction rounds.
+   For lower-severity findings, request up to two correction rounds per item.
+   Fix small findings during integration. Merge only after the acceptance criteria
+   are met or the unverified portion is explicitly assigned to 19. Report synthetic
+   and real Xcode/Bazel runs with the actual tools and repositories used.
 5. If an item is blocked, continue launching eligible independent items. Report
    the missing dependency, environment, decision, or permission and the affected
    downstream items. Retry an item on the latest integrated base after the blocker
