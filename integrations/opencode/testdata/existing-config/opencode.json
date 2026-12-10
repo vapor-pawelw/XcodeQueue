@@ -1,0 +1,6 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugin": ["opencode-wakatime", "@my-org/custom-plugin"],
+  "plugins": ["./plugins/local"],
+  "model": "provider/model"
+}

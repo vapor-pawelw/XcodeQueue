@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "target": "opencode",
+  "skill_destination": ".opencode/skills/xcodequeue/SKILL.md",
+  "files": [
+    {
+      "source": "integrations/opencode/xcodequeue.js",
+      "destination": ".opencode/plugins/xcodequeue.js"
+    }
+  ],
+  "trust_step": "OpenCode loads project plugins automatically. Review .opencode/plugins/xcodequeue.js, then restart OpenCode so it loads the plugin."
+}
