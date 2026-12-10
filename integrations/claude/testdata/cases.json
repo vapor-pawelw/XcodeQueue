@@ -1,0 +1,13 @@
+[
+  {"name": "xcodebuild test blocks", "command": "xcodebuild -scheme 'Demo App' test", "cwd": "{repo}/task", "expect": "block", "contains": "xq run"},
+  {"name": "bazel build blocks", "command": "bazel build //app:app", "cwd": "{repo}", "expect": "block", "contains": "xq run"},
+  {"name": "compound command blocks", "command": "echo start && xcodebuild test", "cwd": "{repo}", "expect": "block", "contains": "xq run"},
+  {"name": "multiline command blocks with quotes", "command": "echo \"hi\"\nxcodebuild -scheme \"A B\" build", "cwd": "{repo}", "expect": "block", "contains": "xq run"},
+  {"name": "cd into registered repo blocks", "command": "cd {repo} && xcodebuild build", "cwd": "{other}", "expect": "block", "contains": "xq run"},
+  {"name": "routine read-only passes", "command": "git status && ls -la", "cwd": "{repo}", "expect": "pass"},
+  {"name": "xcodebuild help passes", "command": "xcodebuild -help", "cwd": "{repo}", "expect": "pass"},
+  {"name": "already queued passes", "command": "xq run -- xcodebuild test", "cwd": "{repo}", "expect": "pass"},
+  {"name": "wrong repository passes", "command": "xcodebuild test", "cwd": "{other}", "expect": "pass"},
+  {"name": "empty command passes", "command": "", "cwd": "{repo}", "expect": "pass"},
+  {"name": "unsupported syntax warns", "command": "bash -lc 'xcodebuild test'", "cwd": "{repo}", "expect": "pass", "diagnostic": "unsupported_wrapper"}
+]
