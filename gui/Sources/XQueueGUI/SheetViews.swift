@@ -20,6 +20,13 @@ struct SettingsView: View {
                 Section {
                     Label(notice, systemImage: "arrow.uturn.backward.circle.fill")
                         .foregroundStyle(.orange).textSelection(.enabled)
+                    if let previous = draft.previousCLIPath {
+                        // An earlier version's automatic choice: switching is deliberate either way.
+                        HStack {
+                            Button("Use \(previous)") { draft.useCustomCLI(previous) }
+                            Button("Keep the Bundled xq") { draft.useDefaultCLI() }
+                        }
+                    }
                 }
             }
             Section {

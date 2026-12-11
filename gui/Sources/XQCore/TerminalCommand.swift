@@ -18,12 +18,16 @@ public enum ShellKind: Equatable, Sendable {
 
     /// The user's login shell: the account's registered shell first, since that
     /// is what Terminal starts, then `SHELL`, then the macOS default.
-    public static func current(environment: [String: String] = ProcessInfo.processInfo.environment) -> ShellKind {
+    public static func loginShellPath(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
         if let entry = getpwuid(getuid()), let shell = entry.pointee.pw_shell {
             let path = String(cString: shell)
-            if !path.isEmpty { return detect(shellPath: path) }
+            if !path.isEmpty { return path }
         }
-        return detect(shellPath: environment["SHELL"] ?? "/bin/zsh")
+        return environment["SHELL"] ?? "/bin/zsh"
+    }
+
+    public static func current(environment: [String: String] = ProcessInfo.processInfo.environment) -> ShellKind {
+        detect(shellPath: loginShellPath(environment: environment))
     }
 
     public var name: String {
@@ -51,9 +55,14 @@ public struct TerminalCommandStatus: Equatable, Sendable {
     }
 
     public enum PathSetup: Equatable, Sendable {
-        /// New Terminal windows put the command directory on PATH, via this file.
-        case configured(file: String)
-        case notConfigured(file: String)
+        /// Every startup file the shell reads for new sessions carries
+        /// XcodeQueue's block, which puts the command folder first on PATH.
+        case configured(files: [String])
+        /// These startup files still need the block.
+        case notConfigured(files: [String])
+        /// A startup file that needs the block cannot be edited safely, such as
+        /// a broken symbolic link. It is left as it is.
+        case blocked(file: String, reason: String)
         case unsupportedShell(String)
     }
 
@@ -61,13 +70,29 @@ public struct TerminalCommandStatus: Equatable, Sendable {
     public var path: PathSetup
     /// XcodeQueue's own record says it installed the command before.
     public var wasInstalled: Bool
-    /// Another `xq` elsewhere on the search path that this one may shadow or lose to.
+    /// Another `xq` elsewhere on the search path. XcodeQueue's PATH block puts
+    /// its own copy ahead of it in new shells.
     public var otherCommand: String?
+    /// Found by the last install or restore, which starts real shells to check:
+    /// a new shell still finds another `xq` or none, because something that runs
+    /// after XcodeQueue's block changes PATH again. Kept in XcodeQueue's record
+    /// and shown until a startup file or the command changes.
+    public var startupIssue: String?
+
+    public init(
+        command: Command, path: PathSetup, wasInstalled: Bool,
+        otherCommand: String? = nil, startupIssue: String? = nil
+    ) {
+        self.command = command; self.path = path; self.wasInstalled = wasInstalled
+        self.otherCommand = otherCommand; self.startupIssue = startupIssue
+    }
 
     public var isCurrent: Bool {
-        if case .unsupportedShell = path { return command == .current }
-        if case .notConfigured = path { return false }
-        return command == .current
+        guard command == .current, startupIssue == nil else { return false }
+        switch path {
+        case .configured, .unsupportedShell: return true
+        case .notConfigured, .blocked: return false
+        }
     }
 
     /// Something XcodeQueue can fix with the restore action.
@@ -96,7 +121,8 @@ public struct TerminalCommandOutcome: Equatable, Sendable {
     public var unchanged: [String] = []
     public var warnings: [String] = []
     public var errors: [String] = []
-    /// Set when an existing file was left alone.
+    /// Set when an existing file was left alone, or when new shells would still
+    /// not run the installed command.
     public var conflict: String?
     public var status: TerminalCommandStatus
 
@@ -104,35 +130,45 @@ public struct TerminalCommandOutcome: Equatable, Sendable {
 }
 
 /// Installs a standalone copy of the packaged `xq` into `~/.local/bin` and puts
-/// that directory on PATH for new Terminal sessions through one appended block
-/// in the user's shell startup file. Nothing here uses `sudo`.
+/// that directory first on PATH for new shells through one marked block in each
+/// startup file the shell reads. Nothing here uses `sudo`.
 ///
 /// - The copy is independent of the app: moving or deleting the app does not
 ///   affect it.
 /// - XcodeQueue replaces the command only when its own record (the hash it wrote)
 ///   matches the file on disk, so a different program, a symbolic link or a file
 ///   the user edited is reported and kept.
-/// - Startup files are only appended to. Existing PATH settings that already add
-///   `~/.local/bin` anywhere in the shell's files are respected, and repeating the
-///   setup changes nothing.
+/// - Startup files: zsh gets the block in `.zshenv` (every zsh, including agent
+///   hooks) and in `.zprofile`, which runs after macOS's `/etc/zprofile` has
+///   reordered PATH with `path_helper`. bash gets it in the login file bash
+///   actually reads and in `.bashrc`. The block moves `~/.local/bin` to the front
+///   rather than only adding it, so `/usr/local/bin` or Homebrew cannot put an
+///   older `xq` ahead. Existing content is never rewritten: the block is appended,
+///   or only the text between its own markers is replaced. Symbolic links are
+///   followed only to a regular file the user owns; anything else is reported.
+/// - Install and restore start real shells afterwards to check which `xq` they
+///   find, so a later setting that changes PATH again is reported, not hidden.
 public struct TerminalCommandInstaller: Sendable {
     public var home: URL
     /// The xq packaged in the app. `nil` when running outside the app bundle.
     public var source: URL?
     public var shell: ShellKind
+    /// The shell program used for checks. Defaults to the login shell when it is
+    /// of the same kind, else the system copy.
+    public var shellExecutable: URL?
     public var environment: [String: String]
     public var runner: any CommandRunning
     /// Places other than PATH searched for an `xq` this one could be confused with.
     public var extraSearchDirectories: [String]
 
-    public static let startMarker = "# XcodeQueue: put the xq command on PATH for new terminals."
-    private static let pathLine =
-        #"case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac"#
+    public static let startMarker = "# >>> XcodeQueue: put the xq command on PATH >>>"
+    public static let endMarker = "# <<< XcodeQueue: xq command <<<"
 
     public init(
         home: URL = URL(fileURLWithPath: UserHome.path(), isDirectory: true),
         source: URL? = BundledCLI.locate(),
         shell: ShellKind = .current(),
+        shellExecutable: URL? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         runner: any CommandRunning = ProcessCommandRunner(),
         extraSearchDirectories: [String] = ["/opt/homebrew/bin", "/usr/local/bin"]
@@ -140,6 +176,18 @@ public struct TerminalCommandInstaller: Sendable {
         self.home = home; self.source = source; self.shell = shell
         self.environment = environment; self.runner = runner
         self.extraSearchDirectories = extraSearchDirectories
+        if let shellExecutable {
+            self.shellExecutable = shellExecutable
+        } else {
+            let login = ShellKind.loginShellPath(environment: environment)
+            switch shell {
+            case .zsh, .bash:
+                self.shellExecutable = URL(fileURLWithPath:
+                    ShellKind.detect(shellPath: login) == shell && FileManager.default.isExecutableFile(atPath: login)
+                        ? login : "/bin/\(shell.name)")
+            case .unsupported: self.shellExecutable = nil
+            }
+        }
     }
 
     public var commandURL: URL { home.appendingPathComponent(".local/bin/xq") }
@@ -154,9 +202,10 @@ public struct TerminalCommandInstaller: Sendable {
 
     public func inspect() -> TerminalCommandStatus {
         let record = readRecord()
+        let check = record?.check.flatMap { $0.fingerprint == startupFingerprint() ? $0 : nil }
         return TerminalCommandStatus(
             command: classifyCommand(record: record), path: pathSetup(),
-            wasInstalled: record != nil, otherCommand: otherCommand())
+            wasInstalled: record != nil, otherCommand: otherCommand(), startupIssue: check?.issue)
     }
 
     public func plan() -> TerminalCommandPlan { plan(for: inspect()) }
@@ -176,23 +225,30 @@ public struct TerminalCommandInstaller: Sendable {
         case .conflict, .sourceUnavailable: break
         default:
             switch status.path {
-            case .notConfigured(let file):
-                plan.actions.append("Add ~/.local/bin to PATH in \(display(file)) (new Terminal windows)")
+            case .notConfigured(let files):
+                plan.actions.append(
+                    "Put ~/.local/bin first on PATH in \(Self.list(files.map(display))) (new Terminal windows and agent hooks)")
+            case .blocked(_, let reason):
+                plan.notes.append("\(reason) It will be left as it is. Add ~/.local/bin to PATH yourself.")
             case .unsupportedShell(let name):
                 plan.notes.append("\(name) is not configured automatically. Add ~/.local/bin to its PATH yourself.")
             case .configured: break
             }
         }
         if let other = status.otherCommand, !plan.actions.isEmpty {
-            plan.notes.append("Another xq exists at \(display(other)). Terminal uses whichever comes first on PATH.")
+            plan.notes.append("Another xq at \(display(other)) is left alone. New shells will find \(command) first.")
         }
         return plan
     }
 
+    private static func list(_ items: [String]) -> String {
+        items.count <= 1 ? items.joined() : items.dropLast().joined(separator: ", ") + " and " + items.last!
+    }
+
     // MARK: Apply (explicit user action only)
 
-    /// Copies, refreshes or restores the command and the PATH setting, as needed.
-    /// Repeating it changes nothing.
+    /// Copies, refreshes or restores the command and the PATH setting, as needed,
+    /// then checks what new shells find. Repeating it changes nothing.
     public func apply() async -> TerminalCommandOutcome {
         let commandName = display(commandURL)
         var outcome = TerminalCommandOutcome(status: inspect())
@@ -211,28 +267,36 @@ public struct TerminalCommandInstaller: Sendable {
             outcome.unchanged.append("\(commandName) is already installed")
             recordInstallIfNeeded()
         case .notInstalled, .missing, .outdated:
-            let fresh = outcome.status.command != .outdated
             do {
-                try writeCommand(from: source)
-                try writeRecord(hash: try Self.sha256(of: commandURL))
-                if let failure = await verify() {
-                    if fresh { try? FileManager.default.removeItem(at: commandURL) }
-                    outcome.errors.append(failure)
-                    outcome.status = inspect()
-                    return outcome
-                }
+                // The new copy is started before it takes the command's place,
+                // so a failure leaves the previous state, record included.
+                let hash = try await installCommand(from: source)
+                try writeRecord(hash: hash)
                 outcome.changed.append(
                     (outcome.status.command == .outdated ? "Updated " : "Copied xq to ") + commandName)
+            } catch let failure as InstallFailure {
+                outcome.errors.append(failure.message)
+                outcome.status = inspect()
+                return outcome
             } catch {
                 outcome.errors.append("Could not write \(commandName): \(error.localizedDescription)")
                 outcome.status = inspect()
                 return outcome
             }
         }
-        if outcome.errors.isEmpty { applyPath(&outcome) }
+        applyPath(&outcome)
         outcome.status = inspect()
-        if let other = outcome.status.otherCommand {
-            outcome.warnings.append("Another xq exists at \(display(other)). Terminal uses whichever comes first on PATH.")
+        if outcome.errors.isEmpty, outcome.status.command == .current {
+            let issue = await checkNewShells()
+            if var record = readRecord() {
+                record.check = Record.Check(fingerprint: startupFingerprint(), issue: issue)
+                try? writeRecord(record)
+            }
+            outcome.status.startupIssue = issue
+            if let issue { outcome.conflict = outcome.conflict ?? issue }
+        }
+        if let other = outcome.status.otherCommand, outcome.status.startupIssue == nil {
+            outcome.unchanged.append("Another xq at \(display(other)) was left alone. New shells find \(commandName) first.")
         }
         return outcome
     }
@@ -244,24 +308,41 @@ public struct TerminalCommandInstaller: Sendable {
     }
 
     private func applyPath(_ outcome: inout TerminalCommandOutcome) {
-        switch outcome.status.path {
-        case .configured(let file):
-            outcome.unchanged.append("PATH already includes ~/.local/bin (\(display(file)))")
-        case .unsupportedShell(let name):
-            outcome.warnings.append("\(name) is not configured automatically. Add ~/.local/bin to its PATH yourself, then open a new terminal.")
-        case .notConfigured(let file):
-            do {
-                try appendPathBlock(to: URL(fileURLWithPath: file))
-                outcome.changed.append("Added ~/.local/bin to PATH in \(display(file))")
-            } catch {
-                outcome.errors.append("Could not update \(display(file)): \(error.localizedDescription). Add ~/.local/bin to PATH yourself.")
+        guard let files = startupFiles() else {
+            outcome.warnings.append("\(shell.name) is not configured automatically. Add ~/.local/bin to its PATH yourself, then open a new terminal.")
+            return
+        }
+        var updated: [String] = [], current: [String] = []
+        for file in files {
+            let name = display(file.url)
+            switch file.state {
+            case .current: current.append(name)
+            case .unsafe(let reason):
+                outcome.conflict = outcome.conflict ?? reason
+                outcome.warnings.append("\(name) was left as it is. Add ~/.local/bin to PATH there yourself.")
+            case .absent, .withoutBlock, .stale:
+                do {
+                    try write(file)
+                    updated.append(name)
+                } catch {
+                    outcome.errors.append("Could not update \(name): \(error.localizedDescription). Add ~/.local/bin to PATH yourself.")
+                }
             }
         }
+        if !updated.isEmpty { outcome.changed.append("Put ~/.local/bin first on PATH in \(Self.list(updated))") }
+        if !current.isEmpty { outcome.unchanged.append("PATH setting already present in \(Self.list(current))") }
     }
 
     // MARK: Command file
 
-    private struct Record: Codable { var path: String; var sha256: String }
+    private struct Record: Codable {
+        struct Check: Codable { var fingerprint: String; var issue: String? }
+        var path: String
+        var sha256: String
+        /// What new shells found after the last install or restore.
+        var check: Check?
+    }
+    private struct InstallFailure: Error { var message: String }
 
     private func readRecord() -> Record? {
         guard let data = try? Data(contentsOf: manifestURL),
@@ -270,10 +351,37 @@ public struct TerminalCommandInstaller: Sendable {
     }
 
     private func writeRecord(hash: String) throws {
+        try writeRecord(Record(path: commandURL.path, sha256: hash))
+    }
+
+    private func writeRecord(_ record: Record) throws {
         try FileManager.default.createDirectory(
             at: manifestURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = try JSONEncoder().encode(Record(path: commandURL.path, sha256: hash))
-        try data.write(to: manifestURL, options: .atomic)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(record).write(to: manifestURL, options: .atomic)
+    }
+
+    /// Changes whenever the command or any startup file the shell may read
+    /// changes, so a stored check result is never shown for a different setup.
+    private func startupFingerprint() -> String {
+        var hasher = SHA256()
+        var urls = [commandURL]
+        switch shell {
+        case .zsh:
+            let directories = Set((startupFileURLs() ?? []).map { $0.deletingLastPathComponent() } + [home])
+            for directory in directories.sorted(by: { $0.path < $1.path }) {
+                urls += [".zshenv", ".zprofile", ".zshrc", ".zlogin"].map { directory.appendingPathComponent($0) }
+            }
+        case .bash:
+            urls += [".bash_profile", ".bash_login", ".profile", ".bashrc"].map { home.appendingPathComponent($0) }
+        case .unsupported: break
+        }
+        for url in urls {
+            hasher.update(data: Data(url.path.utf8))
+            hasher.update(data: (try? Data(contentsOf: url)).map { Data([1]) + $0 } ?? Data([0]))
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     static func sha256(of url: URL) throws -> String {
@@ -303,32 +411,31 @@ public struct TerminalCommandInstaller: Sendable {
         return .conflict("\(name) is a different program that XcodeQueue did not install.")
     }
 
-    /// Atomic replacement in the destination folder, so a running `xq` or a
-    /// failed copy never leaves a half-written command.
-    private func writeCommand(from source: URL) throws {
+    /// Writes the copy next to the destination, starts it once, then renames it
+    /// into place atomically. A copy that cannot start never replaces anything,
+    /// and a running `xq` never sees a half-written file. Returns its hash.
+    private func installCommand(from source: URL) async throws -> String {
         let fm = FileManager.default
         let directory = commandURL.deletingLastPathComponent()
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporary = directory.appendingPathComponent(".xq-\(UUID().uuidString).tmp")
+        defer { try? fm.removeItem(at: temporary) }
         // Read and write the bytes rather than copying the file, so a download
         // quarantine mark on the app's copy is not carried over to the user's.
-        try Data(contentsOf: source).write(to: temporary)
-        do {
-            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: temporary.path)
-            guard rename(temporary.path, commandURL.path) == 0 else {
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-            }
-        } catch {
-            try? fm.removeItem(at: temporary)
-            throw error
+        let bytes = try Data(contentsOf: source)
+        try bytes.write(to: temporary, options: .withoutOverwriting)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: temporary.path)
+        if let failure = await verify(temporary) { throw InstallFailure(message: failure) }
+        guard rename(temporary.path, commandURL.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
+        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Runs the installed copy once. A copy that cannot start is not left behind.
-    private func verify() async -> String? {
+    private func verify(_ executable: URL) async -> String? {
         do {
             let result = try await runner.run(
-                executable: commandURL, arguments: ["--help"], workingDirectory: home, timeout: 10)
+                executable: executable, arguments: ["--help"], workingDirectory: home, timeout: 10)
             if result.timedOut { return "The installed xq did not respond." }
             return result.exitCode == 0 ? nil : "The installed xq exited with status \(result.exitCode)."
         } catch {
@@ -336,69 +443,280 @@ public struct TerminalCommandInstaller: Sendable {
         }
     }
 
-    // MARK: PATH
+    // MARK: Startup files
 
-    private var shellFiles: (writeTarget: URL, all: [URL])? {
+    struct StartupFile {
+        enum State: Equatable {
+            case absent
+            case withoutBlock(String)
+            case current
+            /// XcodeQueue's markers with other text between them (an older block).
+            case stale(String)
+            case unsafe(String)
+        }
+        var url: URL
+        var state: State
+    }
+
+    /// The managed PATH line for this shell. zsh edits its `path` array; bash
+    /// files may also be read by `sh`, so their line is POSIX (and bash 3.2) safe.
+    private var pathLines: [String] {
         switch shell {
         case .zsh:
-            var directory = home
+            return [#"path=("$HOME/.local/bin" ${path:#"$HOME/.local/bin"}); export PATH"#]
+        case .bash, .unsupported:
+            return [
+                #"_xq_path=":$PATH:""#,
+                #"while case $_xq_path in *":$HOME/.local/bin:"*) true ;; *) false ;; esac; do _xq_path="${_xq_path%%":$HOME/.local/bin:"*}:${_xq_path#*":$HOME/.local/bin:"}"; done"#,
+                #"_xq_path="${_xq_path#:}"; _xq_path="${_xq_path%:}""#,
+                #"PATH="$HOME/.local/bin${_xq_path:+:$_xq_path}"; export PATH; unset _xq_path"#,
+            ]
+        }
+    }
+
+    var block: String {
+        ([Self.startMarker, "# Added by XcodeQueue. Keeps ~/.local/bin first on PATH so new shells run its xq."]
+            + pathLines + [Self.endMarker]).joined(separator: "\n") + "\n"
+    }
+
+    /// The files the shell reads for new sessions that need the block.
+    func startupFileURLs() -> [URL]? {
+        switch shell {
+        case .zsh:
+            var envDirectory = home
             if let zdotdir = environment["ZDOTDIR"], zdotdir.hasPrefix("/") {
-                directory = URL(fileURLWithPath: zdotdir, isDirectory: true)
+                envDirectory = URL(fileURLWithPath: zdotdir, isDirectory: true)
             }
-            let all = [".zshenv", ".zprofile", ".zshrc", ".zlogin"].map { directory.appendingPathComponent($0) }
-            // zshenv is read by every zsh, interactive or not, so hooks started
-            // by agents see the command as well as Terminal windows.
-            return (directory.appendingPathComponent(".zshenv"), all)
+            let zshenv = envDirectory.appendingPathComponent(".zshenv")
+            // `.zshenv` may itself move ZDOTDIR, and the login files follow it.
+            let profileDirectory = effectiveZDOTDIR(after: zshenv) ?? envDirectory
+            return [zshenv, profileDirectory.appendingPathComponent(".zprofile")]
         case .bash:
+            // Login shells (Terminal) read only the first readable of these;
+            // interactive non-login shells read .bashrc.
             let login = [".bash_profile", ".bash_login", ".profile"].map { home.appendingPathComponent($0) }
-            // Terminal starts login shells, which read only the first of these.
-            let target = login.first { FileManager.default.fileExists(atPath: $0.path) } ?? login[0]
-            return (target, login + [home.appendingPathComponent(".bashrc")])
+            let target = login.first { access($0.path, R_OK) == 0 } ?? login[0]
+            return [target, home.appendingPathComponent(".bashrc")]
         case .unsupported: return nil
         }
     }
 
+    private func startupFiles() -> [StartupFile]? {
+        startupFileURLs()?.map { StartupFile(url: $0, state: state(of: $0)) }
+    }
+
     private func pathSetup() -> TerminalCommandStatus.PathSetup {
-        guard let files = shellFiles else { return .unsupportedShell(shell.name) }
-        if let existing = files.all.first(where: { Self.addsLocalBinToPath($0) }) {
-            return .configured(file: existing.path)
-        }
-        return .notConfigured(file: files.writeTarget.path)
+        guard let files = startupFiles() else { return .unsupportedShell(shell.name) }
+        for file in files { if case .unsafe(let reason) = file.state { return .blocked(file: file.url.path, reason: reason) } }
+        let missing = files.filter { $0.state != .current }.map(\.url.path)
+        return missing.isEmpty ? .configured(files: files.map(\.url.path)) : .notConfigured(files: missing)
     }
 
-    /// True when a non-comment line assigns PATH and mentions `.local/bin`.
-    static func addsLocalBinToPath(_ url: URL) -> Bool {
-        guard let data = try? Data(contentsOf: url) else { return false }
-        return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).contains { line in
-            let trimmed = line.drop { $0 == " " || $0 == "\t" }
-            return !trimmed.hasPrefix("#") && trimmed.contains("PATH") && trimmed.contains(".local/bin")
+    /// Reads a startup file without changing it. A symbolic link is acceptable
+    /// only when it leads to a regular file owned by the user, since the edit
+    /// goes to that file and the link itself is kept.
+    func state(of url: URL) -> StartupFile.State {
+        let name = display(url)
+        var info = stat()
+        if lstat(url.path, &info) != 0 {
+            return errno == ENOENT ? .absent : .unsafe("\(name) could not be inspected.")
         }
-    }
-
-    private func appendPathBlock(to file: URL) throws {
-        let fm = FileManager.default
-        var prefix = ""
-        if fm.fileExists(atPath: file.path) {
-            let handle = try FileHandle(forUpdating: file)
-            defer { try? handle.close() }
-            let end = try handle.seekToEnd()
-            if end > 0 {
-                try handle.seek(toOffset: end - 1)
-                if try handle.read(upToCount: 1) != Data("\n".utf8) { prefix = "\n" }
-                prefix += "\n"
+        if (info.st_mode & S_IFMT) == S_IFLNK {
+            var target = stat()
+            guard stat(url.path, &target) == 0 else {
+                return .unsafe("\(name) is a symbolic link to a file that does not exist.")
             }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: Data((prefix + Self.block).utf8))
-        } else {
-            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard fm.createFile(atPath: file.path, contents: Data(Self.block.utf8),
-                                attributes: [.posixPermissions: 0o644]) else {
-                throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError)
+            guard (target.st_mode & S_IFMT) == S_IFREG else {
+                return .unsafe("\(name) is a symbolic link to something that is not a regular file.")
+            }
+            info = target
+        } else if (info.st_mode & S_IFMT) != S_IFREG {
+            return .unsafe("\(name) is not a regular file.")
+        }
+        guard info.st_uid == getuid() else { return .unsafe("\(name) belongs to another user.") }
+        guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else {
+            return .unsafe("\(name) could not be read as text.")
+        }
+        let lines = text.components(separatedBy: "\n")
+        let starts = lines.indices.filter { lines[$0] == Self.startMarker }
+        let ends = lines.indices.filter { lines[$0] == Self.endMarker }
+        if starts.isEmpty && ends.isEmpty { return .withoutBlock(text) }
+        guard starts.count == 1, ends.count == 1, starts[0] < ends[0] else {
+            return .unsafe("\(name) has an incomplete or repeated XcodeQueue block. Remove it by hand.")
+        }
+        let existing = lines[starts[0]...ends[0]].joined(separator: "\n") + "\n"
+        return existing == block ? .current : .stale(text)
+    }
+
+    private func write(_ file: StartupFile) throws {
+        switch file.state {
+        case .absent:
+            try FileManager.default.createDirectory(
+                at: file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            // Never follows or replaces anything that appeared meanwhile.
+            let fd = open(file.url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
+            guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try handle.write(contentsOf: Data(block.utf8))
+            try handle.close()
+        case .withoutBlock(let text):
+            // Appending keeps every existing byte, its permissions, and a
+            // symbolic link pointing at it.
+            var prefix = ""
+            if !text.isEmpty { prefix = text.hasSuffix("\n") ? "\n" : "\n\n" }
+            let fd = open(file.url.path, O_WRONLY | O_APPEND)
+            guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try handle.write(contentsOf: Data((prefix + block).utf8))
+            try handle.close()
+        case .stale(let text):
+            // Only the text between XcodeQueue's markers changes. The real file
+            // behind a link is replaced atomically, keeping its mode.
+            var lines = text.components(separatedBy: "\n")
+            guard let start = lines.firstIndex(of: Self.startMarker),
+                  let end = lines.firstIndex(of: Self.endMarker) else { return }
+            lines.replaceSubrange(start...end, with: block.dropLast().components(separatedBy: "\n"))
+            let target = file.url.resolvingSymlinksInPath()
+            let mode = (try? FileManager.default.attributesOfItem(atPath: target.path)[.posixPermissions]) as? Int ?? 0o644
+            let temporary = target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent).xcodequeue-\(UUID().uuidString)")
+            try Data(lines.joined(separator: "\n").utf8).write(to: temporary, options: .withoutOverwriting)
+            do {
+                try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: temporary.path)
+                guard rename(temporary.path, target.path) == 0 else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: temporary)
+                throw error
+            }
+        case .current, .unsafe: break
+        }
+    }
+
+    // MARK: Real shells
+
+    /// Environment for shells started on the user's behalf: like a new Terminal
+    /// window, with the system PATH rather than the app's.
+    private var shellEnvironment: [String: String] {
+        var env = environment.filter { ["USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "ZDOTDIR"].contains($0.key) }
+        env["HOME"] = home.path
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        env["TERM"] = "dumb"
+        if let shellExecutable { env["SHELL"] = shellExecutable.path }
+        return env
+    }
+
+    /// Where zsh looks for `.zprofile` once `.zshenv` has run. Asked of zsh only
+    /// when `.zshenv` mentions ZDOTDIR, since otherwise it cannot change, and
+    /// remembered for the same `.zshenv` text.
+    private func effectiveZDOTDIR(after zshenv: URL) -> URL? {
+        guard let shellExecutable else { return nil }
+        let text: String
+        switch state(of: zshenv) {
+        case .withoutBlock(let t), .stale(let t): text = t
+        case .current:
+            guard let t = try? String(contentsOf: zshenv, encoding: .utf8) else { return nil }
+            text = t
+        case .absent, .unsafe: return nil
+        }
+        guard text.contains("ZDOTDIR") else { return nil }
+        let key = [home.path, zshenv.path, shellExecutable.path, environment["ZDOTDIR"] ?? "", text].joined(separator: "\u{0}")
+        if let cached = Self.zdotdirCache.value(for: key) { return cached.map { URL(fileURLWithPath: $0, isDirectory: true) } }
+        let output = Self.runShellBlocking(
+            shellExecutable, ["-c", #"print -r -- "__XQ__${ZDOTDIR:-$HOME}""#],
+            environment: shellEnvironment, directory: home, timeout: 5)
+        guard let output else { return nil }   // not cached: try again next time
+        let value = Self.marked(output).flatMap { $0.hasPrefix("/") ? $0 : nil }
+        Self.zdotdirCache.set(value, for: key)
+        return value.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String: String?] = [:]
+        func value(for key: String) -> String?? { lock.lock(); defer { lock.unlock() }; return values[key] }
+        func set(_ value: String?, for key: String) { lock.lock(); values[key] = .some(value); lock.unlock() }
+    }
+    private static let zdotdirCache = Cache()
+
+    /// Starts the kinds of shell a user or agent gets and returns a sentence
+    /// about the first one that does not find the installed command.
+    func checkNewShells() async -> String? {
+        guard let shellExecutable, startupFileURLs() != nil else { return nil }
+        let modes: [([String], String)] = switch shell {
+        case .zsh: [(["-l", "-i"], "New Terminal windows (zsh)"), (["-l"], "New zsh login shells"),
+                    ([], "zsh scripts and agent hooks")]
+        case .bash: [(["-l", "-i"], "New Terminal windows (bash)"), (["-l"], "New bash login shells"),
+                     (["-i"], "New interactive bash shells")]
+        case .unsupported: []
+        }
+        let expected = commandURL.resolvingSymlinksInPath().path
+        for (flags, who) in modes {
+            guard let output = await Self.runShell(
+                shellExecutable, flags + ["-c", #"printf '\n__XQ__%s\n' "$(command -v xq)""#],
+                environment: shellEnvironment, directory: home, timeout: 10),
+                let found = Self.marked(output) else { continue }   // could not check: not a conflict
+            if found.isEmpty {
+                return "\(who) would not find xq: a startup setting that runs after XcodeQueue's replaces PATH."
+            }
+            if URL(fileURLWithPath: found).resolvingSymlinksInPath().path != expected {
+                return "\(who) would run \(display(found)) instead of \(display(commandURL)), because a startup setting that runs after XcodeQueue's puts it first. Move that setting above the XcodeQueue block or remove the other xq."
+            }
+        }
+        return nil
+    }
+
+    private static func marked(_ output: String) -> String? {
+        output.components(separatedBy: "\n").last { $0.hasPrefix("__XQ__") }.map { String($0.dropFirst(6)) }
+    }
+
+    private final class Box: @unchecked Sendable { var data = Data() }
+
+    /// Like `runShellBlocking`, waiting on a dispatch thread so the Swift
+    /// concurrency pool is never blocked.
+    static func runShell(
+        _ executable: URL, _ arguments: [String], environment: [String: String], directory: URL,
+        timeout: TimeInterval
+    ) async -> String? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: runShellBlocking(
+                    executable, arguments, environment: environment, directory: directory, timeout: timeout))
             }
         }
     }
 
-    private static var block: String { "\(startMarker)\n\(pathLine)\n" }
+    /// Runs a shell with no terminal and returns its output, or `nil` if it
+    /// could not start or did not finish in time.
+    static func runShellBlocking(
+        _ executable: URL, _ arguments: [String], environment: [String: String], directory: URL,
+        timeout: TimeInterval
+    ) -> String? {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.environment = environment
+        process.currentDirectoryURL = directory
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        try? out.fileHandleForWriting.close()
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        let reader = out.fileHandleForReading
+        DispatchQueue.global().async {
+            box.data = reader.readDataToEndOfFile()
+            done.signal()
+        }
+        if done.wait(timeout: .now() + timeout) == .timedOut {
+            process.terminate()
+            _ = done.wait(timeout: .now() + 2)
+            return nil
+        }
+        process.waitUntilExit()
+        return String(decoding: box.data, as: UTF8.self)
+    }
 
     /// First `xq` on the usual search directories other than the installed one.
     private func otherCommand() -> String? {

@@ -43,8 +43,9 @@ public final class TerminalCommandModel {
     public func install() async {
         guard !isWorking else { return }
         isWorking = true
-        lastOutcome = await installer.apply()
-        status = installer.inspect()
+        let outcome = await installer.apply()
+        lastOutcome = outcome
+        status = outcome.status
         isWorking = false
     }
 }
@@ -60,9 +61,11 @@ extension TerminalCommandStatus {
         case .outdated: return "The Terminal command is older than the xq in this app."
         case .conflict(let reason): return reason
         case .current:
+            if let startupIssue { return "Installed, but not used everywhere. \(startupIssue)" }
             switch path {
             case .configured: return "Set up. New Terminal windows can run xq."
-            case .notConfigured: return "Installed, but new Terminal windows do not have it on PATH yet."
+            case .notConfigured: return "Installed, but new Terminal windows do not have it first on PATH yet."
+            case .blocked(_, let reason): return "Installed, but PATH was not set up. \(reason)"
             case .unsupportedShell(let name): return "Installed. \(name) needs ~/.local/bin added to PATH manually."
             }
         }

@@ -142,6 +142,70 @@ private struct Scratch {
         #expect(defaults.string(forKey: "xq.cliPath") == custom.path)
     }
 
+    // MARK: Upgrading from versions that saved whatever xq they found
+
+    @Test func anAutomaticallySavedConventionalPathGivesWayToBundledWithADeliberateSwitch() throws {
+        let box = try Scratch(); defer { box.cleanUp() }
+        let bundled = try box.executable("App.app/Contents/Helpers/xq")
+        let environment = ["HOME": box.root.appendingPathComponent("home").path]
+        let legacy = try box.executable("home/.local/bin/xq")   // what an earlier version found and saved
+        let defaults = box.defaults()
+        defaults.set(legacy.path, forKey: "xq.cliPath")         // no explicit-choice mark: written by the old save()
+        defaults.set("/repo", forKey: "xq.repositoryPath")
+
+        var settings = GUISettings.resolve(arguments: [], environment: environment, defaults: defaults, bundled: bundled)
+        #expect(settings.cliSource == .bundled && settings.cliPath == bundled.path, "the upgraded app runs its own xq")
+        #expect(settings.previousCLIPath == legacy.path)
+        #expect(settings.cliNotice?.contains(legacy.path) == true && settings.cliNotice?.contains("bundled") == true)
+
+        // Saving without a decision keeps the switch available on the next launch.
+        settings.save(to: defaults)
+        #expect(defaults.string(forKey: "xq.cliPath") == legacy.path && !defaults.bool(forKey: "xq.cliPathChosen"))
+        #expect(GUISettings.resolve(arguments: [], environment: environment, defaults: defaults, bundled: bundled)
+            .previousCLIPath == legacy.path)
+
+        // Switching back is deliberate and then sticks as a real custom choice.
+        settings.useCustomCLI(legacy.path, bundled: bundled)
+        #expect(settings.previousCLIPath == nil && settings.cliNotice == nil)
+        settings.save(to: defaults)
+        #expect(defaults.bool(forKey: "xq.cliPathChosen"))
+        let chosen = GUISettings.resolve(arguments: [], environment: environment, defaults: defaults, bundled: bundled)
+        #expect(chosen.cliSource == .custom && chosen.cliPath == legacy.path && chosen.cliNotice == nil)
+
+        // Keeping the bundled copy forgets the old path for good.
+        var keep = chosen
+        keep.useDefaultCLI(bundled: bundled)
+        keep.save(to: defaults)
+        #expect(defaults.string(forKey: "xq.cliPath") == nil && !defaults.bool(forKey: "xq.cliPathChosen"))
+        let after = GUISettings.resolve(arguments: [], environment: environment, defaults: defaults, bundled: bundled)
+        #expect(after.cliSource == .bundled && after.previousCLIPath == nil && after.cliNotice == nil)
+    }
+
+    @Test func realExplicitOverridesFromEarlierVersionsAreKept() throws {
+        let box = try Scratch(); defer { box.cleanUp() }
+        let bundled = try box.executable("App.app/Contents/Helpers/xq")
+        let environment = ["HOME": box.root.appendingPathComponent("home").path]
+        // A path outside the locations earlier versions searched was picked by hand.
+        let picked = try box.executable("dev/build/xq")
+        let defaults = box.defaults()
+        defaults.set(picked.path, forKey: "xq.cliPath")
+        let settings = GUISettings.resolve(arguments: [], environment: environment, defaults: defaults, bundled: bundled)
+        #expect(settings.cliSource == .custom && settings.cliPath == picked.path && settings.previousCLIPath == nil)
+
+        // A conventional location chosen explicitly in this version is kept too.
+        let conventional = try box.executable("home/.local/bin/xq")
+        var chosen = settings
+        chosen.useCustomCLI(conventional.path, bundled: bundled)
+        chosen.save(to: defaults)
+        let again = GUISettings.resolve(arguments: [], environment: environment, defaults: defaults, bundled: bundled)
+        #expect(again.cliSource == .custom && again.cliPath == conventional.path && again.cliNotice == nil)
+
+        // Without a bundled copy (development), the old behaviour is unchanged.
+        defaults.removeObject(forKey: "xq.cliPathChosen")
+        let bare = GUISettings.resolve(arguments: [], environment: environment, defaults: defaults, bundled: nil)
+        #expect(bare.cliSource == .custom && bare.cliPath == conventional.path)
+    }
+
     @Test func freshLaunchWithTheBundledCopyStillOffersFirstRun() throws {
         let box = try Scratch(); defer { box.cleanUp() }
         let bundled = try box.executable("App.app/Contents/Helpers/xq")

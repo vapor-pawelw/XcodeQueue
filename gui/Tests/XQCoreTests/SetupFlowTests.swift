@@ -63,7 +63,7 @@ private struct Flow {
         await setup.checkQueue()
         #expect(setup.registration == .unregistered)
         #expect(setup.plannedActions.map(\.kind) == [.queue, .agent(.claude), .agent(.codex), .terminal])
-        #expect(setup.plannedActions.last?.details == ["Copy xq to ~/.local/bin/xq", "Add ~/.local/bin to PATH in ~/.zshenv (new Terminal windows)"])
+        #expect(setup.plannedActions.last?.details == ["Copy xq to ~/.local/bin/xq", "Put ~/.local/bin first on PATH in ~/.zshenv and ~/.zprofile (new Terminal windows and agent hooks)"])
         #expect(flow.cli.calls() == [["status", "--json"]], "planning only reads")
         #expect(flow.homeIsEmpty)
 

@@ -6,13 +6,17 @@
 # setup sheet through macOS Accessibility like a user would (repository text, client
 # toggles, Continue, Set Up) without ever choosing an executable, then checks:
 #   - nothing is written before the confirmation,
-#   - the Terminal copy, one PATH edit, the builder and only the chosen
-#     integrations (only in the fixture worktree) exist afterwards,
-#   - a newly started zsh (login and interactive) resolves the same xq and it runs,
+#   - the Terminal copy, one PATH block in each of .zshenv and .zprofile, the
+#     builder and only the chosen integrations (only in the fixture worktree) exist
+#     afterwards, and the user's own .zprofile lines are kept,
+#   - a newly started zsh (login, login interactive, interactive, plain) resolves
+#     the same xq and it runs, even though /etc/zprofile's path_helper and a
+#     Homebrew-style .zprofile line put a disposable prefix with an older xq first,
 #   - repeating setup changes nothing,
 #   - deleting the Terminal copy leaves the GUI working, and the explicit restore
 #     action brings it back,
-#   - a stale saved custom path falls back to the bundled xq,
+#   - a stale saved custom path falls back to the bundled xq, and so does a
+#     conventional path an earlier version saved by itself,
 #   - the installed copy keeps working with the app deleted.
 #
 # The app uses a throwaway bundle identifier, so its preferences never touch the real
@@ -79,6 +83,16 @@ git -C "$main" worktree add -q -b task "$task"
 cleanenv() { env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin TERM=dumb "$@"; }
 [ -z "$(cleanenv /bin/zsh -l -c 'command -v xq' || true)" ] || fail "xq is already on the clean PATH"
 echo "ok: no xq on PATH in a new login shell before setup"
+
+# Like `brew shellenv` in .zprofile: a prefix holding an older xq goes first.
+stale_prefix="$work/stale prefix/bin"
+mkdir -p "$stale_prefix"
+printf '#!/bin/sh\necho stale-xq\n' >"$stale_prefix/xq"
+chmod 755 "$stale_prefix/xq"
+user_zprofile="export PATH=\"$stale_prefix:\$PATH\""
+printf '%s\n' "$user_zprofile" >"$home/.zprofile"
+[ "$(cleanenv /bin/zsh -l -c xq)" = stale-xq ] || fail "the stale prefix is not first before setup"
+echo "ok: before setup, a new login shell runs an older xq from a disposable prefix"
 
 launch_gui() {
   # `env` execs the app, so $! is the app's own PID (needed to find its windows).
@@ -164,6 +178,7 @@ wait_for "the review page to read the queue" setup-confirm enabled true 80
 # Nothing happens before the explicit confirmation.
 [ ! -e "$home/.local/bin/xq" ] || fail "xq copied before confirmation"
 [ ! -e "$home/.zshenv" ] || fail "startup file written before confirmation"
+[ "$(cat "$home/.zprofile")" = "$user_zprofile" ] || fail ".zprofile changed before confirmation"
 [ ! -e "$task/.claude" ] && [ ! -e "$task/.opencode" ] || fail "integrations installed before confirmation"
 [ ! -d "$home/.local/state/xcodequeue" ] || fail "queue registered before confirmation"
 echo "ok: opening, choosing and paging wrote nothing"
@@ -174,22 +189,27 @@ wait_for "setup results" setup-done exists yes 120
 installed="$home/.local/bin/xq"
 [ -x "$installed" ] || fail "Terminal xq was not installed"
 cmp -s "$installed" "$helper" || fail "installed xq differs from the packaged one"
-[ "$(grep -c 'XcodeQueue: put the xq command on PATH' "$home/.zshenv")" = 1 ] || fail "PATH block missing or duplicated"
+for f in .zshenv .zprofile; do
+  [ "$(grep -c 'XcodeQueue: put the xq command on PATH' "$home/$f")" = 1 ] || fail "PATH block missing or duplicated in $f"
+done
+[ "$(head -n 1 "$home/.zprofile")" = "$user_zprofile" ] || fail "the user's .zprofile line was not kept first"
 [ -e "$task/.claude/skills/xcodequeue/SKILL.md" ] || fail "Claude integration missing in the worktree"
 [ -e "$task/.opencode/plugins/xcodequeue.js" ] || fail "OpenCode integration missing in the worktree"
 [ ! -e "$task/.codex" ] || fail "unselected Codex was installed"
 [ ! -e "$main/.claude" ] && [ ! -e "$main/.opencode" ] && [ ! -e "$main/.codex" ] || fail "main worktree was touched"
 [ ! -e "$home/.claude" ] && [ ! -e "$home/.codex" ] || fail "global agent configuration was written"
-echo "ok: confirmation set up the Terminal copy, one PATH edit, the builder and only the chosen integrations (task worktree only)"
+echo "ok: confirmation set up the Terminal copy, one PATH block per startup file, the builder and only the chosen integrations (task worktree only)"
 
 # A new supported shell resolves the same xq.
-for flags in "-l" "-i" ""; do
+for flags in "-l" "-l -i" "-i" ""; do
   found=$(cleanenv /bin/zsh $flags -c 'command -v xq')
   [ "$found" = "$installed" ] || fail "zsh $flags resolved '$found'"
 done
 shell_status=$(cd "$task" && cleanenv /bin/zsh -l -c 'xq status --json')
 echo "$shell_status" | grep -q '"schema_version"' || fail "xq status from a new shell: $shell_status"
-echo "ok: a newly started zsh (login, interactive, plain) resolves the installed xq and it runs"
+login_path=$(cleanenv /bin/zsh -l -c 'print -r -- $PATH')
+case "$login_path" in "$home/.local/bin:"*) ;; *) fail "~/.local/bin is not first after path_helper: $login_path" ;; esac
+echo "ok: a newly started zsh (login, login interactive, interactive, plain) resolves the installed xq ahead of the older one, and it runs"
 
 ax setup-done click >/dev/null
 wait_for "the sheet to close" setup-repository exists notfound 40
@@ -199,7 +219,7 @@ sleep 2
 echo "ok: the GUI refreshed the new queue through the packaged xq"
 
 # --- repeating setup changes nothing ------------------------------------------------------
-before_env=$(shasum "$home/.zshenv")
+before_env=$(shasum "$home/.zshenv" "$home/.zprofile")
 before_tree=$(hash_tree "$task")
 before_stat=$(stat -f '%i %m' "$installed")
 ax more-menu "menu:Set Up Queue and Agents…" >/dev/null
@@ -212,7 +232,7 @@ ax setup-continue click >/dev/null
 wait_for "the review page" setup-confirm enabled true 80
 ax setup-confirm click >/dev/null
 wait_for "second run results" setup-done exists yes 120
-[ "$(shasum "$home/.zshenv")" = "$before_env" ] || fail "repeating setup edited the startup file again"
+[ "$(shasum "$home/.zshenv" "$home/.zprofile")" = "$before_env" ] || fail "repeating setup edited a startup file again"
 [ "$(hash_tree "$task")" = "$before_tree" ] || fail "repeating setup changed the worktree"
 [ "$(stat -f '%i %m' "$installed")" = "$before_stat" ] || fail "repeating setup replaced the installed xq"
 echo "ok: repeating setup changed nothing"
@@ -231,11 +251,11 @@ wait_for "the restore banner" terminal-restore exists yes 80
 gui_polls_bundled_xq || fail "GUI does not work without the Terminal copy"
 [ ! -e "$installed" ] || fail "opening the app recreated the Terminal copy"
 echo "ok: GUI works without the Terminal copy, which stays gone until asked"
-before_env=$(shasum "$home/.zshenv")
+before_env=$(shasum "$home/.zshenv" "$home/.zprofile")
 ax terminal-restore click >/dev/null
 n=0; until [ -x "$installed" ]; do n=$((n+1)); [ $n -gt 40 ] && fail "restore did not recreate xq"; sleep 0.5; done
 cmp -s "$installed" "$helper" || fail "restored xq differs"
-[ "$(shasum "$home/.zshenv")" = "$before_env" ] || fail "restore duplicated the PATH edit"
+[ "$(shasum "$home/.zshenv" "$home/.zprofile")" = "$before_env" ] || fail "restore duplicated the PATH edit"
 [ "$(cleanenv /bin/zsh -l -c 'command -v xq')" = "$installed" ] || fail "restored xq is not on PATH"
 wait_for "the banner to clear" terminal-restore exists notfound 40
 echo "ok: the explicit restore action brought the Terminal copy back"
@@ -246,6 +266,13 @@ defaults write "$bundle_id" xq.cliPath "$work/gone/xq"
 launch_gui
 gui_polls_bundled_xq || fail "stale saved path did not fall back to the bundled xq"
 echo "ok: a saved xq path that no longer exists falls back to the bundled xq"
+stop_gui
+# Versions before the bundled copy saved whichever conventional xq they found.
+defaults write "$bundle_id" xq.cliPath "$installed"
+defaults delete "$bundle_id" xq.cliPathChosen >/dev/null 2>&1 || true
+launch_gui
+gui_polls_bundled_xq || fail "an automatically saved conventional path still beat the bundled xq"
+echo "ok: a conventional path saved by an earlier version gives way to the bundled xq"
 stop_gui
 
 # --- the installed copy is independent of the app -----------------------------------------

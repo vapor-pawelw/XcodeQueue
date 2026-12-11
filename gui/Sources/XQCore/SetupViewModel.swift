@@ -76,6 +76,7 @@ public final class SetupViewModel {
     public private(set) var cliPath: String
     public private(set) var cliSource: CLISource
     public private(set) var cliNotice: String?
+    private var previousCLIPath: String?
     public var repositoryPath: String { didSet { if repositoryPath != oldValue { repositoryChanged() } } }
 
     public private(set) var page: SetupPage = .choose
@@ -125,6 +126,7 @@ public final class SetupViewModel {
         var settings = settings
         if settings.cliPath.isEmpty { settings.useDefaultCLI(bundled: bundled) }
         cliPath = settings.cliPath; cliSource = settings.cliSource; cliNotice = settings.cliNotice
+        previousCLIPath = settings.previousCLIPath
         repositoryPath = settings.repositoryPath
         terminalStatus = installer.inspect()
         installTerminalCommand = !terminalStatus.isCurrent && terminalStatus.canRepair
@@ -133,7 +135,9 @@ public final class SetupViewModel {
     }
 
     public var settings: GUISettings {
-        GUISettings(cliPath: cliPath, repositoryPath: repositoryPath, cliSource: cliSource, cliNotice: cliNotice)
+        GUISettings(
+            cliPath: cliPath, repositoryPath: repositoryPath, cliSource: cliSource, cliNotice: cliNotice,
+            previousCLIPath: previousCLIPath)
     }
     public var isBusy: Bool { activity != nil || isConfirming }
     /// A confirmed setup is in progress, including the gaps between its steps.
@@ -157,6 +161,7 @@ public final class SetupViewModel {
 
     private func apply(_ updated: GUISettings) {
         cliPath = updated.cliPath; cliSource = updated.cliSource; cliNotice = updated.cliNotice
+        previousCLIPath = updated.previousCLIPath
         registration = .unknown
     }
 

@@ -50,8 +50,18 @@ working. Precedence for the executable:
 
 A saved custom path that has disappeared is skipped: the app uses the bundled copy
 and Settings explains it ("The saved xq at ... is missing ..."). Saving settings
-forgets the old path. Only an explicitly chosen custom path is ever saved. The
-repository comes from `--repo`, `XQ_REPOSITORY` or saved preferences:
+forgets the old path. Only an explicitly chosen custom path is ever saved, together
+with a `xq.cliPathChosen` mark.
+
+**Upgrading.** Versions before the bundled copy saved whichever `xq` they found.
+A saved path without the mark that is one of the conventional locations above is
+treated as that automatic choice: the upgraded app uses its bundled copy, and
+Settings says so with two deliberate buttons, **Use <path>** (saved as a real
+custom choice from then on) and **Keep the Bundled xq** (forgets it). Until one is
+pressed the old path stays saved, so the choice remains offered. Any other saved
+path, and any path chosen in this version, is kept as an explicit override.
+
+The repository comes from `--repo`, `XQ_REPOSITORY` or saved preferences:
 
 ```sh
 XQ_CLI_PATH=/path/to/xq XQ_REPOSITORY=/path/to/repo build/XcodeQueue.app/Contents/MacOS/XQueueGUI
@@ -101,16 +111,42 @@ PATH for new terminal sessions. No `sudo`, nothing outside your home folder.
   record (a newer app refreshes an older copy). A different program, a symbolic link,
   a directory or a file you edited is reported as a conflict and left alone, and PATH
   is not edited in that case. An identical file without a record is adopted.
-- **PATH**: one block is appended (never rewritten) to the file the shell reads:
-  `~/.zshenv` for zsh (`$ZDOTDIR` honoured; read by Terminal, scripts and agent
-  hooks alike) or the first existing of `~/.bash_profile`, `~/.bash_login`,
-  `~/.profile` for bash. If any of the shell's startup files already adds
-  `~/.local/bin` to PATH, nothing is edited. Repeating setup changes nothing. Other
-  shells (fish, ...) get the copy and a note to add `~/.local/bin` to PATH
-  themselves. The login shell comes from the account, not from the app's
-  environment. The installer reads `HOME`, as `xq` does.
-- **Conflicts with another xq** elsewhere on PATH (for example Homebrew) are shown
-  as a note; which one wins in Terminal depends on the PATH order.
+- **PATH**: one marked block (`# >>> XcodeQueue: put the xq command on PATH >>>`
+  ... `# <<< XcodeQueue: xq command <<<`) in each startup file the shell reads for
+  new sessions. The block *moves* `~/.local/bin` to the front of PATH (no
+  duplicates), so `/usr/local/bin`, Homebrew or another prefix cannot put an older
+  `xq` first:
+  - zsh: `.zshenv` (every zsh, including scripts and agent hooks) and `.zprofile`,
+    which runs after macOS's `/etc/zprofile` has reordered PATH with `path_helper`.
+    `$ZDOTDIR` is honoured, including one set inside `~/.zshenv` (then zsh itself is
+    asked where `.zprofile` lives).
+  - bash: the login file bash actually reads (the first readable of
+    `~/.bash_profile`, `~/.bash_login`, `~/.profile`; a new `.bash_profile` only
+    when none exists) and `~/.bashrc` for interactive non-login shells. The bash
+    line is POSIX and bash 3.2 compatible because `.profile` may be read by `sh`.
+
+  The block is appended after existing content, which is never rewritten; a later
+  version replaces only the text between its own markers. Existing PATH lines of
+  your own are kept as they are. A symbolic link is followed only to a regular file
+  you own (dotfiles setups keep working and the link stays); a broken link, a link
+  to anything else, a file owned by someone else or a block missing a marker is
+  reported and left alone. Repeating setup changes nothing. Other shells (fish, ...)
+  get the copy and a note to add `~/.local/bin` to PATH themselves. The login shell
+  comes from the account, not from the app's environment. The installer reads
+  `HOME`, as `xq` does.
+- **Check with real shells**: after installing or restoring, the installer starts
+  new shells the way Terminal and agents do (zsh: login interactive, login, plain;
+  bash: login interactive, login, interactive) with the system PATH and asks which
+  `xq` they find. If something that runs later (for example a `.zshrc` line that
+  puts Homebrew first) still wins, the setup reports it as a conflict naming the
+  other `xq`, and Settings keeps saying so until a startup file or the command
+  changes. XcodeQueue does not edit that setting for you.
+- **Another xq** elsewhere on PATH (for example Homebrew) is left alone and named in
+  the plan; new shells find `~/.local/bin/xq` first.
+- **Failures**: the new copy is written next to the command and started once
+  before it takes its place, and the ownership record is written only after that.
+  A copy that cannot start changes nothing: a first install leaves no record (so it
+  is not later offered as a restore) and an update keeps the working older copy.
 - **Missing or stale**: the app always uses its bundled `xq`, so it keeps working
   when the Terminal copy is deleted, outdated or never installed. When XcodeQueue
   installed the command earlier and it is now gone, out of date or off PATH, the
@@ -141,12 +177,16 @@ real binary, real `zsh`/`bash` login shells and temporary Git worktrees.
 `scripts/smoke-bundled-cli.sh` is the live acceptance: it builds the app with the
 real `xq`, moves it, launches it with a disposable `HOME`, a PATH without `xq` and a
 throwaway bundle identifier, and drives setup through macOS Accessibility. It checks
-that nothing is written before **Set Up**, the single PATH edit, the Terminal copy,
-the builder and only the chosen integrations (in the selected worktree only), that a
-new zsh resolves the same `xq`, that repeating setup changes nothing, that deleting
-the Terminal copy leaves the GUI working until the explicit restore, that a stale
-saved path falls back to the bundled copy and that the installed copy works with the
-app deleted. It also verifies the real home folder was not touched.
+that nothing is written before **Set Up**, one PATH block in each of `.zshenv` and
+`.zprofile` with the user's own `.zprofile` line kept, the Terminal copy, the builder
+and only the chosen integrations (in the selected worktree only), that new zsh
+shells (login, login interactive, interactive, plain) resolve the installed `xq`
+even though `path_helper` and a Homebrew-style `.zprofile` line put a disposable
+prefix with an older `xq` first, that repeating setup changes nothing, that
+deleting the Terminal copy leaves the GUI working until the explicit restore, that
+a stale saved path and a conventional path saved by an earlier version both give
+way to the bundled copy and that the installed copy works with the app deleted. It
+also verifies the real home folder was not touched.
 
 ## Behavior notes
 

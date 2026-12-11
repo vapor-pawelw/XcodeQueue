@@ -50,13 +50,16 @@ public struct GUISettings: Equatable, Sendable {
     public var cliSource: CLISource
     /// Explains a fallback, such as a saved custom path that no longer exists.
     public var cliNotice: String?
+    /// An `xq` that an earlier version saved automatically and this one set
+    /// aside for the bundled copy. Offered in Settings as a deliberate switch.
+    public var previousCLIPath: String?
 
     public init(
         cliPath: String = "", repositoryPath: String = "",
-        cliSource: CLISource = .custom, cliNotice: String? = nil
+        cliSource: CLISource = .custom, cliNotice: String? = nil, previousCLIPath: String? = nil
     ) {
         self.cliPath = cliPath; self.repositoryPath = repositoryPath
-        self.cliSource = cliSource; self.cliNotice = cliNotice
+        self.cliSource = cliSource; self.cliNotice = cliNotice; self.previousCLIPath = previousCLIPath
     }
 
     public var isComplete: Bool { !cliPath.isEmpty && !repositoryPath.isEmpty }
@@ -65,15 +68,28 @@ public struct GUISettings: Equatable, Sendable {
     public static let repositoryEnvironmentKey = "XQ_REPOSITORY"
 
     private static let cliDefaultsKey = "xq.cliPath"
+    /// Set alongside `xq.cliPath` when the path was chosen explicitly. Versions
+    /// before the bundled copy saved whatever executable they had found, so a
+    /// path without this mark may never have been the user's choice.
+    private static let cliChosenDefaultsKey = "xq.cliPathChosen"
     private static let repoDefaultsKey = "xq.repositoryPath"
+
+    /// Where versions without a bundled copy looked for `xq` and then saved it.
+    public static func conventionalLocations(home: String = UserHome.path()) -> [String] {
+        ["\(home)/.local/bin/xq", "/opt/homebrew/bin/xq", "/usr/local/bin/xq"]
+    }
 
     /// Precedence for the executable: launch argument (`--xq-path P`), environment
     /// (fixtures and tests inject the CLI this way), a saved custom path that
     /// still exists, the copy bundled in the app, then the first conventional
     /// install location. A saved path that has disappeared falls back to the next
     /// choice and says so in `cliNotice`; it is not deleted, so it works again if
-    /// it reappears, and is dropped when settings are saved. The repository comes
-    /// from `--repo`, `XQ_REPOSITORY` or saved preferences.
+    /// it reappears, and is dropped when settings are saved. A conventional
+    /// location that an earlier version saved by itself (no explicit-choice mark)
+    /// gives way to the bundled copy, with a notice and `previousCLIPath` so the
+    /// user can switch back deliberately; any other saved path is kept as an
+    /// explicit choice. The repository comes from `--repo`, `XQ_REPOSITORY` or
+    /// saved preferences.
     public static func resolve(
         arguments: [String] = CommandLine.arguments,
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -92,7 +108,13 @@ public struct GUISettings: Equatable, Sendable {
         }
         var settings = defaultCLI(repositoryPath: repo, bundled: bundled, fileManager: fileManager)
         if let saved = defaults.string(forKey: cliDefaultsKey), !saved.isEmpty {
-            if ExecutableLocator.fileIsExecutable(saved) {
+            let chosen = defaults.bool(forKey: cliChosenDefaultsKey)
+            let home = UserHome.path(environment: environment, fileManager: fileManager)
+            if ExecutableLocator.fileIsExecutable(saved), !chosen, settings.cliSource == .bundled,
+               conventionalLocations(home: home).contains(saved) {
+                settings.previousCLIPath = saved
+                settings.cliNotice = "Earlier versions of XcodeQueue picked the xq at \(saved) automatically. This version uses the xq bundled with the app. To keep using the other one, choose it below."
+            } else if ExecutableLocator.fileIsExecutable(saved) {
                 settings.cliPath = saved
                 settings.cliSource = .custom
             } else {
@@ -123,23 +145,35 @@ public struct GUISettings: Equatable, Sendable {
     /// Chooses an executable explicitly (Advanced).
     public mutating func useCustomCLI(_ path: String, bundled: URL? = BundledCLI.locate()) {
         guard !path.isEmpty else { useDefaultCLI(bundled: bundled); return }
-        cliPath = path; cliSource = .custom; cliNotice = nil
+        cliPath = path; cliSource = .custom; cliNotice = nil; previousCLIPath = nil
     }
 
     /// Goes back to the bundled copy (or the conventional fallback during development).
     public mutating func useDefaultCLI(bundled: URL? = BundledCLI.locate()) {
         let fresh = Self.defaultCLI(repositoryPath: repositoryPath, bundled: bundled)
-        cliPath = fresh.cliPath; cliSource = fresh.cliSource; cliNotice = nil
+        cliPath = fresh.cliPath; cliSource = fresh.cliSource; cliNotice = nil; previousCLIPath = nil
     }
 
     /// Saves the repository and, only when one was chosen explicitly, the custom
-    /// executable. The bundled path is never saved because it follows the app.
+    /// executable, marked as chosen. The bundled path is never saved because it
+    /// follows the app. An earlier version's automatic choice that was set aside
+    /// is kept, unmarked, until the user picks an executable, so the switch back
+    /// stays offered.
     public func save(to defaults: UserDefaults = .standard) {
         defaults.set(repositoryPath, forKey: Self.repoDefaultsKey)
         switch cliSource {
-        case .custom: defaults.set(cliPath, forKey: Self.cliDefaultsKey)
+        case .custom:
+            defaults.set(cliPath, forKey: Self.cliDefaultsKey)
+            defaults.set(true, forKey: Self.cliChosenDefaultsKey)
         case .launchOverride: break
-        case .bundled, .conventional, .none: defaults.removeObject(forKey: Self.cliDefaultsKey)
+        case .bundled, .conventional, .none:
+            if let previousCLIPath {
+                defaults.set(previousCLIPath, forKey: Self.cliDefaultsKey)
+                defaults.removeObject(forKey: Self.cliChosenDefaultsKey)
+            } else {
+                defaults.removeObject(forKey: Self.cliDefaultsKey)
+                defaults.removeObject(forKey: Self.cliChosenDefaultsKey)
+            }
         }
     }
 
