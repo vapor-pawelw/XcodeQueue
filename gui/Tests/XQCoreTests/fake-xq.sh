@@ -14,6 +14,7 @@ shift
 sub=$cmd
 [ "$cmd" = pause ] && [ "$1" = "--abort" ] && sub=pause-abort
 [ "$cmd" = clean ] && [ "$1" = "--apply" ] && sub=clean-apply
+[ "$cmd" = install ] && sub="install-$1"
 [ "$cmd" = status ] && [ -n "$1" ] && [ "$1" != "--json" ] && sub=status-job
 
 if [ -f "$dir/fail-$sub" ]; then
@@ -27,6 +28,14 @@ case "$sub" in
   logs) cat "$dir/logs.txt" ;;
   clean) cat "$dir/clean-preview.json" ;;
   clean-apply) cat "$dir/clean-applied.json" ;;
+  init) cat "$dir/init.out" 2>/dev/null || echo "Registered dedicated builder" ;;
+  install-*)
+    # Canned stdout/stderr/exit code per install target (install-<target>.out/.err/.code).
+    [ -f "$dir/$sub.out" ] && cat "$dir/$sub.out"
+    [ -f "$dir/$sub.err" ] && cat "$dir/$sub.err" >&2
+    [ -f "$dir/$sub.code" ] && exit "$(cat "$dir/$sub.code")"
+    exit 0
+    ;;
   cancel|pause|pause-abort|resume)
     # A scenario can stage the state the queue reaches after a control.
     if [ -f "$dir/after-$sub.json" ]; then cp "$dir/after-$sub.json" "$dir/status.json"; fi
