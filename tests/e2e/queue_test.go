@@ -175,13 +175,14 @@ func TestDetachedClientsAndTimeouts(t *testing.T) {
 	}
 	_ = waiter.Wait()
 
-	// B passes its queue deadline behind A. It is never dispatched. The
-	// store expires it at the worker's next claim, which happens only
-	// after A ends (see README.md, findings).
-	time.Sleep(400 * time.Millisecond)
-	if job := f.job(b); job.ClaimedAt != nil || (job.Phase != "queued" && job.Outcome != "timed_out") {
-		t.Fatalf("job B past its queue deadline: %+v", job)
+	// B expires and wait reports its terminal outcome while A still holds the builder.
+	wb := f.run(f.task, "wait", b, "--timeout", "5s")
+	jobB := f.job(b)
+	if jobB.Outcome != "timed_out" || jobB.ClaimedAt != nil || jobB.StartedAt != nil || jobB.ExitCode != nil ||
+		jobB.Diagnostic == nil || jobB.Diagnostic.Code != "wait_timeout" || wb.code != 1 || exists(ranB) {
+		t.Fatalf("expired job B while A holds the builder: %+v\n%s", jobB, wb)
 	}
+	f.waitRefReleased(b)
 	if job := f.job(a); job.Phase != "running" {
 		t.Fatalf("job A after waiter death: %+v", job)
 	}
@@ -193,13 +194,6 @@ func TestDetachedClientsAndTimeouts(t *testing.T) {
 	if logs := f.ok(f.task, "logs", a); !strings.Contains(logs.stdout, "a-done") {
 		t.Fatalf("job A logs:\n%s", logs)
 	}
-
-	jobB, wb := f.waitDone(b)
-	if jobB.Outcome != "timed_out" || jobB.ClaimedAt != nil || jobB.StartedAt != nil || jobB.ExitCode != nil ||
-		jobB.Diagnostic == nil || jobB.Diagnostic.Code != "wait_timeout" || wb.code == 0 {
-		t.Fatalf("expired job B: %+v\n%s", jobB, wb)
-	}
-	f.waitRefReleased(b)
 
 	jobC, wc := f.waitDone(c)
 	if jobC.Outcome != "timed_out" || wc.code == 0 || jobC.StartedAt == nil {

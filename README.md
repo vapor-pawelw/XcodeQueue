@@ -48,8 +48,11 @@ Replace the example scheme and command with your project's normal argv.
 stderr. Admission returns before the job finishes. Repeat an uncertain
 submission with the same `--request-id ID` and the same inputs to retrieve
 its job ID. A client timeout from `xq wait` leaves the job with the queue.
+`--wait-timeout` caps the time spent queued. A running worker records the
+expired job even while another job holds the builder. If a builder block has
+stopped the worker, it checks waiting deadlines when dispatch resumes.
 Inside a queued wrapper, invoke the needed program directly. `xq run`
-rejects nested submissions when `XQ_JOB_ID` is present.
+rejects nested submissions when `XQ_JOB_ID` is nonempty.
 
 `xq status` shows the queue. `xq cancel JOB` requests job cancellation.
 `xq pause` holds the next dispatch and `xq pause --abort` also requests

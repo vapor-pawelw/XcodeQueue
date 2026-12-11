@@ -71,7 +71,7 @@ and the process state where it matters.
 | Main worktree mode | `TestMainWorktreeMode` | `init --use-main-worktree` and its rerun. A dedicated `init` is refused with the existing mode. The worktree is detached at the job commit while the job runs. `pause` keeps the running job and `ready_to_edit` stays false. After the job, `ready_to_edit` is true and the checkout is back on `refs/heads/main` with an ignored user file intact. `resume`. |
 | Pinned local commit | `TestPinnedLocalCommit` | The job is queued while paused. Then the task branch is reset, reflogs are expired and `gc --prune=now` runs. The queue ref keeps the commit and the job runs its content. The ref is released afterward. |
 | FIFO with simultaneous submitters | `TestFIFOWithSimultaneousSubmitters` | 10 concurrent `xq run` clients from two worktrees. Two of them share a `--request-id` and receive one job. Sequences are 1..9 in status. The order log shows runs that never overlap, in sequence order. |
-| Detached clients, wait timeouts | `TestDetachedClientsAndTimeouts` | Submitters exit before their jobs run. `wait --timeout 200ms` exits 124 and the job keeps running. A `wait` client killed with SIGKILL does not affect the job. A `--wait-timeout` job behind a running job is never dispatched and ends `timed_out` with `wait_timeout`. A `--run-timeout 300ms` child is signalled and stopped, and ends `timed_out`. While paused, a waiting job expires without a claim. The builder is restored. |
+| Detached clients, wait timeouts | `TestDetachedClientsAndTimeouts` | Submitters exit before their jobs run. `wait --timeout 200ms` exits 124 and the job keeps running. A `wait` client killed with SIGKILL does not affect the job. A `--wait-timeout` job ends `timed_out` with `wait_timeout` and releases its pin while the active job still holds the builder. `xq wait` returns that result before the active job finishes. A `--run-timeout 300ms` child is signalled and stopped, and ends `timed_out`. While paused, a waiting job expires without a claim. The builder is restored. |
 | Pause at handoff | `TestPauseAtHandoff` | Job A is held at the `restore` barrier, in phase `restoring`. `pause` runs, then the hold is released. A succeeds, `ready_to_edit` becomes true, and B stays queued with no claim marker. B runs after `resume`. |
 | Abort with a job waiting | `TestAbortWithJobWaiting` | The test first confirms that A is `running` with its child started and B is `queued`. `pause --abort` names A. A is `cancelled`, its child was signalled and is gone, the builder is restored and A's ref is released. A second `pause --abort` while idle cancels nothing. B keeps its ref, stays queued while paused and succeeds after `resume`. |
 | Cancellation during staging | `TestCancelDuringStagingAndWhileQueued` | A job is held at the `staged` barrier with the builder detached at its commit. `cancel` requests cancellation and the job ends `cancelled` without a launch. The builder is restored and the ref released. Cancelling a queued job takes effect at once and releases its ref. Cancelling an unknown job is refused. A later job succeeds. |
@@ -92,24 +92,6 @@ Apple Git 2.50.1, jq 1.7.1, Python 3.14.6 and Node 26.7.0.
 | `go test -count=3 -timeout 15m ./tests/e2e/` | Pass in 136s. |
 | `XQ_E2E_RACE=1 go test -count=1 -timeout 15m ./tests/e2e/` | Pass in 51s. |
 | `go test -count=1 -timeout 15m ./...` | All packages pass. The e2e package runs concurrently with the other suites and passes in 49s. |
-
-## Finding
-
-**Queue wait timeout is applied only at the next claim.** A job whose
-`--wait-timeout` passes while another job runs stays `queued` until that
-job ends. It is then expired with `wait_timeout` and never dispatched.
-The store expires jobs only in `Claim` (`internal/store/store.go`, the
-loop before the dispatch checks). The worker calls `Claim` only between
-jobs. A paused, idle queue expires jobs promptly. `xq wait` on such a job
-blocks for as long as the active build runs. Reproduce it in any
-registered repository:
-
-```sh
-xq run -- /bin/sleep 20
-b=$(xq run --wait-timeout 1s -- /usr/bin/true)
-sleep 3; xq status "$b" --json   # phase "queued", 2s past its deadline
-xq wait "$b"                      # returns timed_out only after the sleep ends
-```
 
 The safety property holds: the job is never dispatched after its deadline.
 `TestDetachedClientsAndTimeouts` asserts this behavior and the final
