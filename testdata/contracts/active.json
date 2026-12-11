@@ -7,10 +7,10 @@
     "health": "healthy"
   },
   "ready_to_edit": false,
-  "active_job_id": "job-01",
+  "active_job_id": "job-1",
   "jobs": [
     {
-      "id": "job-01",
+      "id": "job-1",
       "sequence": 1,
       "phase": "running",
       "commit": "0123456789abcdef0123456789abcdef01234567",
@@ -25,7 +25,7 @@
       "run_seconds": 15.5
     },
     {
-      "id": "job-02",
+      "id": "job-2",
       "sequence": 2,
       "phase": "queued",
       "commit": "abcdef0123456789abcdef0123456789abcdef01",

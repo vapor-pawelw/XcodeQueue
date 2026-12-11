@@ -44,10 +44,15 @@ xq logs "$job" --tail 80
 ```
 
 Replace the example scheme and command with your project's normal argv.
-`xq run` prints the admitted job ID to stdout and the selected commit to
-stderr. Admission returns before the job finishes. Repeat an uncertain
-submission with the same `--request-id ID` and the same inputs to retrieve
-its job ID. A client timeout from `xq wait` leaves the job with the queue.
+`xq run` prints a reference such as `job-12` to stdout and the selected
+commit to stderr. Admission returns before the job finishes. Numbers follow
+admission order within each repository and carry across linked worktrees,
+client sessions, and worker restarts. Repeat an uncertain submission with the
+same `--request-id ID` and the same inputs to retrieve its original reference.
+Share the reference, repository, and selected commit with the submitting
+agent so it can check the same job. The CLI also accepts the exact opaque IDs
+printed by older versions. A client timeout from `xq wait` leaves the job
+with the queue.
 `--wait-timeout` caps the time spent queued. A running worker records the
 expired job even while another job holds the builder. If a builder block has
 stopped the worker, it checks waiting deadlines when dispatch resumes.
@@ -86,8 +91,8 @@ runs and pending live-client checks.
 Each queue's state lives in `~/.local/state/xcodequeue/<repo-id>`.
 `xq init` prints the path. It contains registration and job state, the
 detached worker's `worker.log`, and bounded job output in
-`logs/<job-id>.log` and its rotated segment. Build output can contain
-sensitive data.
+`logs/<stored-job-id>.log` and its rotated segment. Use `xq logs JOB` to read
+output by its public reference. Build output can contain sensitive data.
 
 By default the worker checks all Git LFS paths in the submitted commit
 against the local object store. To select a subset, put one repo-relative
@@ -109,7 +114,7 @@ detached worker inherits its activator's settings and reads them at startup.
 
 | Variable | Worker behavior |
 | --- | --- |
-| `XQ_TEST_BARRIER_DIR` | Absolute path to a fixture directory. Create `hold-claimed`, `hold-staged`, `hold-launch`, or `hold-restore` before the job reaches that checkpoint. The worker writes `reached-<checkpoint>-<job-id>` and waits for the hold file to disappear. Cancellation releases a hold except during restore. |
+| `XQ_TEST_BARRIER_DIR` | Absolute path to a fixture directory. Create `hold-claimed`, `hold-staged`, `hold-launch`, or `hold-restore` before the job reaches that checkpoint. The worker writes `reached-<checkpoint>-<stored-job-id>` and waits for the hold file to disappear. Cancellation releases a hold except during restore. |
 | `XQ_TEST_POLL_INTERVAL` | Override the idle queue poll interval. Default 1s. |
 | `XQ_TEST_CANCEL_POLL_INTERVAL` | Override the cancellation and output poll interval. Default 200ms. |
 | `XQ_TEST_RECHECK_INTERVAL` | Override the busy builder recheck interval. Default 5s. |

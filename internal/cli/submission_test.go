@@ -37,6 +37,8 @@ func TestAdmissionPreservesPotentiallyOwnedPins(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.mustRun(t, "init", "--use-main-worktree")
+			const originalID = "legacy-original"
+			f.cli.candidateID = func() string { return originalID }
 			original := strings.TrimSpace(f.mustRun(t, "run", "--request-id", "retry", "--", "build"))
 			const candidate = "candidate"
 			f.cli.candidateID = func() string { return candidate }
@@ -61,7 +63,7 @@ func TestAdmissionPreservesPotentiallyOwnedPins(t *testing.T) {
 				t.Fatalf("run: %+v", got)
 			}
 			commit := git(t, f.cwd, "rev-parse", "HEAD")
-			checkPin(t, f.cwd, original, commit)
+			checkPin(t, f.cwd, originalID, commit)
 			if !test.wantPin {
 				commit = ""
 			}
@@ -73,10 +75,11 @@ func TestAdmissionPreservesPotentiallyOwnedPins(t *testing.T) {
 func TestCandidateAlreadyInHistoryIsRejectedBeforePinning(t *testing.T) {
 	f := newFixture(t)
 	f.mustRun(t, "init", "--use-main-worktree")
-	id := strings.TrimSpace(f.mustRun(t, "run", "--", "build"))
-	f.mustRun(t, "cancel", id)
-	checkPin(t, f.cwd, id, "")
+	const id = "legacy-candidate"
 	f.cli.candidateID = func() string { return id }
+	reference := strings.TrimSpace(f.mustRun(t, "run", "--", "build"))
+	f.mustRun(t, "cancel", reference)
+	checkPin(t, f.cwd, id, "")
 	got := invoke(t.Context(), f.cli, f.cwd, "run", "--", "another-program")
 	if got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, ports.ErrJobIDConflict.Error()) {
 		t.Fatalf("colliding candidate: %+v", got)

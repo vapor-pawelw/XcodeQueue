@@ -19,7 +19,7 @@ import Testing
 
     @Test func activeFixture() throws {
         let s = try decode(QueueStatus.self, "active")
-        #expect(s.activeJob?.id == "job-01" && s.activeJob?.phase == .running)
+        #expect(s.activeJob?.id == "job-1" && s.activeJob?.phase == .running)
         #expect(s.jobs[0].runSeconds == 15.5 && s.jobs[0].lastOutputAt != nil)
         #expect(s.jobs[1].phase == .queued && s.jobs[1].branch == "" && s.jobs[1].runSeconds == nil)
         #expect(s.jobs[1].queueSeconds == 10.5)

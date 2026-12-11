@@ -15,17 +15,17 @@ import Testing
         try cli.setStatus("active")
         try cli.write("Compiling App\nTest Case started\n", as: "logs.txt")
         let model = cli.viewModel()
-        model.selectedJobID = "job-01"
+        model.selectedJobID = "job-1"
         await model.refresh()
 
         #expect(model.connectionError == nil)
-        #expect(model.runningJobs.map(\.id) == ["job-01"])
-        #expect(model.queuedJobs.map(\.id) == ["job-02"])
+        #expect(model.runningJobs.map(\.id) == ["job-1"])
+        #expect(model.queuedJobs.map(\.id) == ["job-2"])
         #expect(model.recentJobs.isEmpty)
         #expect(model.logText == "Compiling App\nTest Case started\n")
-        #expect(model.editSafety == .busy(jobID: "job-01", phase: .running))
+        #expect(model.editSafety == .busy(jobID: "job-1", phase: .running))
         #expect(model.canPause && !model.canResume)
-        #expect(cli.calls() == [["status", "--json"], ["logs", "job-01", "--tail", "200"]])
+        #expect(cli.calls() == [["status", "--json"], ["logs", "job-1", "--tail", "200"]])
     }
 
     @Test func pausedQueueIsSafeToEditAndOffersResume() async throws {
@@ -125,7 +125,7 @@ import Testing
         await model.confirmAbortAndPause()
         #expect(mutations(cli) == [["pause", "--abort"]])
         #expect(model.pendingConfirmation == nil)
-        #expect(model.editSafety == .stopping(jobID: "job-01"))
+        #expect(model.editSafety == .stopping(jobID: "job-1"))
         #expect(model.editSafety?.isSafeToEdit == false)
         #expect(model.status?.paused == true && model.queuedJobs.count == 1)
     }
@@ -139,7 +139,7 @@ import Testing
         }
         let model = cli.viewModel()
         await model.refresh()
-        #expect(model.editSafety == .restoring(jobID: "job-01"))
+        #expect(model.editSafety == .restoring(jobID: "job-1"))
         #expect(model.editSafety?.headline.contains("Not safe to edit") == true)
         #expect(!model.canAbortAndPause, "already restoring; nothing left to abort")
     }
@@ -169,13 +169,13 @@ import Testing
         let queued = try #require(model.queuedJobs.first)
 
         await model.cancel(active)
-        #expect(model.pendingConfirmation == .cancelActive(jobID: "job-01"))
+        #expect(model.pendingConfirmation == .cancelActive(jobID: "job-1"))
         #expect(mutations(cli).isEmpty)
-        await model.confirmCancelActive(jobID: "job-01")
-        #expect(mutations(cli) == [["cancel", "job-01"]])
+        await model.confirmCancelActive(jobID: "job-1")
+        #expect(mutations(cli) == [["cancel", "job-1"]])
 
         await model.cancel(queued)
-        #expect(mutations(cli) == [["cancel", "job-01"], ["cancel", "job-02"]])
+        #expect(mutations(cli) == [["cancel", "job-1"], ["cancel", "job-2"]])
     }
 
     /// SwiftUI's confirmationDialog sets its binding to false (here:
@@ -197,7 +197,7 @@ import Testing
         #expect(model.pendingConfirmation == nil)
         #expect(mutations(cli).isEmpty)
         await model.confirmCancelActive(jobID: captured)
-        #expect(mutations(cli) == [["cancel", "job-01"]])
+        #expect(mutations(cli) == [["cancel", "job-1"]])
     }
 
     @Test func dismissedConfirmationSendsNothing() async throws {
@@ -220,14 +220,14 @@ import Testing
         model.dismissConfirmation()
 
         // Two button Tasks racing: only one cancel reaches the CLI.
-        async let first: Void = model.confirmCancelActive(jobID: "job-01")
-        async let second: Void = model.confirmCancelActive(jobID: "job-01")
+        async let first: Void = model.confirmCancelActive(jobID: "job-1")
+        async let second: Void = model.confirmCancelActive(jobID: "job-1")
         _ = await (first, second)
-        #expect(mutations(cli) == [["cancel", "job-01"]])
+        #expect(mutations(cli) == [["cancel", "job-1"]])
 
         // A job that no longer exists or is finished is never cancelled.
         await model.confirmCancelActive(jobID: "job-gone")
-        #expect(mutations(cli) == [["cancel", "job-01"]])
+        #expect(mutations(cli) == [["cancel", "job-1"]])
     }
 
     @Test func finishedAndRestoringJobsCannotBeCancelled() async throws {
@@ -387,7 +387,7 @@ import Testing
         try cli.write("database is locked\n", as: "fail-status")
         await model.refresh()
         #expect(model.connectionError != nil)
-        #expect(model.activeJob?.id == "job-01", "stale snapshot stays visible")
+        #expect(model.activeJob?.id == "job-1", "stale snapshot stays visible")
         try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
         await model.refresh()
         #expect(model.connectionError == nil)
@@ -401,12 +401,12 @@ import Testing
         try cli.write("running\n", as: "logs.txt")
 
         let first = cli.viewModel()
-        first.selectedJobID = "job-01"
+        first.selectedJobID = "job-1"
         await first.refresh()
         first.stopPolling()  // window closed
 
         let second = cli.viewModel()  // window reopened
-        second.selectedJobID = "job-01"
+        second.selectedJobID = "job-1"
         await second.refresh()
 
         #expect(second.status == first.status)

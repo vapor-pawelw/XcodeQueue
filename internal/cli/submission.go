@@ -18,7 +18,7 @@ func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot,
 	}
 	request.Source = selection.Source
 	id := c.candidateID()
-	if findJob(snapshot, id) != nil {
+	if findStoredJob(snapshot, id) != nil {
 		return fmt.Errorf("%w: %s. Retry the submission to generate a new job ID", ports.ErrJobIDConflict, id)
 	}
 	if err := c.repository.Pin(ctx, q.reg.Repository, id, request.Source.Commit); err != nil {
@@ -39,7 +39,7 @@ func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot,
 	case err != nil:
 		c.releaseUnusedPin(ctx, q, id, request.Source.Commit, stderr)
 		if errors.Is(err, ports.ErrRequestConflict) {
-			return fmt.Errorf("%w. Use a different --request-id for different input", err)
+			return fmt.Errorf("%w: %q. Use a different --request-id for different input", ports.ErrRequestConflict, request.RequestID)
 		}
 		return err
 	case !admission.Created && admission.Job.ID != id:
@@ -47,14 +47,15 @@ func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot,
 	}
 
 	job := admission.Job
-	_, writeErr := fmt.Fprintln(out, job.ID)
+	reference := model.JobReference(job.Sequence)
+	_, writeErr := fmt.Fprintln(out, reference)
 	fmt.Fprintf(stderr, "Selected commit %s\n", job.Request.Source.Commit)
 	if selection.HasExcluded {
 		fmt.Fprintln(stderr, "Uncommitted changes were excluded.")
 	}
 	if job.Outcome == "" {
 		if err := c.worker.Activate(ctx, q.reg); err != nil {
-			return fmt.Errorf("job %s was admitted. Worker activation failed: %w. Run xq resume when ready to dispatch", job.ID, err)
+			return fmt.Errorf("job %s was admitted. Worker activation failed: %w. Run xq resume when ready to dispatch", reference, err)
 		}
 	}
 	return writeErr
@@ -67,7 +68,7 @@ func (c *CLI) releaseUnusedPin(ctx context.Context, q queue, id, commit string, 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	snapshot, err := q.snapshot(ctx)
-	if err == nil && findJob(snapshot, id) == nil {
+	if err == nil && findStoredJob(snapshot, id) == nil {
 		err = c.repository.Unpin(ctx, q.reg.Repository, id, commit)
 	}
 	if err != nil {

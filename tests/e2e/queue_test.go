@@ -3,8 +3,8 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
-
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -13,6 +13,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/store"
 )
 
 // TestFIFOWithSimultaneousSubmitters starts concurrent xq run clients from
@@ -96,7 +99,7 @@ func TestFIFOWithSimultaneousSubmitters(t *testing.T) {
 	})
 	var want []string
 	for i, j := range jobs {
-		if j.Sequence != uint64(i+1) || j.Outcome != "succeeded" {
+		if j.Sequence != uint64(i+1) || j.ID != fmt.Sprintf("job-%d", i+1) || ids[j.ID] == "" || j.Outcome != "succeeded" {
 			t.Fatalf("job %d: %+v", i, j)
 		}
 		want = append(want, ids[j.ID])
@@ -129,6 +132,89 @@ func TestFIFOWithSimultaneousSubmitters(t *testing.T) {
 	for id := range ids {
 		f.waitRefReleased(id)
 	}
+	f.waitWorkerExit()
+}
+
+func TestNumberedReferencesSurviveWorkerRestart(t *testing.T) {
+	f := newFixture(t)
+	f.initQueue(f.task)
+
+	// Seed a pinned request as an earlier client would have stored it.
+	legacyID := "job-" + rand.Text()
+	commit := f.git(f.task, "rev-parse", "HEAD")
+	started, release := f.path("legacy-started"), f.releasePath("legacy")
+	argv := fixtureArgv("touch="+started, "await="+release, "say=legacy-output")
+	request := model.JobRequest{
+		RequestID: "legacy-request",
+		Source:    model.Source{Worktree: f.task, WorkingDir: ".", Commit: commit, Branch: "task"},
+		Argv:      argv,
+	}
+	f.git(f.repo, "update-ref", "refs/xcodequeue/jobs/"+legacyID, commit)
+	state, err := store.New(f.stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if admission, err := state.Enqueue(t.Context(), legacyID, request, time.Now()); err != nil || !admission.Created {
+		t.Fatalf("seed legacy job: %+v, %v", admission, err)
+	}
+
+	options := []string{"--request-id", request.RequestID}
+	first, result := f.submit(f.task, options, argv)
+	if first != "job-1" || !strings.Contains(result.stderr, "Selected commit "+commit) {
+		t.Fatalf("replayed legacy request:\n%s", result)
+	}
+	f.awaitFile(started)
+	previousWorker := f.workerPID()
+	if previousWorker <= 0 || f.status().ActiveJobID != first || f.pin(legacyID) != commit {
+		t.Fatalf("legacy job was not active and pinned in worker %d", previousWorker)
+	}
+	f.release(release)
+	if wait := f.ok(f.repo, "wait", legacyID, "--timeout", stepTimeout.String()); !strings.Contains(wait.stdout, "Job "+first+" succeeded") {
+		t.Fatalf("wait with legacy ID:\n%s", wait)
+	}
+	if current, legacy := f.ok(f.repo, "status", first, "--json"), f.ok(f.repo, "status", legacyID, "--json"); current.stdout != legacy.stdout ||
+		!strings.Contains(current.stdout, `"id":"job-1"`) {
+		t.Fatalf("status references differ:\n%s\n%s", current, legacy)
+	}
+	if current, legacy := f.ok(f.repo, "logs", first), f.ok(f.repo, "logs", legacyID); current.stdout != legacy.stdout ||
+		!strings.Contains(current.stdout, "legacy-output") {
+		t.Fatalf("log references differ:\n%s\n%s", current, legacy)
+	}
+	f.waitRefReleased(first)
+	f.waitWorkerExit()
+
+	// Ask another CLI process in the main worktree to start a new worker.
+	started, release = f.path("next-started"), f.releasePath("next")
+	second, result := f.submit(f.repo, nil, fixtureArgv("touch="+started, "await="+release))
+	if second != "job-2" {
+		t.Fatalf("submission after worker exit:\n%s", result)
+	}
+	f.awaitFile(started)
+	if worker := f.workerPID(); worker <= 0 || worker == previousWorker {
+		t.Fatalf("expected a replacement worker, previous PID %d, current PID %d", previousWorker, worker)
+	}
+	if replay, result := f.submit(f.task, options, argv); replay != first {
+		t.Fatalf("legacy request replay after worker restart:\n%s", result)
+	}
+	third, result := f.submit(f.task, nil, fixtureArgv("say=third"))
+	if third != "job-3" {
+		t.Fatalf("next submission from linked worktree:\n%s", result)
+	}
+	f.release(release)
+	for _, reference := range []string{second, third} {
+		if job, wait := f.waitDone(reference); job.Outcome != "succeeded" {
+			t.Fatalf("job %s: %+v\n%s", reference, job, wait)
+		}
+		f.waitRefReleased(reference)
+	}
+	f.waitWorkerExit()
+
+	// An unrelated repository has its own admission sequence.
+	f.initQueue(f.other)
+	if reference, result := f.submit(f.other, nil, fixtureArgv("say=independent")); reference != first {
+		t.Fatalf("first submission in unrelated repository:\n%s", result)
+	}
+	f.ok(f.other, "wait", first, "--timeout", stepTimeout.String())
 	f.waitWorkerExit()
 }
 

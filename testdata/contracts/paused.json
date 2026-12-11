@@ -9,7 +9,7 @@
   "ready_to_edit": true,
   "jobs": [
     {
-      "id": "job-02",
+      "id": "job-2",
       "sequence": 2,
       "phase": "queued",
       "commit": "abcdef0123456789abcdef0123456789abcdef01",

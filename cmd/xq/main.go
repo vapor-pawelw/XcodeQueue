@@ -34,7 +34,8 @@ const (
   xq install <claude|codex|opencode|all>
   xq clean [--apply] [--json]
 
-Wait defaults to five minutes. Log tail defaults to the last 100 lines.`
+Use a job reference such as job-1. Wait defaults to five minutes.
+Log tail defaults to the last 100 lines.`
 )
 
 func main() {

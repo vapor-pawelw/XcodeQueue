@@ -77,9 +77,7 @@ func (report *doctorReport) record(snapshot model.QueueSnapshot) {
 	report.Paused = &snapshot.Paused
 	report.ReadyToEdit = readyToEdit(snapshot)
 	report.Maintenance = snapshot.Maintenance != nil
-	if snapshot.Active != nil {
-		report.ActiveJobID = snapshot.Active.JobID
-	}
+	report.ActiveJobID = model.ActiveJobReference(snapshot)
 }
 
 func (report doctorReport) write(out io.Writer, asJSON bool) error {

@@ -64,7 +64,9 @@ and runner. No OS, Git or state-file implementation lives in the foundation.
 Use the five queue examples for `xq status --json` and
 [job.json](job.json) for `xq status JOB --json`. Queue status always emits
 `jobs` as an array, ordered by ascending admission sequence. An idle queue
-omits `active_job_id`. Health is `blocked` only with a block reason.
+omits `active_job_id`. The job `id` and queue `active_job_id` use `job-N`,
+where `N` is the job's `sequence` in decimal. Health is `blocked` only with
+a block reason.
 `ready_to_edit` is true exactly when the queue is paused, has neither an
 active nor maintenance lease, and has a healthy, verified checkout.
 Queued jobs can remain in a paused, ready-to-edit queue.

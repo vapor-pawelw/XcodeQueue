@@ -10,12 +10,8 @@ import (
 	"xcodequeue/internal/model"
 )
 
-func writeStatus(out io.Writer, snapshot model.QueueSnapshot, id string, asJSON bool, now time.Time) error {
-	if id != "" {
-		job := findJob(snapshot, id)
-		if job == nil {
-			return missingJob(id)
-		}
+func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, asJSON bool, now time.Time) error {
+	if job != nil {
 		status := toJobStatus(*job, now)
 		if asJSON {
 			return json.NewEncoder(out).Encode(model.SingleJobStatus{SchemaVersion: model.StatusSchemaVersion, Job: status})
@@ -51,9 +47,7 @@ func toQueueStatus(snapshot model.QueueSnapshot, now time.Time) model.QueueStatu
 		ReadyToEdit:   readyToEdit(snapshot),
 		Jobs:          make([]model.JobStatus, 0, len(snapshot.Jobs)),
 	}
-	if snapshot.Active != nil {
-		status.ActiveJobID = snapshot.Active.JobID
-	}
+	status.ActiveJobID = model.ActiveJobReference(snapshot)
 	// The store returns snapshots in ascending admission sequence.
 	for _, job := range snapshot.Jobs {
 		status.Jobs = append(status.Jobs, toJobStatus(job, now))
@@ -82,7 +76,7 @@ func readyToEdit(snapshot model.QueueSnapshot) bool {
 func toJobStatus(job model.Job, now time.Time) model.JobStatus {
 	source := job.Request.Source
 	status := model.JobStatus{
-		ID:               job.ID,
+		ID:               model.JobReference(job.Sequence),
 		Sequence:         job.Sequence,
 		Phase:            job.Phase,
 		Outcome:          job.Outcome,

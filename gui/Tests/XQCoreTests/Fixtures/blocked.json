@@ -14,7 +14,7 @@
   "ready_to_edit": false,
   "jobs": [
     {
-      "id": "job-01",
+      "id": "job-1",
       "sequence": 1,
       "outcome": "cancelled",
       "commit": "0123456789abcdef0123456789abcdef01234567",

@@ -213,15 +213,15 @@ func TestDirtySubmissionAndActivationRetry(t *testing.T) {
 	cwd := filepath.Join(linked, "app")
 	f.worker.activateErr = ports.ErrWorkerUnavailable
 	got := invoke(t.Context(), f.cli, cwd, args...)
-	if got.code != 1 || got.stdout != "candidate-1\n" || !strings.Contains(got.stderr, commit) ||
-		!strings.Contains(got.stderr, "Uncommitted changes were excluded") || !strings.Contains(got.stderr, "was admitted") {
+	if got.code != 1 || got.stdout != "job-1\n" || !strings.Contains(got.stderr, commit) ||
+		!strings.Contains(got.stderr, "Uncommitted changes were excluded") || !strings.Contains(got.stderr, "job job-1 was admitted") {
 		t.Fatalf("run with activation error: %+v", got)
 	}
 	checkPin(t, f.cwd, "candidate-1", commit)
 
 	f.worker.activateErr = nil
 	got = invoke(t.Context(), f.cli, cwd, args...)
-	if got.code != 0 || got.stdout != "candidate-1\n" {
+	if got.code != 0 || got.stdout != "job-1\n" {
 		t.Fatalf("replayed run: %+v", got)
 	}
 	checkPin(t, f.cwd, "candidate-1", commit)
@@ -264,7 +264,7 @@ func TestConcurrentRetriesKeepAdmittedPin(t *testing.T) {
 	}
 	job := snap.Jobs[0]
 	for got := range results {
-		if got.code != 0 || got.stdout != job.ID+"\n" {
+		if got.code != 0 || got.stdout != "job-1\n" {
 			t.Fatalf("concurrent submission: %+v", got)
 		}
 	}

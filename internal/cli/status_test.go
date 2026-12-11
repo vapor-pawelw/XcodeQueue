@@ -74,7 +74,7 @@ func TestStatusJSONContracts(t *testing.T) {
 				CheckoutVerified: want.ActiveJobID == "" && want.Builder.BlockReason == nil,
 			}
 			if want.ActiveJobID != "" {
-				snapshot.Active = &model.ActiveLease{JobID: want.ActiveJobID}
+				snapshot.Active = &model.ActiveLease{JobID: "legacy-" + want.ActiveJobID}
 			}
 			if want.Builder.BlockReason != nil {
 				snapshot.Block = &model.BuilderBlock{Diagnostic: *want.Builder.BlockReason}
@@ -118,7 +118,7 @@ func fixtureJob(status model.JobStatus) model.Job {
 		return &converted
 	}
 	return model.Job{
-		ID:       status.ID,
+		ID:       "legacy-" + status.ID,
 		Sequence: status.Sequence,
 		Phase:    status.Phase,
 		Outcome:  status.Outcome,
@@ -151,5 +151,25 @@ func TestMaintenancePreventsReadyToEdit(t *testing.T) {
 	}
 	if readyToEdit(snapshot) {
 		t.Fatal("builder reported ready to edit during maintenance")
+	}
+}
+
+func TestResolveJobRequiresCanonicalNumberOrExactStoredID(t *testing.T) {
+	snapshot := model.QueueSnapshot{Jobs: []model.Job{
+		{ID: "job-ABC", Sequence: 1},
+		{ID: "job-01", Sequence: 2},
+		{ID: "job-DEF", Sequence: 3},
+	}}
+	for reference, want := range map[string]uint64{
+		"job-1": 1, "job-ABC": 1, "job-2": 2, "job-01": 2, "job-3": 3,
+		"job-03": 0, "job-abc": 0, "job-AB": 0, "job-0": 0, "job-18446744073709551616": 0,
+	} {
+		var got uint64
+		if job := resolveJob(snapshot, reference); job != nil {
+			got = job.Sequence
+		}
+		if got != want {
+			t.Errorf("resolve %q to sequence %d, want %d", reference, got, want)
+		}
 	}
 }

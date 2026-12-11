@@ -95,8 +95,8 @@ func TestDedicatedBuilderLifecycle(t *testing.T) {
 			t.Errorf("child read %s = %q, want %q", name, got, want)
 		}
 	}
-	if rec.JobID != jobID {
-		t.Errorf("child XQ_JOB_ID %q, want %q", rec.JobID, jobID)
+	if id := f.storedJobID(jobID); rec.JobID != id {
+		t.Errorf("child XQ_JOB_ID %q, want stored ID %q for %s", rec.JobID, id, jobID)
 	}
 
 	logs := f.ok(f.task, "logs", jobID, "--tail", "5")
