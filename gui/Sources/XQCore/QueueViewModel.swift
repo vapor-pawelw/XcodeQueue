@@ -18,9 +18,13 @@ public enum CleanupState: Equatable, Sendable {
 }
 
 /// Pending destructive or hard-to-undo action that needs an explicit confirm.
-public enum PendingConfirmation: Equatable, Sendable {
-    case cancelActive(jobID: String)
-    case abortAndPause
+public struct PendingConfirmation: Identifiable, Equatable, Sendable {
+    public enum Action: Equatable, Sendable { case cancelActive, abortAndPause }
+
+    public let id = UUID()
+    public let action: Action
+    public let jobID: String
+    fileprivate let settings: GUISettings
 }
 
 public enum JobOutput: Equatable, Sendable {
@@ -53,7 +57,7 @@ public final class QueueViewModel {
     public private(set) var logText: String?
     public private(set) var logError: String?
     public private(set) var cleanup: CleanupState = .idle
-    public var pendingConfirmation: PendingConfirmation?
+    public private(set) var pendingConfirmation: PendingConfirmation?
 
     public var logTail = 200
     public var pollInterval: Duration = .seconds(2)
@@ -142,6 +146,7 @@ public final class QueueViewModel {
         if settings.repositoryPath != new.repositoryPath || settings.cliPath != new.cliPath {
             selectedJobID = nil
         }
+        pendingConfirmation = nil
         settings = new
         snapshot = nil
         connectionError = nil
@@ -182,12 +187,14 @@ public final class QueueViewModel {
             snapshot = QueueSnapshot(status: status, fetchedAt: now(), worktreePath: worktree)
             lastSuccessfulRefresh = now()
             connectionError = nil
+            if let pendingConfirmation, !canConfirm(pendingConfirmation) { dismissConfirmation() }
             if selectedJob == nil { selectedJobID = status.activeJob?.id }
             await refreshLogs(client: client)
-        } catch let error as XQError {
-            if requestedSettings == settings { connectionError = error }
         } catch {
-            if requestedSettings == settings { connectionError = .launchFailed(error.localizedDescription) }
+            if requestedSettings == settings {
+                connectionError = (error as? XQError) ?? .launchFailed(error.localizedDescription)
+                dismissConfirmation()
+            }
         }
     }
 
@@ -211,12 +218,12 @@ public final class QueueViewModel {
     // MARK: Controls
 
     public func cancel(_ job: Job) async {
-        guard canCancel(job) else { return }
+        guard canCancel(job), pendingConfirmation == nil, !actionInFlight else { return }
         // Cancelling the active job interrupts a build, so ask first.
-        if job.id == status?.activeJobId, pendingConfirmation != .cancelActive(jobID: job.id) {
-            pendingConfirmation = .cancelActive(jobID: job.id); return
+        if job.id == status?.activeJobId {
+            pendingConfirmation = PendingConfirmation(action: .cancelActive, jobID: job.reference, settings: settings)
+            return
         }
-        pendingConfirmation = nil
         await perform { try await $0.cancel(job.reference) }
     }
 
@@ -224,26 +231,43 @@ public final class QueueViewModel {
     public func resume() async { await perform { try await $0.resume() } }
 
     public func requestAbortAndPause() {
-        guard canAbortAndPause else { return }
-        pendingConfirmation = .abortAndPause
+        guard let job = activeJob, canCancel(job), pendingConfirmation == nil, !actionInFlight else { return }
+        pendingConfirmation = PendingConfirmation(action: .abortAndPause, jobID: job.reference, settings: settings)
     }
 
-    public func confirmAbortAndPause() async {
-        pendingConfirmation = nil
-        await perform { try await $0.pause(abort: true) }
+    public func confirm(_ confirmation: PendingConfirmation) async {
+        guard pendingConfirmation == confirmation, !actionInFlight, canConfirm(confirmation) else { return }
+        switch confirmation.action {
+        case .abortAndPause:
+            await perform { try await self.checkAndAbort(confirmation, client: $0) }
+        case .cancelActive:
+            pendingConfirmation = nil
+            await perform { try await $0.cancel(confirmation.jobID) }
+        }
     }
 
-    /// Runs the cancellation the user just confirmed. The job ID is the one the
-    /// confirmation dialog captured when it was presented: SwiftUI clears
-    /// `pendingConfirmation` (through the dialog binding) when a button is
-    /// pressed, before the button's asynchronous action runs, so it cannot be
-    /// read back from mutable state here. A job that is gone or already past
-    /// cancellation is ignored, and `perform` drops a concurrent duplicate.
-    public func confirmCancelActive(jobID: String) async {
-        pendingConfirmation = nil
-        guard let job = status?.jobs.first(where: { $0.id == jobID }), canCancel(job) else { return }
-        let reference = job.reference
-        await perform { try await $0.cancel(reference) }
+    private func checkAndAbort(_ confirmation: PendingConfirmation, client: XQClient) async throws {
+        let latest: QueueStatus
+        do {
+            latest = try await client.queueStatus()
+        } catch {
+            guard pendingConfirmation == confirmation else { return }
+            dismissConfirmation()
+            throw error
+        }
+        guard pendingConfirmation == confirmation else { return }
+        dismissConfirmation()
+        guard canConfirm(confirmation), let job = latest.activeJob,
+              job.reference == confirmation.jobID, canCancel(job) else { return }
+        // This read narrows the handoff window. The atomic CLI operation
+        // still targets the build active when the command executes.
+        try await client.pause(abort: true)
+    }
+
+    private func canConfirm(_ confirmation: PendingConfirmation) -> Bool {
+        guard confirmation.settings == settings,
+              let job = status?.jobs.first(where: { $0.id == confirmation.jobID }), canCancel(job) else { return false }
+        return confirmation.action == .cancelActive || activeJob?.id == confirmation.jobID
     }
 
     public func dismissConfirmation() { pendingConfirmation = nil }

@@ -28,17 +28,20 @@ struct Notice<Actions: View>: View {
     let message: String?
     let details: String?
     let detailsID: String
+    let detailsContext: String
     @ViewBuilder let actions: () -> Actions
     @Environment(\.colorScheme) private var colorScheme
 
     init(_ level: NoticeLevel, title: String, message: String? = nil,
          details: String? = nil, detailsID: String = "diagnostic-details",
+         detailsContext: String = "queue diagnostic",
          @ViewBuilder actions: @escaping () -> Actions = { EmptyView() }) {
         self.level = level
         self.title = title
         self.message = message
         self.details = details
         self.detailsID = detailsID
+        self.detailsContext = detailsContext
         self.actions = actions
     }
 
@@ -54,7 +57,7 @@ struct Notice<Actions: View>: View {
                 }
             }
             Spacer(minLength: 0)
-            if let details { NoticeDetails(text: details, identifier: detailsID) }
+            if let details { NoticeDetails(text: details, identifier: detailsID, context: detailsContext) }
             actions()
         }
         .padding(.horizontal, 10)
@@ -67,10 +70,12 @@ struct Notice<Actions: View>: View {
 private struct NoticeDetails: View {
     let text: String
     let identifier: String
+    let context: String
     @State private var showsDetails = false
 
     var body: some View {
         Button("Details…") { showsDetails.toggle() }
+            .accessibilityLabel("Show \(context) details")
             .accessibilityIdentifier(identifier)
             .popover(isPresented: $showsDetails) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -82,6 +87,7 @@ private struct NoticeDetails: View {
                     }
                     .frame(maxHeight: 220)
                     Button("Copy Details") { Pasteboard.copy(text) }
+                        .accessibilityLabel("Copy \(context) details")
                         .accessibilityIdentifier("copy-\(identifier)")
                 }
                 .frame(width: 440)

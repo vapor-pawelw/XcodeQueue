@@ -132,8 +132,9 @@ private struct RealQueue {
         }
         let active = try #require(model.activeJob)
         await model.cancel(active)
-        #expect(model.pendingConfirmation == .cancelActive(jobID: active.id))
-        await model.confirmCancelActive(jobID: active.id)
+        let confirmation = try #require(model.pendingConfirmation)
+        #expect(confirmation.action == .cancelActive && confirmation.jobID == active.id)
+        await model.confirm(confirmation)
         try await until("live job cancelled") {
             await model.refresh()
             return model.historyJobs.contains { $0.reference == live && $0.outcome == .cancelled }

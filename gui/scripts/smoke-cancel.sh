@@ -99,8 +99,7 @@ done
 XQ_TEST_PASTEBOARD=$board XQ_CLI_PATH=$work/xq-wrapper XQ_REPOSITORY=$work/repo "$gui_bin" >"$work/gui.log" 2>&1 &
 gui_pid=$!
 
-# AppleScript is used for the native confirmation sheet. The detail layout is
-# driven by accessibility identifier so the test is independent of sizing.
+# Use identifiers so the test is independent of the detail and sheet layout.
 ax() { osascript -e "$1" 2>&1; }
 control() { "$ax_tool" "$gui_pid" "$1" "$2"; }
 app_process="(first application process whose unix id is $gui_pid)"
@@ -133,28 +132,17 @@ sleep 3
 at_bottom || fail "log did not open at its latest lines"
 echo "ok: log opens scrolled to the latest lines"
 
-click_sheet() { # $1 = button description in the confirmation dialog
-  ax "tell application \"System Events\"
-    set s to sheet 1 of window 1 of $app_process
-    repeat with b in (buttons of s)
-      if (description of b) is \"$1\" then
-        click b
-        exit repeat
-      end if
-    end repeat
-  end tell"
-}
 open_dialog() {
   [ "$(control cancel-job click)" = ok ] || fail "could not open cancellation confirmation"
   n=0
-  until [ "$(ax "tell application \"System Events\" to count of sheets of window 1 of $app_process")" = 1 ]; do
+  until [ "$(control confirm-queue-action exists)" = yes ]; do
     n=$((n+1)); [ $n -gt 20 ] && fail "confirmation dialog did not appear"; sleep 0.25
   done
 }
 
 # 1. Cancel Job, then Keep Running: nothing may be sent.
 open_dialog
-click_sheet "Keep Running" >/dev/null
+[ "$(control keep-running click)" = ok ] || fail "could not dismiss cancellation confirmation"
 sleep 3
 grep -q '^cancel' "$work/xq-calls.log" && fail "xq cancel ran after Keep Running"
 echo "ok: Keep Running sends no cancel"
@@ -171,7 +159,7 @@ echo "ok: Jump to Latest returns to live output"
 
 # 3. Cancel Job and confirm.
 open_dialog
-click_sheet "Cancel Job" >/dev/null
+[ "$(control confirm-queue-action click)" = ok ] || fail "could not confirm cancellation"
 n=0
 until grep -q "^cancel $job\$" "$work/xq-calls.log" 2>/dev/null; do
   n=$((n+1)); [ $n -gt 20 ] && fail "confirming Cancel Job never ran 'xq cancel $job'"; sleep 0.5

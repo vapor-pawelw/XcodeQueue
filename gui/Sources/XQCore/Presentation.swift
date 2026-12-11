@@ -1,5 +1,11 @@
 import Foundation
 
+extension Diagnostic {
+    public var detailText: String {
+        [code, message, hint].compactMap { $0 }.joined(separator: "\n")
+    }
+}
+
 /// What the user should believe about touching the builder checkout. Derived
 /// strictly from CLI fields; "safe" is reported only when `ready_to_edit` is.
 public enum EditSafety: Equatable, Sendable {

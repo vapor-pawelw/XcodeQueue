@@ -229,6 +229,10 @@ also verifies the real home folder was not touched.
   without a new line from a running job.
 - **Cancel and Pause…** is a toolbar button in main-worktree mode and a menu
   item in dedicated mode. Both it and cancelling the active job ask for confirmation.
+  The queue-wide command pauses dispatch and requests cancellation of the build
+  active when it runs. The GUI expires the confirmation if it sees a different
+  active job, a connection failure, or a switch to another repository or executable.
+  Confirming checks the active job again before sending the queue command.
 - Cleanup is offered only for a dedicated builder. The sheet shows the preview
   (`xq clean --json`) and estimated bytes. `--apply` runs only after an explicit
   confirmation of that preview. The CLI stays authoritative for refusals.

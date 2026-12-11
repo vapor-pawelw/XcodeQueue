@@ -174,7 +174,7 @@ import Testing
         #expect(cli.calls().contains(["logs", "job-1", "--tail", "200"]))
         let active = try #require(model.activeJob)
         await model.cancel(active)
-        await model.confirmCancelActive(jobID: active.id)
+        await model.confirm(try #require(model.pendingConfirmation))
         await model.cancel(try #require(model.queuedJobs.first))
         #expect(mutations(cli) == [["cancel", "job-1"], ["cancel", "job-2"]])
         #expect(model.runningJobs.map(\.reference) == ["job-1"])
@@ -193,7 +193,7 @@ import Testing
 
         let active = try #require(model.activeJob)
         await model.cancel(active)
-        await model.confirmCancelActive(jobID: active.id)
+        await model.confirm(try #require(model.pendingConfirmation))
         await model.cancel(try #require(model.queuedJobs.first))
         #expect(mutations(cli) == [["cancel", "job-LEGACYa1"], ["cancel", "job-LEGACYb2"]])
         #expect(!cli.calls().flatMap { $0 }.contains { $0 == "job-7" || $0 == "job-8" },
@@ -226,7 +226,7 @@ import Testing
         model.selectedJobID = "job-1"
         await model.refresh()
         await model.cancel(try #require(model.activeJob))
-        await model.confirmCancelActive(jobID: "job-1")
+        await model.confirm(try #require(model.pendingConfirmation))
         #expect(model.selectedJobID == "job-1", "selection survives the move into history")
         let done = try #require(model.historyJobs.first)
         #expect(done.completionNote == "Cancelled by user.")

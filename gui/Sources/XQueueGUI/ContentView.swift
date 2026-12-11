@@ -24,6 +24,11 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background {
+            EditSafetyAnnouncements(safety: model.editSafety,
+                                    disconnected: model.snapshot != nil && diagnostic != nil)
+                .accessibilityHidden(true)
+        }
         .toolbar {
             ControlsToolbar(model: model, recovery: diagnostic?.repair, openSetup: openSetup)
         }
@@ -52,19 +57,12 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: cleanupSheetBinding) { CleanupSheet(model: model) }
-        .confirmationDialog(confirmTitle, isPresented: confirmBinding, titleVisibility: .visible) {
-            switch model.pendingConfirmation {
-            case .abortAndPause?:
-                Button("Cancel Job and Pause", role: .destructive) { Task { await model.confirmAbortAndPause() } }
-            case .cancelActive(let jobID)?:
-                // `jobID` is captured here, while the dialog is presented. The
-                // binding clears pendingConfirmation before this Task runs.
-                Button("Cancel Job", role: .destructive) { Task { await model.confirmCancelActive(jobID: jobID) } }
-            case nil: EmptyView()
+        .sheet(item: confirmBinding) { confirmation in
+            QueueConfirmationSheet(confirmation: confirmation,
+                                   isWorking: model.actionInFlight,
+                                   keepRunning: model.dismissConfirmation) {
+                Task { await model.confirm(confirmation) }
             }
-            Button("Keep Running", role: .cancel) { model.dismissConfirmation() }
-        } message: {
-            Text(confirmMessage)
         }
     }
 
@@ -122,7 +120,7 @@ struct ContentView: View {
                 if terminal.needsRestore { TerminalBanner(terminal: terminal) }
                 if let message = model.actionError {
                     Notice(.failure, title: "Queue action failed", details: message,
-                           detailsID: "queue-action-details") {
+                           detailsID: "queue-action-details", detailsContext: "queue action failure") {
                         Button("Dismiss") { model.clearActionError() }
                             .accessibilityIdentifier("dismiss-queue-action")
                     }
@@ -152,19 +150,40 @@ struct ContentView: View {
     private var cleanupSheetBinding: Binding<Bool> {
         Binding(get: { model.cleanup != .idle }, set: { if !$0 { model.dismissCleanup() } })
     }
-    private var confirmBinding: Binding<Bool> {
-        Binding(get: { model.pendingConfirmation != nil }, set: { if !$0 { model.dismissConfirmation() } })
+    private var confirmBinding: Binding<PendingConfirmation?> {
+        Binding(get: { model.pendingConfirmation }, set: { if $0 == nil { model.dismissConfirmation() } })
     }
-    private var confirmTitle: String {
-        model.pendingConfirmation == .abortAndPause ? "Cancel the active job and pause?" : "Cancel the active job?"
-    }
-    private var confirmMessage: String {
-        switch model.pendingConfirmation {
-        case .abortAndPause?:
-            "The build stops and the queue pauses. Queued jobs stay in order. The checkout is safe to edit only after xq reports it restored."
-        default:
-            "xq asks the running build to stop and restores the checkout before the next job."
+}
+
+private struct QueueConfirmationSheet: View {
+    let confirmation: PendingConfirmation
+    let isWorking: Bool
+    let keepRunning: () -> Void
+    let confirm: () -> Void
+
+    private var pauses: Bool { confirmation.action == .abortAndPause }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(pauses ? "Cancel the active job and pause?" : "Cancel the active job?")
+                .font(.headline)
+            Text("Job shown: \(confirmation.jobID)").font(.callout.monospaced())
+            Text(pauses
+                 ? "This pauses dispatch and requests cancellation of the build active when the command runs. Queued jobs stay in order. Edit the checkout after xq verifies restoration."
+                 : "xq asks this build to stop and restores the checkout before the next job.")
+            HStack {
+                Spacer()
+                Button("Keep Running", role: .cancel, action: keepRunning)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("keep-running")
+                Button(pauses ? "Cancel Job and Pause" : "Cancel Job", role: .destructive, action: confirm)
+                    .disabled(isWorking)
+                    .accessibilityIdentifier("confirm-queue-action")
+            }
+            .padding(.top, 6)
         }
+        .padding(20)
+        .frame(width: 420)
     }
 }
 
@@ -285,7 +304,8 @@ struct TerminalBanner: View {
         let failure = terminal.lastOutcome.flatMap { $0.isSuccess ? nil : $0 }
         let details = failure.map { ($0.errors + [$0.conflict].compactMap { $0 }).joined(separator: "\n") }
         Notice(failure == nil ? .warning : .failure, title: terminal.summary,
-               details: details?.isEmpty == false ? details : nil, detailsID: "terminal-repair-details") {
+               details: details?.isEmpty == false ? details : nil,
+               detailsID: "terminal-repair-details", detailsContext: "Terminal repair") {
             Button(terminal.actionTitle) { Task { await terminal.install() } }
                 .disabled(terminal.isWorking)
                 .accessibilityIdentifier("terminal-restore")

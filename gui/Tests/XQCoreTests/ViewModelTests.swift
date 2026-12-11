@@ -152,19 +152,99 @@ private actor RepositorySwitchRunner: CommandRunning {
         #expect(model.isMainWorktree && model.canAbortAndPause)
 
         model.requestAbortAndPause()
-        #expect(model.pendingConfirmation == .abortAndPause)
+        let dismissed = try #require(model.pendingConfirmation)
+        #expect(dismissed.action == .abortAndPause && dismissed.jobID == "job-1")
         #expect(mutations(cli).isEmpty, "nothing is sent before the user confirms")
 
         model.dismissConfirmation()
+        await model.confirm(dismissed)
         #expect(mutations(cli).isEmpty)
 
         model.requestAbortAndPause()
-        await model.confirmAbortAndPause()
+        let confirmation = try #require(model.pendingConfirmation)
+        await model.confirm(dismissed)
+        #expect(model.pendingConfirmation == confirmation)
+        async let first: Void = model.confirm(confirmation)
+        async let second: Void = model.confirm(confirmation)
+        _ = await (first, second)
         #expect(mutations(cli) == [["pause", "--abort"]])
         #expect(model.pendingConfirmation == nil)
         #expect(model.editSafety == .stopping(jobID: "job-1"))
         #expect(model.editSafety?.isSafeToEdit == false)
         #expect(model.status?.paused == true && model.queuedJobs.count == 1)
+    }
+
+    @Test(arguments: [true, false])
+    func abortAndPauseRejectsHandoffsDuringPollingAndAtConfirmation(pollBeforeConfirm: Bool) async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try mainActive(cli)
+        let model = cli.viewModel()
+        await model.refresh()
+        model.requestAbortAndPause()
+        let displayed = try #require(model.pendingConfirmation)
+
+        try cli.setStatus("active") { status in
+            var jobs = status["jobs"] as! [[String: Any]]
+            jobs[0]["phase"] = "queued"
+            jobs[1]["phase"] = "running"
+            status["jobs"] = jobs
+            status["active_job_id"] = "job-2"
+        }
+        if pollBeforeConfirm {
+            await model.refresh()
+            #expect(model.pendingConfirmation == nil)
+        }
+        await model.confirm(displayed)
+        #expect(model.pendingConfirmation == nil)
+        #expect(model.activeJob?.id == "job-2")
+        #expect(model.canAbortAndPause)
+        #expect(mutations(cli).isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func abortAndPauseConfirmationExpiresOnAChangedRepositoryOrExecutable(changeRepository: Bool) async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let replacement = try FakeCLI(); defer { replacement.cleanUp() }
+        try mainActive(cli)
+        try mainActive(replacement)
+        let model = cli.viewModel()
+        await model.refresh()
+        model.requestAbortAndPause()
+        let original = try #require(model.pendingConfirmation)
+
+        var newSettings = cli.settings
+        if changeRepository { newSettings.repositoryPath = replacement.repository.path }
+        else { newSettings.cliPath = replacement.executable.path }
+        model.updateSettings(newSettings)
+        #expect(model.pendingConfirmation == nil)
+        await model.refresh()
+        #expect(model.activeJob?.id == original.jobID)
+        model.requestAbortAndPause()
+        let current = try #require(model.pendingConfirmation)
+        await model.confirm(original)
+        #expect(model.pendingConfirmation == current)
+        #expect(mutations(cli).isEmpty && mutations(replacement).isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func abortAndPauseConfirmationStaysExpiredAfterConnectionReturns(pollBeforeConfirm: Bool) async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try mainActive(cli)
+        let model = cli.viewModel()
+        await model.refresh()
+        model.requestAbortAndPause()
+        let original = try #require(model.pendingConfirmation)
+
+        try cli.write("queue state is temporarily unavailable\n", as: "fail-status")
+        if pollBeforeConfirm { await model.refresh() }
+        await model.confirm(original)
+        #expect(model.pendingConfirmation == nil)
+        #expect(model.connectionError != nil)
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
+        await model.refresh()
+        #expect(model.canAbortAndPause)
+        await model.confirm(original)
+        #expect(mutations(cli).isEmpty)
     }
 
     @Test func restoringIsDistinctFromSafe() async throws {
@@ -206,35 +286,28 @@ private actor RepositorySwitchRunner: CommandRunning {
         let queued = try #require(model.queuedJobs.first)
 
         await model.cancel(active)
-        #expect(model.pendingConfirmation == .cancelActive(jobID: "job-1"))
+        let confirmation = try #require(model.pendingConfirmation)
+        #expect(confirmation.action == .cancelActive && confirmation.jobID == "job-1")
         #expect(mutations(cli).isEmpty)
-        await model.confirmCancelActive(jobID: "job-1")
+        await model.confirm(confirmation)
         #expect(mutations(cli) == [["cancel", "job-1"]])
 
         await model.cancel(queued)
         #expect(mutations(cli) == [["cancel", "job-1"], ["cancel", "job-2"]])
     }
 
-    /// SwiftUI's confirmationDialog sets its binding to false (here:
-    /// dismissConfirmation) as soon as a button is pressed, before the button's
-    /// Task runs. The action must use the job ID the dialog captured.
-    @Test func confirmedCancelSurvivesDialogDismissingFirst() async throws {
+    @Test func aDismissedCancelCannotExecuteFromItsOldButton() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         try cli.setStatus("active")
         let model = cli.viewModel()
         await model.refresh()
         await model.cancel(try #require(model.activeJob))
 
-        // What the dialog content captures while it is presented.
-        guard case .cancelActive(let captured)? = model.pendingConfirmation else {
-            Issue.record("no confirmation was requested"); return
-        }
-        // Button press: binding setter first, action Task afterwards.
+        let captured = try #require(model.pendingConfirmation)
         model.dismissConfirmation()
         #expect(model.pendingConfirmation == nil)
+        await model.confirm(captured)
         #expect(mutations(cli).isEmpty)
-        await model.confirmCancelActive(jobID: captured)
-        #expect(mutations(cli) == [["cancel", "job-1"]])
     }
 
     @Test func dismissedConfirmationSendsNothing() async throws {
@@ -254,16 +327,18 @@ private actor RepositorySwitchRunner: CommandRunning {
         let model = cli.viewModel()
         await model.refresh()
         await model.cancel(try #require(model.activeJob))
-        model.dismissConfirmation()
+        let confirmation = try #require(model.pendingConfirmation)
+        await model.cancel(try #require(model.activeJob))
+        #expect(model.pendingConfirmation == confirmation)
+        #expect(mutations(cli).isEmpty)
 
         // Two button Tasks racing: only one cancel reaches the CLI.
-        async let first: Void = model.confirmCancelActive(jobID: "job-1")
-        async let second: Void = model.confirmCancelActive(jobID: "job-1")
+        async let first: Void = model.confirm(confirmation)
+        async let second: Void = model.confirm(confirmation)
         _ = await (first, second)
         #expect(mutations(cli) == [["cancel", "job-1"]])
 
-        // A job that no longer exists or is finished is never cancelled.
-        await model.confirmCancelActive(jobID: "job-gone")
+        await model.confirm(confirmation)
         #expect(mutations(cli) == [["cancel", "job-1"]])
     }
 

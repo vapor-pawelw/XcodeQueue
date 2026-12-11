@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import XQCore
 
@@ -8,16 +9,24 @@ struct JobSidebar: View {
     var body: some View {
         List(selection: $model.selectedJobID) {
             if !model.runningJobs.isEmpty {
-                Section("Active") { ForEach(model.runningJobs) { JobRow(model: model, job: $0).tag($0.id) } }
+                Section {
+                    ForEach(model.runningJobs, content: row)
+                } header: {
+                    sectionHeader("Active")
+                }
             }
             if !model.queuedJobs.isEmpty {
-                Section("Queued (\(model.queuedJobs.count))") {
-                    ForEach(model.queuedJobs) { JobRow(model: model, job: $0).tag($0.id) }
+                Section {
+                    ForEach(model.queuedJobs, content: row)
+                } header: {
+                    sectionHeader("Queued (\(model.queuedJobs.count))")
                 }
             }
             if !model.historyJobs.isEmpty {
-                Section("History") {
-                    ForEach(model.historyJobs) { JobRow(model: model, job: $0).tag($0.id) }
+                Section {
+                    ForEach(model.historyJobs, content: row)
+                } header: {
+                    sectionHeader("History")
                 }
             }
         }
@@ -27,26 +36,43 @@ struct JobSidebar: View {
         // Edit > Copy (Command-C) on the selected row copies the exact CLI reference.
         .copyable(model.selectedJob.map { [$0.reference] } ?? [])
     }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title).font(.callout.weight(.semibold))
+            .foregroundStyle(Color(nsColor: .labelColor))
+    }
+
+    private func row(_ job: Job) -> some View {
+        JobRow(model: model, job: job, sidebarHasFocus: hasFocus).tag(job.id)
+    }
 }
 
 struct JobRow: View {
     let model: QueueViewModel
     let job: Job
+    let sidebarHasFocus: Bool
+    @Environment(\.appearsActive) private var appearsActive
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let fetchedAt = model.snapshot?.fetchedAt ?? context.date
             let now = model.connectionError == nil ? context.date : fetchedAt
             let timing = Display.sidebarTiming(for: job, fetchedAt: fetchedAt, now: now)
-            let metadata: HierarchicalShapeStyle = model.selectedJobID == job.id ? .primary : .secondary
+            let selected = model.selectedJobID == job.id
+            let emphasized = selected && sidebarHasFocus && appearsActive
+            let foreground = emphasized ? selectedForeground : .primary
+            let metadata = selected ? foreground : .secondary
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(job.title.headline).bold().lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(foreground)
                     Spacer(minLength: 8)
                     Text(timing).font(.caption.monospacedDigit()).foregroundStyle(metadata)
                 }
                 HStack(spacing: 6) {
-                    if job.phase != .queued && job.phase != .running { StateBadge(job: job) }
+                    if job.phase != .queued && job.phase != .running {
+                        StateBadge(job: job, foreground: foreground, plain: emphasized)
+                    }
                     Text(job.reference).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
                     if job.showsSequence, let number = job.sequenceLabel {
                         Text(number).font(.caption2)
@@ -55,7 +81,7 @@ struct JobRow: View {
                         Text(note).font(.caption).lineLimit(1).truncationMode(.tail)
                     }
                 }.foregroundStyle(metadata)
-                BranchCommit(job: job, metadata: metadata)
+                BranchCommit(job: job, foreground: foreground, metadata: metadata)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Display.accessibilityLabel(for: job, timing: timing))
@@ -71,6 +97,24 @@ struct JobRow: View {
         .padding(.vertical, 2)
     }
 
+    private var selectedForeground: Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            var foreground = NSColor.alternateSelectedControlTextColor
+            appearance.performAsCurrentDrawingAppearance {
+                guard let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) else { return }
+                // The native sidebar highlights with the accent, rather than the text selection color.
+                func linear(_ component: CGFloat) -> CGFloat {
+                    component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+                }
+                let luminance = 0.2126 * linear(accent.redComponent)
+                    + 0.7152 * linear(accent.greenComponent)
+                    + 0.0722 * linear(accent.blueComponent)
+                foreground = luminance > 0.179 ? .black : .white
+            }
+            return foreground
+        })
+    }
+
     private var rowNote: String? {
         if model.selectedJobID != job.id, let completion = job.completionNote { return completion }
         return job.title.detail
@@ -81,13 +125,14 @@ struct JobRow: View {
 /// the commit never does, so the pair stays recognizable in a narrow sidebar.
 struct BranchCommit: View {
     let job: Job
-    let metadata: HierarchicalShapeStyle
+    let foreground: Color
+    let metadata: Color
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
             Text(job.branchLabel).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(job.hasBranch ? .primary : metadata)
+                .foregroundStyle(job.hasBranch ? foreground : metadata)
             Text(job.shortCommit).font(.caption.monospaced()).fixedSize()
         }
         .font(.caption)
@@ -117,12 +162,14 @@ struct CopyReferenceButton: View {
 
 struct StateBadge: View {
     let job: Job
+    var foreground: Color = .primary
+    var plain = false
     var body: some View {
         let label = Display.label(for: job.state)
         Text(label.prefix(1).uppercased() + label.dropFirst())
-            .font(.caption.weight(.medium)).foregroundStyle(.primary)
+            .font(.caption.weight(.medium)).foregroundStyle(foreground)
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(tint.opacity(0.2), in: RoundedRectangle(cornerRadius: 4))
+            .background(tint.opacity(plain ? 0 : 0.2), in: RoundedRectangle(cornerRadius: 4))
     }
     private var tint: Color {
         switch job.state {
@@ -208,12 +255,13 @@ struct JobDetail: View {
     private var diagnostics: some View {
         let assets = job.assetDiagnostics ?? []
         if let message = job.diagnostic?.message ?? assets.first?.message {
-            let primary = job.diagnostic.map { [$0.code, $0.message, $0.hint].compactMap { $0 }.joined(separator: "\n") }
+            let primary = job.diagnostic?.detailText
             let assetDetails = assets.map { asset in
                 [asset.path, asset.objectId, asset.code, asset.message, asset.hint].compactMap { $0 }.joined(separator: "\n")
             }
             let details = ([primary].compactMap { $0 } + assetDetails).joined(separator: "\n\n")
-            Notice(diagnosticLevel, title: message, details: details, detailsID: "job-diagnostic-details")
+            Notice(diagnosticLevel, title: message, details: details, detailsID: "job-diagnostic-details",
+                   detailsContext: "\(job.reference) diagnostic")
                 .accessibilityIdentifier("job-diagnostics")
         }
     }

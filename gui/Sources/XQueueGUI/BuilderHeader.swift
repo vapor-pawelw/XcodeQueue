@@ -8,6 +8,18 @@ struct BuilderHeader: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        if case .blocked(let diagnostic) = safety {
+            Notice(.failure, title: "Builder blocked. Do not edit the checkout.",
+                   details: diagnostic?.detailText, detailsID: "builder-diagnostic-details",
+                   detailsContext: "builder diagnostic")
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+        } else {
+            statusLine
+        }
+    }
+
+    private var statusLine: some View {
         Label {
             VStack(alignment: .leading, spacing: 2) {
                 Text(headline(safety)).font(.callout.weight(.medium))
@@ -57,7 +69,6 @@ struct BuilderHeader: View {
 
     private func tint(_ safety: EditSafety) -> Color {
         switch safety {
-        case .blocked: .red
         case .stopping, .restoring, .awaitingVerification: NoticeLevel.warning.tint(in: colorScheme)
         case .safeToEdit: .green
         default: .secondary
