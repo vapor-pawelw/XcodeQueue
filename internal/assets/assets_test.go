@@ -102,7 +102,8 @@ func TestExistingMatchingPayload(t *testing.T) {
 func TestExplicitPathsAndCustomStorage(t *testing.T) {
 	raw, payload := vendorFixture(t)
 	selected := "Vendor/-asset [1]\twith space.bin"
-	request := stagedRepo(t, map[string][]byte{selected: raw, vendorPath: raw})
+	magic := ":(glob)asset.bin"
+	request := stagedRepo(t, map[string][]byte{selected: raw, magic: raw, vendorPath: raw})
 	builder := request.Registration.Builder.Path
 	runGit(t, builder, "config", "lfs.storage", "shared-lfs")
 	seedCache(t, request, "shared-lfs", raw, payload)
@@ -113,19 +114,50 @@ func TestExplicitPathsAndCustomStorage(t *testing.T) {
 	}
 	assertFile(t, filepath.Join(builder, selected), raw)
 
-	request.RequiredPaths = []string{selected, selected}
+	request.RequiredPaths = []string{selected, selected, magic}
 	if _, err := (Materializer{}).Materialize(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
 	assertFile(t, filepath.Join(builder, selected), payload)
+	assertFile(t, filepath.Join(builder, magic), payload)
 	assertFile(t, filepath.Join(builder, vendorPath), raw)
 
-	for _, name := range []string{"Vendor/absent.bin", "../outside.bin"} {
+	for _, name := range []string{"Vendor", "Vendor/*.bin", "Vendor/absent.bin", "../outside.bin"} {
 		request.RequiredPaths = []string{name}
 		if _, err := (Materializer{}).Materialize(t.Context(), request); err == nil {
 			t.Errorf("invalid required path %q passed", name)
 		}
 	}
+}
+
+func TestConcurrentMaterializationRetainsIndependentCache(t *testing.T) {
+	raw, payload := vendorFixture(t)
+	first := stagedRepo(t, map[string][]byte{vendorPath: raw})
+	cache := seedCache(t, first, "lfs", raw, payload)
+	second := first
+	second.Registration.Builder.Path = filepath.Join(t.TempDir(), "builder")
+	runGit(t, first.Registration.Repository.MainWorktree, "worktree", "add", "--detach",
+		second.Registration.Builder.Path, first.Commit)
+
+	results := make(chan error, 2)
+	for _, request := range []ports.AssetRequest{first, second} {
+		go func() {
+			_, err := (Materializer{}).Materialize(t.Context(), request)
+			results <- err
+		}()
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	firstPath := filepath.Join(first.Registration.Builder.Path, vendorPath)
+	secondPath := filepath.Join(second.Registration.Builder.Path, vendorPath)
+	assertFile(t, firstPath, payload)
+	assertFile(t, secondPath, payload)
+	write(t, firstPath, []byte("edited by build"))
+	assertFile(t, cache, payload)
+	assertFile(t, secondPath, payload)
 }
 
 func TestPreserveModifiedStagedPath(t *testing.T) {
@@ -256,7 +288,7 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-func stagedRepo(t *testing.T, files map[string][]byte) ports.AssetRequest {
+func stagedRepo(t testing.TB, files map[string][]byte) ports.AssetRequest {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "no-global-config"))
@@ -283,7 +315,7 @@ func stagedRepo(t *testing.T, files map[string][]byte) ports.AssetRequest {
 	}
 }
 
-func runGit(t *testing.T, dir string, args ...string) string {
+func runGit(t testing.TB, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
@@ -357,7 +389,7 @@ func read(t *testing.T, name string) []byte {
 	return data
 }
 
-func write(t *testing.T, name string, data []byte) {
+func write(t testing.TB, name string, data []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 		t.Fatal(err)
