@@ -4,6 +4,7 @@ import Observation
 public struct QueueSnapshot: Equatable, Sendable {
     public var status: QueueStatus
     public var fetchedAt: Date
+    public var worktreePath: String
 }
 
 public enum CleanupState: Equatable, Sendable {
@@ -74,7 +75,8 @@ public final class QueueViewModel {
         if case .needsSetup = screen { return nil }
         return connectionError
     }
-    public var editSafety: EditSafety? { status.map(EditSafety.init) }
+    /// Only a current queue can verify that the checkout is safe to edit.
+    public var editSafety: EditSafety? { connectionError == nil ? status.map(EditSafety.init) : nil }
     public var selectedJob: Job? { status?.jobs.first { $0.id == selectedJobID } }
     public var isMainWorktree: Bool { status?.builder.mode == .mainWorktree }
     public var isDedicated: Bool { status?.builder.mode == .dedicated }
@@ -88,9 +90,10 @@ public final class QueueViewModel {
     public var historyJobs: [Job] { (status?.jobs.filter(\.isTerminal) ?? []).reversed() }
 
     public func canCancel(_ job: Job) -> Bool {
+        guard connectionError == nil else { return false }
         switch job.phase {
-        case .queued?, .staging?, .checkingAssets?, .running?: true
-        default: false
+        case .queued?, .staging?, .checkingAssets?, .running?: return true
+        default: return false
         }
     }
 
@@ -115,6 +118,9 @@ public final class QueueViewModel {
     }
 
     public func updateSettings(_ new: GUISettings) {
+        if settings.repositoryPath != new.repositoryPath || settings.cliPath != new.cliPath {
+            selectedJobID = nil
+        }
         settings = new
         snapshot = nil
         connectionError = nil
@@ -139,31 +145,42 @@ public final class QueueViewModel {
 
     public func refresh() async {
         guard !isRefreshing else { return }
+        let requestedSettings = settings
         isRefreshing = true
-        defer { isRefreshing = false }
+        defer {
+            isRefreshing = false
+            // A repository switch can finish while the old read is still in flight.
+            if settings != requestedSettings { Task { await refresh() } }
+        }
         do {
-            let client = try settings.makeClient(runner: runnerFactory())
+            let client = try requestedSettings.makeClient(runner: runnerFactory())
             let status = try await client.queueStatus()
-            snapshot = QueueSnapshot(status: status, fetchedAt: now())
+            guard requestedSettings == settings else { return }
+            let folder = requestedSettings.repositoryPath
+            let worktree = WorktreeScope.resolve(folder)?.root ?? folder
+            snapshot = QueueSnapshot(status: status, fetchedAt: now(), worktreePath: worktree)
             lastSuccessfulRefresh = now()
             connectionError = nil
             if let id = selectedJobID, !status.jobs.contains(where: { $0.id == id }) { selectedJobID = nil }
             await refreshLogs(client: client)
         } catch let error as XQError {
-            connectionError = error
+            if requestedSettings == settings { connectionError = error }
         } catch {
-            connectionError = .launchFailed(error.localizedDescription)
+            if requestedSettings == settings { connectionError = .launchFailed(error.localizedDescription) }
         }
     }
 
     private func refreshLogs(client: XQClient) async {
         guard let id = selectedJobID else { return }
+        let requestedSettings = settings
         do {
             // The id the CLI returned, the same text an agent is given.
             let text = try await client.logs(selectedJob?.reference ?? id, tail: logTail)
-            if selectedJobID == id { logText = text; logError = nil }
+            if selectedJobID == id, settings == requestedSettings { logText = text; logError = nil }
         } catch {
-            if selectedJobID == id { logError = (error as? XQError)?.errorDescription ?? error.localizedDescription }
+            if selectedJobID == id, settings == requestedSettings {
+                logError = (error as? XQError)?.errorDescription ?? error.localizedDescription
+            }
         }
     }
 

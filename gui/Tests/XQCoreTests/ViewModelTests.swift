@@ -2,6 +2,43 @@ import Foundation
 import Testing
 @testable import XQCore
 
+private actor RepositorySwitchRunner: CommandRunning {
+    let oldPath: String
+    let oldStatus: Data
+    let newStatus: Data
+    private var started: CheckedContinuation<Void, Never>?
+    private var finish: CheckedContinuation<Void, Never>?
+
+    init(oldPath: String, oldStatus: Data, newStatus: Data) {
+        self.oldPath = oldPath
+        self.oldStatus = oldStatus
+        self.newStatus = newStatus
+    }
+
+    func run(executable: URL, arguments: [String], workingDirectory: URL, timeout: TimeInterval) async throws -> CommandResult {
+        let isOld = workingDirectory.path == oldPath
+        if isOld {
+            await withCheckedContinuation { continuation in
+                finish = continuation
+                started?.resume()
+                started = nil
+            }
+        }
+        return CommandResult(exitCode: 0, stdout: isOld ? oldStatus : newStatus, stderr: Data(),
+                             truncated: false, timedOut: false)
+    }
+
+    func waitForOldRead() async {
+        if finish != nil { return }
+        await withCheckedContinuation { started = $0 }
+    }
+
+    func finishOldRead() {
+        finish?.resume()
+        finish = nil
+    }
+}
+
 @MainActor
 @Suite struct ViewModelTests {
     func mutations(_ cli: FakeCLI) -> [[String]] {
@@ -399,6 +436,69 @@ import Testing
         try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
         await model.refresh()
         #expect(model.connectionError == nil)
+    }
+
+    @Test func aStaleCheckoutLosesEditClearanceUntilTheNextSuccessfulRead() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("paused")
+        let marker = cli.repository.appendingPathComponent(".git")
+        let subfolder = cli.repository.appendingPathComponent("Sources")
+        try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: false)
+        var settings = cli.settings
+        settings.repositoryPath = subfolder.path
+        let model = QueueViewModel(settings: settings)
+        await model.refresh()
+        #expect(model.editSafety == .safeToEdit)
+        #expect(model.snapshot?.worktreePath == cli.repository.path)
+
+        try FileManager.default.removeItem(at: marker)
+        try cli.write("database is locked\n", as: "fail-status")
+        await model.refresh()
+        let queued = try #require(model.queuedJobs.first)
+        #expect(model.editSafety == nil)
+        #expect(model.snapshot?.worktreePath == cli.repository.path)
+        await model.cancel(queued)
+        #expect(mutations(cli).isEmpty)
+
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
+        await model.refresh()
+        #expect(model.editSafety == .safeToEdit)
+        #expect(model.canCancel(queued))
+    }
+
+    @Test func queueDiagnosticsOfferRepairAndKeepOriginalDetails() {
+        let invalid = "xq status: not a Git worktree: /tmp/plain folder. Run this command from a Git working directory"
+        let diagnostic = QueueDiagnostic(error: .commandFailed(command: "status", exitCode: 1, stderr: invalid))
+        #expect(diagnostic.repair == .chooseRepository)
+        #expect(diagnostic.details.contains(invalid))
+        #expect(QueueDiagnostic(error: .repositoryUnavailable(path: "/missing")).repair == .chooseRepository)
+        #expect(QueueDiagnostic(error: .executableUnavailable(path: "/xq")).repair == .settings)
+
+        let stateError = "xq status: state is missing. Run xq init only after recovery"
+        let other = QueueDiagnostic(error: .commandFailed(command: "status", exitCode: 1, stderr: stateError))
+        #expect(other.repair == .retry)
+        #expect(other.details.contains(stateError))
+    }
+
+    @Test func switchingRepositoryDiscardsTheOldQueueReadAndSelection() async throws {
+        let old = try FakeCLI(); defer { old.cleanUp() }
+        let new = try FakeCLI(); defer { new.cleanUp() }
+        let runner = RepositorySwitchRunner(
+            oldPath: old.repository.path, oldStatus: try old.fixture("active"), newStatus: try new.fixture("paused"))
+        let model = QueueViewModel(settings: old.settings, runner: { runner })
+        model.selectedJobID = "job-1"
+        let oldRead = Task { await model.refresh() }
+        await runner.waitForOldRead()
+
+        model.updateSettings(new.settings)
+        #expect(model.selectedJobID == nil)
+        await runner.finishOldRead()
+        await oldRead.value
+        #expect(model.snapshot?.worktreePath != old.repository.path)
+        for _ in 0..<100 where model.snapshot == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.snapshot?.worktreePath == new.repository.path)
+        #expect(model.editSafety == .safeToEdit)
     }
 
     /// Closing and reopening the GUI mid-job: a fresh view model with nothing

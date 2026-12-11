@@ -23,5 +23,8 @@ struct XQueueApp: App {
                 .frame(minWidth: 860, minHeight: 540)
                 .task { model.startPolling() }
         }
+        Settings {
+            SettingsView(model: model, terminal: terminal)
+        }
     }
 }

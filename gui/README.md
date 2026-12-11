@@ -71,13 +71,14 @@ build/XcodeQueue.app/Contents/MacOS/XQueueGUI --xq-path /path/to/xq --repo /path
 
 `xq` runs with the repository as its working directory. Arguments are passed as
 an array through `Process`; no shell is involved. A missing or non-executable
-binary, an unavailable repository folder, a non-zero `xq` exit (stderr is shown),
-unreadable output and an unsupported `schema_version` each show a diagnostic
-banner. The last good state stays visible during a failure.
+binary, an unavailable repository folder, a non-zero `xq` exit, unreadable
+output and an unsupported `schema_version` each show a diagnostic banner.
+**Details** includes the original diagnostic for inspection or copying. During
+a failed read the last good queue stays visible, with edit safety unverified.
 
 ## Setup (XQ-23)
 
-Setup opens on first launch and can be reopened from the toolbar's More menu or
+Setup opens on first launch and can be reopened from the queue's More menu or
 the empty state when a repository or its builder has yet to be set up. It has two pages, **Choose**
 and **Review**. Move between them with Back/Continue, the page dots or a horizontal
 two-finger swipe in either direction. A swipe that starts over an editable field or

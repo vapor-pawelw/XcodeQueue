@@ -160,3 +160,38 @@ extension QueueScreen {
         else { self = .unavailable(error) }
     }
 }
+
+public struct QueueDiagnostic: Equatable, Sendable {
+    public enum Repair: Equatable, Sendable { case chooseRepository, setup, settings, retry }
+
+    public let title: String
+    public let explanation: String?
+    public let repair: Repair
+    public let details: String
+
+    public init(error: XQError) {
+        details = error.errorDescription ?? "Queue status unavailable."
+        switch error {
+        case .notConfigured:
+            (title, explanation, repair) = ("Choose a repository", nil, .chooseRepository)
+        case .repositoryUnavailable:
+            (title, explanation, repair) = ("Repository folder unavailable", "Reconnect the volume or choose another folder.", .chooseRepository)
+        case .commandFailed("status", 1, let stderr)
+            where stderr.hasPrefix("xq status: not a Git worktree: ")
+                && stderr.hasSuffix(". Run this command from a Git working directory"):
+            (title, explanation, repair) = ("This folder isn’t a Git worktree", nil, .chooseRepository)
+        case _ where error.isUnregisteredRepository:
+            (title, explanation, repair) = ("The builder is no longer registered", nil, .setup)
+        case .executableUnavailable, .launchFailed:
+            (title, explanation, repair) = ("XcodeQueue couldn’t start xq", "Reinstall the app or select a working executable.", .settings)
+        case .unsupportedSchema:
+            (title, explanation, repair) = ("This version of xq is incompatible", "Update XcodeQueue or choose a compatible xq in Settings.", .settings)
+        case .malformedOutput:
+            (title, explanation, repair) = ("XcodeQueue couldn’t read the response from xq", nil, .settings)
+        case .timedOut:
+            (title, explanation, repair) = ("The queue took too long to respond", nil, .retry)
+        default:
+            (title, explanation, repair) = ("XcodeQueue couldn’t read the queue", nil, .retry)
+        }
+    }
+}
