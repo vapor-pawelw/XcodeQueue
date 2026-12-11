@@ -1,6 +1,6 @@
 # XcodeQueue GUI (XQ-16)
 
-A small native macOS client for `xq`. It shows queued, running and recent jobs
+A small native macOS client for `xq`. It shows queued, running and history jobs
 with commit, durations, last-output age, captured output and builder health, and
 exposes status, cancel, pause, resume, abort-and-pause (main-worktree mode) and
 cleanup preview/apply (dedicated mode).
@@ -76,6 +76,21 @@ A swipe that starts over an editable field or over the sideways-scrolling raw
 - Tests: `swift test` uses the fake CLI. Set `XQ_BIN=/path/to/xq` to also drive
   the real binary in a temporary home and Git worktrees
   (`go build -o /tmp/xq ./cmd/xq`).
+
+## Job titles, references and history (XQ-22)
+
+- Each job is titled from its argv, for example `xcodebuild test Team App`
+  (configuration and simulator name on a second line), `bazel test //app:tests`
+  or `ci.sh --lane ios`. Launch wrappers such as `env` and `xcrun` are skipped.
+  The full argv stays in the detail, with the full commit, branch and source.
+- The public `job-N` reference is shown on every row and in the detail. Its
+  copy button, the row's context menu and Command-C on a selected row put that
+  text on the clipboard so it can be sent to the agent that submitted the job
+  (the agent runs `xq status job-N` in the same repository). Logs and cancel
+  are passed that same reference, never an older opaque ID.
+- Branch and short commit are on one line (`Detached HEAD` when there is no
+  branch). Completed jobs stay under History with their outcome, exit code,
+  diagnostics and captured output.
 
 ## Behavior notes
 

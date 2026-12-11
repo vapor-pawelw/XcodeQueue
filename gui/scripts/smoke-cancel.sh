@@ -4,6 +4,7 @@
 # Accessibility API (like a user), and checks that:
 #   - Keep Running sends no `xq cancel`,
 #   - the log opens at its latest lines and keeps scrollback,
+#   - Copy puts the job-N reference on the clipboard (replaces its contents),
 #   - Cancel Job + confirm runs `xq cancel JOB` and the job ends `cancelled`.
 #
 # Needs: macOS, Go, Git, Xcode toolchain, and Accessibility permission for the
@@ -100,9 +101,17 @@ out=$(ax "tell application \"System Events\" to select row 2 of outline 1 of scr
   || true
 case $out in *"not allowed"*|*"not authorized"*|*assistive*|*-25211*|*-1719*) fail "Accessibility access is required: $out";; esac
 n=0
-until [ "$(ax "tell application \"System Events\" to count of buttons of $DETAIL")" = 1 ]; do
+# The detail header holds two buttons: Cancel Job (button 1), then Copy job-N.
+until [ "$(ax "tell application \"System Events\" to count of buttons of $DETAIL")" = 2 ]; do
   n=$((n+1)); [ $n -gt 20 ] && fail "job detail did not appear: $out"; sleep 0.5
 done
+
+# Copy puts the public reference on the clipboard, resolvable by the real xq.
+ax "tell application \"System Events\" to click button 2 of $DETAIL" >/dev/null
+sleep 1
+[ "$(pbpaste)" = "$job" ] || fail "Copy put '$(pbpaste)' on the clipboard instead of $job"
+"$xq_bin" status "$(pbpaste)" --json | grep -q "\"id\":\"$job\"" || fail "copied reference does not resolve"
+echo "ok: copied $job resolves through xq"
 
 # Log follows the newest lines on open (scroll bar value 1.0 means bottom).
 at_bottom() {

@@ -21,7 +21,7 @@ import Testing
         #expect(model.connectionError == nil)
         #expect(model.runningJobs.map(\.id) == ["job-1"])
         #expect(model.queuedJobs.map(\.id) == ["job-2"])
-        #expect(model.recentJobs.isEmpty)
+        #expect(model.historyJobs.isEmpty)
         #expect(model.logText == "Compiling App\nTest Case started\n")
         #expect(model.editSafety == .busy(jobID: "job-1", phase: .running))
         #expect(model.canPause && !model.canResume)
@@ -51,7 +51,7 @@ import Testing
         #expect(model.status?.paused == true)
     }
 
-    @Test func recentJobsAreNewestFirst() async throws {
+    @Test func historyJobsAreNewestFirst() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         try cli.setStatus("idle") { object in
             var job = (object["jobs"] as! [[String: Any]])[0]
@@ -61,7 +61,7 @@ import Testing
         }
         let model = cli.viewModel()
         await model.refresh()
-        #expect(model.recentJobs.map(\.id) == ["job-09", "job-00"])
+        #expect(model.historyJobs.map(\.id) == ["job-09", "job-00"])
     }
 
     // MARK: Stale output
@@ -235,7 +235,7 @@ import Testing
         try cli.setStatus("idle")
         let model = cli.viewModel()
         await model.refresh()
-        let done = try #require(model.recentJobs.first)
+        let done = try #require(model.historyJobs.first)
         #expect(!model.canCancel(done))
         await model.cancel(done)
         #expect(mutations(cli).isEmpty)
@@ -264,7 +264,7 @@ import Testing
         #expect(model.editSafety?.detail?.contains("xq recover") == true)
         #expect(model.editSafety?.isSafeToEdit == false)
         // A cancelled job and a blocked builder are separate facts.
-        #expect(model.recentJobs.first?.outcome == .cancelled)
+        #expect(model.historyJobs.first?.outcome == .cancelled)
         #expect(model.status?.builder.health == .blocked)
     }
 
