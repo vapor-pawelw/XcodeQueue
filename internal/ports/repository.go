@@ -47,5 +47,10 @@ type Repository interface {
 // PoolRepository separates queue identity from the health of individual worktrees.
 type PoolRepository interface {
 	ReadRegistration(context.Context, model.Repository) (model.Registration, error)
-	PreparePool(context.Context, model.Registration) error
+	PreparePool(context.Context, model.Registration) ([model.PoolSize]model.WorktreeIdentity, error)
+}
+
+// CheckoutIdentityVerifier verifies the identity bound to a dedicated pool slot.
+type CheckoutIdentityVerifier interface {
+	VerifyIdentity(context.Context, model.Builder) error
 }

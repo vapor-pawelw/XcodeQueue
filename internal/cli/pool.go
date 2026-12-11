@@ -34,6 +34,9 @@ func poolStatus(snapshot model.QueueSnapshot) (builders []model.BuilderSlotStatu
 func describeQueueBuilders(out *strings.Builder, summary model.BuilderStatus, builders []model.BuilderSlotStatus, held bool) {
 	if len(builders) == 0 {
 		describeBuilder(out, summary)
+		if held {
+			fmt.Fprintln(out, "Dispatch held during builder pool setup.")
+		}
 		return
 	}
 	fmt.Fprintf(out, "Builder pool %s (%d dedicated slots)\n", summary.Health, len(builders))

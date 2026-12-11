@@ -37,6 +37,18 @@ type Location struct {
 	WorkingDir string // Slash-separated path relative to Worktree, "." at its root.
 }
 
+type FileIdentity struct {
+	Device uint64 `json:"device"`
+	Inode  uint64 `json:"inode"`
+}
+
+type WorktreeIdentity struct {
+	GitDir string       `json:"git_dir"`
+	Admin  FileIdentity `json:"admin"`
+	Root   FileIdentity `json:"root"`
+	Lock   FileIdentity `json:"checkout_lock"`
+}
+
 type Builder struct {
 	Mode BuilderMode
 	Path string
@@ -44,6 +56,7 @@ type Builder struct {
 	// inherited by Git while it can modify the worktree.
 	GitCommonDir string
 	MutationLock string
+	Identity     WorktreeIdentity
 }
 
 type Registration struct {

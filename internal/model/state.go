@@ -53,6 +53,8 @@ type ActiveLease struct {
 type MaintenanceLease struct {
 	Token string
 	Owner ProcessIdentity
+	// PoolSetupLock identifies the inherited Git lock while adding slot 2.
+	PoolSetupLock FileIdentity
 }
 
 // BuilderBlock retains evidence after a lease ends with unverified safety.
@@ -65,6 +67,7 @@ type BuilderBlock struct {
 }
 
 type BuilderSlot struct {
+	Identity         WorktreeIdentity
 	CheckoutVerified bool
 	Active           *ActiveLease
 	Block            *BuilderBlock
@@ -98,6 +101,9 @@ func (s QueueSnapshot) LeaseByToken(token string) *ActiveLease {
 }
 
 func (s QueueSnapshot) DispatchHeld() bool {
+	if s.Maintenance != nil && s.Maintenance.PoolSetupLock.Inode != 0 {
+		return true
+	}
 	for _, slot := range s.Slots {
 		if slot.Block != nil && slot.Block.Shared {
 			return true

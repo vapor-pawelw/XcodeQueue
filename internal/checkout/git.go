@@ -12,6 +12,7 @@ import (
 
 	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
+	"xcodequeue/internal/worktreeid"
 )
 
 type worktree string
@@ -43,6 +44,9 @@ func openWorktree(ctx context.Context, builder model.Builder) (worktree, error) 
 	if builder.GitCommonDir != "" {
 		if commonDir != builder.GitCommonDir {
 			return "", fmt.Errorf("worktree %q no longer belongs to %q", path, builder.GitCommonDir)
+		}
+		if err := worktreeid.Verify(path, gitDir, builder.Identity); err != nil {
+			return "", err
 		}
 		backlink, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
 		if err != nil {

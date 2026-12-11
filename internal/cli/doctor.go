@@ -91,6 +91,7 @@ func (report *doctorReport) record(snapshot model.QueueSnapshot) {
 		report.CheckoutVerified = &verified
 	} else {
 		report.ActiveJobID = model.ActiveJobReference(snapshot)
+		report.DispatchHeld = snapshot.DispatchHeld()
 	}
 }
 

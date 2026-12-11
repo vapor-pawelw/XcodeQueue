@@ -37,23 +37,30 @@ with the same workload. Leave real project timing to the target Mac.
 
 ## Implementation contract
 
-- `xq init --builder-pool` adds a second dedicated worktree. The original
-  registration and queue directory remain the same. Setup holds a global
-  maintenance lease and enables pool state in one store transaction after
-  verifying both checkouts. Setup retries use a durable creation marker and
-  verify the linked worktree's identity before reuse. An incomplete Git add
-  can require inspecting its directory and Git metadata before retrying.
+- `xq init --builder-pool` adds a second dedicated worktree. Setup acquires
+  the worker lock before changing the queue format. If a worker still owns the
+  lock, setup refuses and preserves the single-builder queue. Promotion holds
+  maintenance until both worktrees are verified and bound.
 - The worker owns the repository lock for its whole lifetime. Each slot
   keeps its own claim, restoration journal and block in the same versioned
-  state file. Git inherits a slot-specific checkout lock during mutations.
+  state file. Pool state binds each slot to its individual Git metadata
+  directory, worktree directory and checkout lock. Moving another linked
+  worktree to the slot path does not authorize staging, restoration or cleanup.
   A restarted worker must reconcile both journals before it dispatches.
-- A failed preflight that cannot verify a slot requeues the job at its
-  original position, quarantines that slot and lets a healthy slot try it.
-  A checkout failure after an isolated job with verified quiescence leaves
-  the other slot available. Unverified process activity and blocks left by
-  exclusive jobs hold dispatch across the pool until recovery. Recovery
-  needs the repository worker lock. Pause and let unrelated active jobs
-  finish if you need to recover a blocked slot during a busy queue.
+- Git inherits the slot checkout lock before staging, restoration and slot
+  creation. If Git survives the worker or setup process, its inherited lock
+  keeps the mutation unverified. Setup persists that lock identity in state
+  v2 before creating the second slot, so a legacy binary refuses access during
+  interrupted setup. Once Git is quiescent, recovery can release the setup
+  lease and return to the single-builder queue. An incomplete slot that was
+  never bound requires manual inspection before retrying pool setup.
+- A failed preflight that cannot verify a slot requeues the job at its original
+  position and quarantines the slot. Unverified Git or build activity holds the
+  whole pool. Once recovery proves an isolated slot's Git and job are quiescent,
+  a remaining checkout failure is local to that slot. Blocks left by exclusive
+  jobs hold the pool until recovery succeeds. Pause and let unrelated active
+  jobs finish if you need to recover a busy pool. Waiting deadlines continue
+  to expire while paused or blocked.
 - `--isolated` is part of request identity and requires pool mode. It is
   a declaration by a trusted caller. Jobs must avoid shared write paths,
   detached build services without verified quiescence, simulators and

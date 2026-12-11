@@ -96,12 +96,23 @@ func validateState(st *state) error {
 		tokens[token] = true
 		return true
 	}
-	if m := s.Maintenance; m != nil && !recordToken(m.Token) {
-		return corrupt("the maintenance lease has no token")
+	if m := s.Maintenance; m != nil {
+		if !recordToken(m.Token) || (st.pool && m.PoolSetupLock.Inode != 0) {
+			return corrupt("the maintenance lease has invalid token or setup evidence")
+		}
 	}
 	active, exclusive := 0, false
 	blockedJobs := make(map[string]bool)
+	gitDirs := make(map[string]bool)
 	for _, slot := range s.Slots {
+		if st.pool {
+			id := slot.Identity
+			if !filepath.IsAbs(id.GitDir) || id.Root.Inode == 0 || id.Admin.Inode == 0 ||
+				id.Lock.Inode == 0 || gitDirs[id.GitDir] {
+				return corrupt("each pool slot requires a distinct registered worktree and checkout lock")
+			}
+			gitDirs[id.GitDir] = true
+		}
 		if a := slot.Active; a != nil {
 			if !recordToken(a.Token) || !claimed[a.JobID] {
 				return corrupt("the active lease has a missing or duplicate token or job (%q)", a.JobID)

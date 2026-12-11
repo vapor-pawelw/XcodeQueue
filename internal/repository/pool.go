@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,75 +11,112 @@ import (
 	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
+	"xcodequeue/internal/worktreeid"
 )
 
 var _ ports.PoolRepository = (*Repository)(nil)
 
-// PreparePool creates the second worktree while the caller owns the setup
-// maintenance lease. The marker lets a retry recognize a completed Git add
-// even if the worker was interrupted before committing the pool state.
-func (r *Repository) PreparePool(ctx context.Context, reg model.Registration) error {
-	current, err := r.ReadRegistration(ctx, reg.Repository)
-	if err != nil {
-		return err
-	}
-	if current != reg || reg.Builder.Mode != model.BuilderDedicated {
-		return fmt.Errorf("%w: a builder pool requires a dedicated registration", ports.ErrRegistrationConflict)
-	}
-	if err := r.VerifyPoolSlot(ctx, reg, 0); err != nil {
-		return err
-	}
-	second := reg.PoolBuilder(1)
-	ctx, release, err := checkoutlock.Acquire(ctx, second)
-	if err != nil {
-		return err
-	}
-	defer release()
-	marker := filepath.Join(reg.Repository.StateDir, "slot-2.setup")
-	info, err := os.Lstat(marker)
-	switch {
-	case err == nil && info.Mode().IsRegular():
-		if _, err := os.Lstat(second.Path); err == nil {
-			return r.VerifyPoolSlot(ctx, reg, 1)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	case err != nil && !errors.Is(err, os.ErrNotExist):
-		return err
-	case err == nil:
-		return fmt.Errorf("pool setup marker %q must be a regular file", marker)
-	}
-	if err := createBuilderAt(ctx, reg.Repository, second.Path, func() error {
-		f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if errors.Is(err, os.ErrExist) {
-			// A prior attempt committed intent before creating the directory.
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if err := errors.Join(f.Sync(), f.Close()); err != nil {
-			return err
-		}
-		dir, err := os.Open(reg.Repository.StateDir)
-		if err != nil {
-			return err
-		}
-		defer dir.Close()
-		return dir.Sync()
-	}); err != nil {
-		return fmt.Errorf("prepare builder slot %q: %w", second.Path, err)
-	}
-	return r.VerifyPoolSlot(ctx, reg, 1)
+const poolSetupRecord = "slot-2.setup"
+
+type slotSetup struct {
+	Primary  model.WorktreeIdentity  `json:"primary"`
+	Identity *model.WorktreeIdentity `json:"identity,omitempty"`
 }
 
-func (r *Repository) VerifyPoolSlot(ctx context.Context, reg model.Registration, index int) error {
-	if index < 0 || index >= model.PoolSize || reg.Builder.Mode != model.BuilderDedicated {
-		return fmt.Errorf("%w: invalid dedicated builder slot %d", ports.ErrRegistrationConflict, index)
+// PreparePool runs while the caller owns the worker, maintenance and slot-2
+// checkout locks. Create the worktree without checkout, bind its identity,
+// then allow Git to populate it under the inherited lock.
+func (r *Repository) PreparePool(ctx context.Context, reg model.Registration) ([model.PoolSize]model.WorktreeIdentity, error) {
+	var identities [model.PoolSize]model.WorktreeIdentity
+	current, err := r.ReadRegistration(ctx, reg.Repository)
+	if err != nil {
+		return identities, err
 	}
-	reg.Builder = reg.PoolBuilder(index)
+	if current != reg || reg.Builder.Mode != model.BuilderDedicated {
+		return identities, fmt.Errorf("%w: a builder pool requires a dedicated registration", ports.ErrRegistrationConflict)
+	}
+	first := reg.PoolBuilder(0)
+	firstCtx, release, err := checkoutlock.Acquire(ctx, first)
+	if err != nil {
+		return identities, err
+	}
+	identities[0], err = captureBuilder(firstCtx, reg, first)
+	release()
+	if err != nil {
+		return identities, err
+	}
+
+	second := reg.PoolBuilder(1)
+	if checkoutlock.Identity(ctx, second).Inode == 0 {
+		return identities, errors.New("builder pool setup has no slot-2 checkout lock")
+	}
+	identities[1], err = prepareSecondSlot(ctx, reg, second, identities[0])
+	return identities, err
+}
+
+func prepareSecondSlot(ctx context.Context, reg model.Registration, builder model.Builder, primary model.WorktreeIdentity) (model.WorktreeIdentity, error) {
+	stateDir := reg.Repository.StateDir
+	marker := filepath.Join(stateDir, poolSetupRecord)
+	record := slotSetup{Primary: primary}
+	data, err := os.ReadFile(marker)
+	switch {
+	case err == nil:
+		record = slotSetup{}
+		if err := json.Unmarshal(data, &record); err != nil {
+			return model.WorktreeIdentity{}, fmt.Errorf("unverified pool setup record %q: %w", marker, err)
+		}
+		if record.Primary != primary {
+			return model.WorktreeIdentity{}, errors.New("the first worktree identity changed during pool setup")
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return model.WorktreeIdentity{}, err
+	}
+	if record.Identity != nil {
+		actual, err := captureBuilder(ctx, reg, builder)
+		if err == nil && actual != *record.Identity {
+			err = fmt.Errorf("worktree identity changed at %q; return the registered worktree to this path", builder.Path)
+		}
+		return actual, err
+	}
+	if err := createBuilderAt(ctx, reg.Repository, builder.Path, false, func() error {
+		return writeSetupRecord(stateDir, poolSetupRecord, record)
+	}); err != nil {
+		return model.WorktreeIdentity{}, fmt.Errorf("prepare builder slot %q: %w", builder.Path, err)
+	}
+	identity, err := captureBuilder(ctx, reg, builder)
+	if err != nil {
+		return model.WorktreeIdentity{}, err
+	}
+	record.Identity = &identity
+	if err := writeSetupRecord(stateDir, poolSetupRecord, record); err != nil {
+		return model.WorktreeIdentity{}, err
+	}
+
+	// Only the process that just created and bound this checkout may
+	// populate it. A retry verifies its state without discarding changes.
+	current, err := captureBuilder(ctx, reg, builder)
+	if err != nil {
+		return model.WorktreeIdentity{}, err
+	}
+	if current != identity {
+		return model.WorktreeIdentity{}, fmt.Errorf("worktree identity changed at %q before checkout", builder.Path)
+	}
+	if err := ctx.Err(); err != nil {
+		return model.WorktreeIdentity{}, err
+	}
+	_, err = git(context.WithoutCancel(ctx), builder.Path, "", builderGitArgs(
+		"reset", "--hard", "--no-recurse-submodules", "HEAD")...)
+	return identity, errors.Join(err, ctx.Err())
+}
+
+func captureBuilder(ctx context.Context, reg model.Registration, builder model.Builder) (model.WorktreeIdentity, error) {
+	reg.Builder = builder
 	if err := verifyBuilder(ctx, reg); err != nil {
-		return setupError(reg, err)
+		return model.WorktreeIdentity{}, setupError(reg, err)
 	}
-	return nil
+	gitDir, err := worktreeGitDir(ctx, builder.Path)
+	if err != nil {
+		return model.WorktreeIdentity{}, err
+	}
+	return worktreeid.Capture(builder.Path, gitDir, checkoutlock.Identity(ctx, builder))
 }

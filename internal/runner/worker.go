@@ -12,11 +12,12 @@ import (
 
 // worker owns the queue while its caller holds the worker lock.
 type worker struct {
-	r        *Runner
-	store    ports.Store
-	stateDir string
-	reg      model.Registration
-	slot     int // One-based in pool mode, zero for the single builder.
+	r          *Runner
+	store      ports.Store
+	stateDir   string
+	reg        model.Registration
+	slot       int // One-based in pool mode, zero for the single builder.
+	identities [model.PoolSize]model.WorktreeIdentity
 }
 
 func (w *worker) opts() *Options          { return &w.r.opts }
@@ -41,6 +42,9 @@ func (w *worker) serve(ctx context.Context) error {
 		return err
 	}
 	w.sweepPins(ctx)
+	if w.identities[0].Root.Inode != 0 {
+		return w.servePool(ctx, model.PoolSize)
+	}
 
 	var idleSince, nextClaim time.Time
 	for ctx.Err() == nil {
@@ -69,9 +73,6 @@ func (w *worker) serve(ctx context.Context) error {
 				return nil
 			}
 			return err
-		}
-		if len(snap.Slots) != 0 {
-			return w.servePool(ctx, snap)
 		}
 		if snap.Active != nil {
 			return fmt.Errorf("job %s holds the builder lease while this worker owns the queue", snap.Active.JobID)
@@ -135,6 +136,7 @@ func (w *worker) checkRegistration(ctx context.Context) error {
 			ports.ErrRegistrationConflict, reg.Repository.StateDir, w.stateDir)
 	}
 	w.reg = reg
+	w.identities = slotIdentities(snap)
 	return nil
 }
 

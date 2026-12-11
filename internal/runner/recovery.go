@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -54,7 +55,8 @@ func (w *worker) recoverActive(ctx context.Context, snap model.QueueSnapshot, le
 	defer w.pollWaiting(ctx)()
 	j := lease.Journal
 	w.logf("recovering job %s left by a stopped worker", job.ID)
-	if !j.StageStarted && !j.LaunchPending && j.Process == nil && job.StartedAt == nil {
+	if !j.StageStarted && !j.LaunchPending && j.Process == nil && job.StartedAt == nil &&
+		checkoutlock.VerifyIdle(ctx, w.builder()) == nil {
 		// Nothing touched the builder; keep the job's queue position.
 		_, err := w.requeue(ctx, lease.Token, job.ID, model.Diagnostic{
 			Code:    "worker_interrupted",
@@ -115,6 +117,9 @@ func (w *worker) verifyLease(ctx context.Context, job model.Job, j model.Recover
 		}
 		return blocked(processDiag(job, j.Process, result)), activity
 	}
+	if err := checkoutlock.VerifyIdle(ctx, w.builder()); err != nil {
+		return checkoutFailure(w.builder(), j.SavedCheckout, err), activity
+	}
 	if j.StageStarted {
 		if j.SavedCheckout == nil {
 			return blocked(model.Diagnostic{
@@ -124,7 +129,11 @@ func (w *worker) verifyLease(ctx context.Context, job model.Job, j model.Recover
 			}), activity
 		}
 		if err := w.restore(ctx, job, *j.SavedCheckout); err != nil {
-			return blocked(restoreDiag(w.builder(), *j.SavedCheckout, err)), activity
+			return checkoutFailure(w.builder(), j.SavedCheckout, err), activity
+		}
+	} else if w.slot != 0 {
+		if err := w.verifyIdleCheckout(ctx); err != nil {
+			return checkoutFailure(w.builder(), nil, err), activity
 		}
 	}
 	return ports.SafetyResult{CheckoutVerified: true}, activity
@@ -137,6 +146,9 @@ func (w *worker) recoverMaintenance(ctx context.Context, m model.MaintenanceLeas
 	gone, err := w.ownerGone(ctx, m.Owner)
 	if err != nil || !gone {
 		return false, nil
+	}
+	if err := w.verifySetupIdle(ctx, m); err != nil {
+		return false, nil // A surviving or unverifiable Git owner still holds the queue.
 	}
 	w.logf("releasing maintenance lease of stopped process %d", m.Owner.PID)
 	safety := ports.SafetyResult{CheckoutVerified: true}
@@ -159,6 +171,15 @@ func (w *worker) recoverMaintenance(ctx context.Context, m model.MaintenanceLeas
 	return err == nil, err
 }
 
+func (w *worker) verifySetupIdle(ctx context.Context, m model.MaintenanceLease) error {
+	if m.PoolSetupLock.Inode == 0 {
+		return nil
+	}
+	builder := w.reg.PoolBuilder(1)
+	builder.Identity.Lock = m.PoolSetupLock
+	return checkoutlock.VerifyIdle(ctx, builder)
+}
+
 func (w *worker) ownerGone(ctx context.Context, owner model.ProcessIdentity) (bool, error) {
 	id, err := w.deps().Process.LookupIdentity(ctx, owner.PID)
 	switch {
@@ -174,7 +195,11 @@ func (w *worker) ownerGone(ctx context.Context, owner model.ProcessIdentity) (bo
 // verifyIdleCheckout verifies a builder that no job holds: Git state is
 // readable, no operation is in progress and no tracked change exists.
 func (w *worker) verifyIdleCheckout(ctx context.Context) error {
-	return w.verifyCheckout(ctx, w.builder())
+	builder := w.builder()
+	if err := checkoutlock.VerifyIdle(ctx, builder); err != nil {
+		return err
+	}
+	return w.verifyCheckout(ctx, builder)
 }
 
 func (w *worker) verifyCheckout(ctx context.Context, builder model.Builder) error {
@@ -223,16 +248,20 @@ func (w *worker) verifyMaintenanceCheckouts(ctx context.Context) error {
 
 func (w *worker) verifyAndClearBlock(ctx context.Context, snap model.QueueSnapshot, b *model.BuilderBlock) error {
 	var job *model.Job
+	activity := model.ActivityStopped
 	safety := ports.SafetyResult{CheckoutVerified: true}
 	switch {
 	case b.Active != nil:
 		if job = findJob(snap, b.Active.JobID); job == nil {
 			return fmt.Errorf("%w: the builder block names unknown job %s", ports.ErrRecoveryUnsafe, b.Active.JobID)
 		}
-		safety, _ = w.verifyLease(ctx, *job, b.Active.Journal)
-	case w.slot != 0 && b.Diagnostic.Code == "slot_unverified":
-		if err := errors.Join(w.verifyIdleCheckout(ctx), w.prepareSlotOutput()); err != nil {
-			safety = blocked(model.Diagnostic{Code: "checkout_unverified", Message: err.Error()})
+		safety, activity = w.verifyLease(ctx, *job, b.Active.Journal)
+	case w.slot != 0 && (b.Diagnostic.Code == "slot_unverified" || b.Diagnostic.Code == "checkout_activity_unverified" ||
+		b.Diagnostic.Code == "checkout_unverified"):
+		if err := w.verifyIdleCheckout(ctx); err != nil {
+			safety = checkoutFailure(w.builder(), nil, err)
+		} else if err := w.prepareSlotOutput(); err != nil {
+			safety = blocked(model.Diagnostic{Code: "slot_unverified", Message: err.Error()})
 		}
 	case b.Maintenance != nil:
 		gone, err := w.ownerGone(ctx, b.Maintenance.Owner)
@@ -245,7 +274,7 @@ func (w *worker) verifyAndClearBlock(ctx context.Context, snap model.QueueSnapsh
 				Message: fmt.Sprintf("Maintenance process %d is still running.", b.Maintenance.Owner.PID),
 			})
 		default:
-			if err := w.verifyMaintenanceCheckouts(ctx); err != nil {
+			if err := errors.Join(w.verifySetupIdle(ctx, *b.Maintenance), w.verifyMaintenanceCheckouts(ctx)); err != nil {
 				safety = blocked(model.Diagnostic{Code: "checkout_unverified", Message: err.Error()})
 			}
 		}
@@ -254,6 +283,14 @@ func (w *worker) verifyAndClearBlock(ctx context.Context, snap model.QueueSnapsh
 	}
 	if !safety.CheckoutVerified {
 		d := safety.BlockReason
+		if b.Shared && b.Diagnostic.Code == "checkout_activity_unverified" && !safety.HoldPool &&
+			activity == model.ActivityStopped && (job == nil || job.Request.Isolated) {
+			dctx, cancel := w.durable(ctx)
+			defer cancel()
+			if err := w.store.(ports.PoolStore).LocalizeCheckoutBlock(dctx, b.Token, *d); err != nil {
+				return err
+			}
+		}
 		msg := d.Message
 		if d.Hint != "" {
 			msg += " " + d.Hint

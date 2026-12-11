@@ -240,9 +240,6 @@ func (s *Store) claim(ctx context.Context, index int, token string, now time.Tim
 	var result ClaimResult
 	err := s.mutate(ctx, "claim", false, func(st *state) (*state, bool, error) {
 		snap := &st.snap
-		if st.pool && !pool {
-			return st, false, nil // A live single-builder worker will observe the upgrade.
-		}
 		if st.pool != pool || index < 0 || index >= len(snap.Slots) {
 			return nil, false, fmt.Errorf("%w: claim does not match the queue's builder configuration", ports.ErrInvalidTransition)
 		}
@@ -348,14 +345,17 @@ func (s *Store) UpdateActive(ctx context.Context, token string, update ActiveUpd
 
 // Requeue implements ports.Store.
 func (s *Store) Requeue(ctx context.Context, token string, diagnostic model.Diagnostic, now time.Time) (model.Job, error) {
-	return s.requeue(ctx, token, diagnostic, now, false)
+	return s.requeue(ctx, token, diagnostic, now, nil)
 }
 
-func (s *Store) QuarantineSlot(ctx context.Context, token string, diagnostic model.Diagnostic, now time.Time) (model.Job, error) {
-	return s.requeue(ctx, token, diagnostic, now, true)
+func (s *Store) QuarantineSlot(ctx context.Context, token string, safety SafetyResult, now time.Time) (model.Job, error) {
+	if err := checkSafety(safety); err != nil || safety.CheckoutVerified {
+		return model.Job{}, fmt.Errorf("quarantine: %w: checkout requires a block reason", ports.ErrInvalidTransition)
+	}
+	return s.requeue(ctx, token, *safety.BlockReason, now, &safety)
 }
 
-func (s *Store) requeue(ctx context.Context, token string, diagnostic model.Diagnostic, now time.Time, quarantine bool) (model.Job, error) {
+func (s *Store) requeue(ctx context.Context, token string, diagnostic model.Diagnostic, now time.Time, quarantine *SafetyResult) (model.Job, error) {
 	if diagnostic.Code == "" {
 		return model.Job{}, fmt.Errorf("requeue: %w: a diagnostic code is required", ports.ErrInvalidTransition)
 	}
@@ -366,7 +366,7 @@ func (s *Store) requeue(ctx context.Context, token string, diagnostic model.Diag
 		if err != nil {
 			return nil, false, err
 		}
-		if quarantine && !st.pool {
+		if quarantine != nil && !st.pool {
 			return nil, false, fmt.Errorf("%w: slot quarantine requires a pool", ports.ErrInvalidTransition)
 		}
 		journal := slot.Active.Journal
@@ -386,8 +386,8 @@ func (s *Store) requeue(ctx context.Context, token string, diagnostic model.Diag
 			job.Diagnostic = &diag
 		}
 		slot.Active = nil
-		if quarantine {
-			applySafety(slot, SafetyResult{BlockReason: &diagnostic}, token, nil, nil, false)
+		if quarantine != nil {
+			applySafety(slot, *quarantine, token, nil, nil, quarantine.HoldPool)
 		} else {
 			slot.CheckoutVerified = true // Staging never mutated the builder.
 		}
@@ -452,7 +452,7 @@ func (s *Store) Finalize(ctx context.Context, token string, c Completion) (model
 			lease.Journal.ProcessStopped = true
 		}
 		slot.Active = nil
-		shared := st.pool && (!job.Request.Isolated || c.Process.Activity == model.ActivityLive ||
+		shared := st.pool && (c.Safety.HoldPool || !job.Request.Isolated || c.Process.Activity == model.ActivityLive ||
 			c.Process.Activity == model.ActivityUnverified)
 		applySafety(slot, c.Safety, lease.Token, &lease, nil, shared)
 		result = *job
@@ -572,8 +572,8 @@ func (s *Store) AcquirePoolSetup(ctx context.Context, lease model.MaintenanceLea
 }
 
 func (s *Store) acquireMaintenance(ctx context.Context, lease model.MaintenanceLease, setup bool) error {
-	if lease.Token == "" {
-		return fmt.Errorf("acquire maintenance: %w: a lease token is required", ports.ErrInvalidTransition)
+	if lease.Token == "" || setup != (lease.PoolSetupLock.Inode != 0) {
+		return fmt.Errorf("acquire maintenance: %w: a lease token and matching setup evidence are required", ports.ErrInvalidTransition)
 	}
 	return s.mutate(ctx, "acquire maintenance", false, func(st *state) (*state, bool, error) {
 		snap := &st.snap
@@ -732,7 +732,7 @@ func checkJournal(old, next model.RecoveryJournal) error {
 
 func checkSafety(r SafetyResult) error {
 	switch {
-	case r.CheckoutVerified && r.BlockReason != nil:
+	case r.CheckoutVerified && (r.BlockReason != nil || r.HoldPool):
 		return errors.New("a verified checkout cannot also carry a block reason")
 	case !r.CheckoutVerified && (r.BlockReason == nil || r.BlockReason.Code == ""):
 		return errors.New("an unverified checkout requires a block reason with a code")

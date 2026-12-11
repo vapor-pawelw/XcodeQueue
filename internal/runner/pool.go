@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -32,75 +33,98 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration) (err er
 	if err != nil || len(snap.Slots) != 0 {
 		return err
 	}
+	dir := reg.Repository.StateDir
+	lock, ok, err := acquireLock(ctx, dir, r.opts.LockRetry)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: a queue worker still owns the queue. Pause dispatch and let the worker exit before retrying xq init --builder-pool. If the worker was suspended, continue it so it can observe the pause", ports.ErrMaintenanceDenied)
+	}
+	defer func() {
+		lock.release()
+		r.activateIfNeeded(ctx, st, reg)
+	}()
+	snap, err = st.Snapshot(ctx)
+	if err != nil || len(snap.Slots) != 0 {
+		return err
+	}
+
+	// An older binary cannot become the queue owner during promotion.
+	// Establish the checkout lock before recording durable setup intent.
+	second := reg.PoolBuilder(1)
+	setupCtx, release, err := checkoutlock.Acquire(ctx, second)
+	if err != nil {
+		return err
+	}
+	defer func() { release() }()
+	identity := checkoutlock.Identity(setupCtx, second)
+	second.Identity.Lock = identity
 	owner, err := r.deps.Process.LookupIdentity(ctx, os.Getpid())
 	if err != nil {
 		return fmt.Errorf("identify builder pool setup process: %w", err)
 	}
-	lease := model.MaintenanceLease{Token: r.opts.NewToken(), Owner: owner}
-	w := worker{r: r, store: st, stateDir: reg.Repository.StateDir, reg: reg}
-	release := func() error {
+	lease := model.MaintenanceLease{Token: r.opts.NewToken(), Owner: owner, PoolSetupLock: identity}
+	w := worker{r: r, store: st, stateDir: dir, reg: reg}
+	finish := func() error {
 		dctx, cancel := w.durable(ctx)
 		defer cancel()
+		if err := checkoutlock.VerifyIdle(dctx, second); err != nil {
+			return err // Keep the durable setup lease for recovery.
+		}
 		err := st.EndMaintenance(dctx, lease.Token, ports.SafetyResult{CheckoutVerified: true})
 		if errors.Is(err, ports.ErrLeaseConflict) {
-			return nil // The upgrade already released its own lease.
+			return nil // The promotion already released its own lease.
 		}
 		return err
 	}
 	if err := pool.AcquirePoolSetup(ctx, lease); err != nil {
 		if errors.Is(err, ports.ErrCommitUncertain) {
-			err = errors.Join(err, release())
+			release()
+			err = errors.Join(err, finish())
 		}
 		return err
 	}
 	defer func() {
+		release()
 		if err != nil {
-			err = errors.Join(err, release())
-		}
-		dctx, cancel := w.durable(ctx)
-		defer cancel()
-		if current, readErr := st.Snapshot(dctx); readErr == nil && len(current.Slots) != 0 {
-			if held, err := lockHeld(reg.Repository.StateDir); err == nil && held {
-				r.handoffPool(ctx, reg)
-			} else {
-				r.activateIfNeeded(ctx, st, reg)
-			}
-		} else {
-			r.activateIfNeeded(ctx, st, reg)
+			err = errors.Join(err, finish())
 		}
 	}()
 
-	if err = repo.PreparePool(ctx, reg); err != nil {
+	w.identities, err = repo.PreparePool(setupCtx, reg)
+	if err != nil {
 		return err
 	}
+	release()
 	for i := range model.PoolSize {
-		slot := w.forSlot(i)
-		if err := slot.verifyIdleCheckout(ctx); err != nil {
+		if err := w.forSlot(i).verifyIdleCheckout(ctx); err != nil {
 			return fmt.Errorf("verify %s before enabling the pool: %w", model.SlotID(i), err)
 		}
 	}
-	return pool.EnablePool(ctx, reg, lease.Token)
-}
-
-// A worker from an older binary cannot read pool state or do its ordinary
-// restart handshake. Launch a replacement even if that worker still holds
-// the lock. A compatible owner can continue under the same lock.
-func (r *Runner) handoffPool(ctx context.Context, reg model.Registration) {
-	if r.deps.Spawner == nil {
-		return
-	}
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.opts.ActivateTimeout)
-	defer cancel()
-	if _, err := r.deps.Spawner.Spawn(dctx, reg); err != nil {
-		r.opts.Logf("start pool worker after upgrade: %v; run xq resume to retry", err)
-	}
+	return pool.EnablePool(ctx, reg, lease.Token, w.identities)
 }
 
 // VerifyPoolSlot rechecks the local checkout and output path for diagnostics.
 func (r *Runner) VerifyPoolSlot(ctx context.Context, reg model.Registration, index int) error {
-	w := (&worker{r: r, reg: reg}).forSlot(index)
-	// Status and doctor must not contend with staging for the mutation lock.
+	st, err := r.deps.OpenStore(reg.Repository.StateDir)
+	if err != nil {
+		return err
+	}
+	snap, err := st.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if snap.Registration != reg || index < 0 || index >= len(snap.Slots) {
+		return fmt.Errorf("%w: pool registration changed", ports.ErrRegistrationConflict)
+	}
+	w := (&worker{r: r, reg: reg, identities: slotIdentities(snap)}).forSlot(index)
 	builder := w.builder()
+	// Diagnostics check lock identity without taking a flock that could
+	// compete with a concurrently claimed slot.
+	if err := checkoutlock.CheckIdentity(builder); err != nil {
+		return err
+	}
 	builder.MutationLock = ""
 	return errors.Join(w.verifyCheckout(ctx, builder), w.checkSlotOutput(false))
 }
@@ -113,9 +137,35 @@ func (w *worker) forSlot(index int) *worker {
 
 func (w *worker) builder() model.Builder {
 	if w.slot != 0 {
-		return w.reg.PoolBuilder(w.slot - 1)
+		builder := w.reg.PoolBuilder(w.slot - 1)
+		builder.Identity = w.identities[w.slot-1]
+		return builder
 	}
 	return w.reg.Builder
+}
+
+func slotIdentities(snap model.QueueSnapshot) (identities [model.PoolSize]model.WorktreeIdentity) {
+	for i, slot := range snap.Slots {
+		identities[i] = slot.Identity
+	}
+	return identities
+}
+
+func (w *worker) verifySlotBinding(ctx context.Context) error {
+	if w.slot == 0 {
+		return nil
+	}
+	verify, ok := w.deps().Checkout.(ports.CheckoutIdentityVerifier)
+	if !ok {
+		return errors.New("the checkout port does not verify registered worktree identity")
+	}
+	builder := w.builder()
+	ctx, release, err := checkoutlock.Acquire(ctx, builder)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return verify.VerifyIdentity(ctx, builder)
 }
 
 func (w *worker) jobRegistration() model.Registration {
@@ -182,8 +232,13 @@ func (w *worker) quarantine(ctx context.Context, token, id string, cause error) 
 		Message: fmt.Sprintf("Builder %s could not be verified before staging: %v.", w.builder().Path, cause),
 		Hint:    "Inspect this slot and run xq recover.",
 	}
+	safety := blocked(diag)
+	safety.HoldPool = errors.Is(cause, checkoutlock.ErrUnverified)
+	if safety.HoldPool {
+		safety.BlockReason.Code = "checkout_activity_unverified"
+	}
 	release := func() (model.Job, error) {
-		return w.store.(ports.PoolStore).QuarantineSlot(ctx, token, diag, w.now())
+		return w.store.(ports.PoolStore).QuarantineSlot(ctx, token, safety, w.now())
 	}
 	job, err := release()
 	if errors.Is(err, ports.ErrCommitUncertain) {
@@ -202,12 +257,11 @@ type slotResult struct {
 
 // servePool dispatches in FIFO claim order and owns the worker lock until
 // every slot goroutine has finalized or returned its durable recovery evidence.
-func (w *worker) servePool(parent context.Context, initial model.QueueSnapshot) (err error) {
+func (w *worker) servePool(parent context.Context, n int) (err error) {
 	if _, ok := w.store.(ports.PoolStore); !ok {
 		return errors.New("the queue store does not support a builder pool")
 	}
 	ctx, cancel := context.WithCancel(parent)
-	n := len(initial.Slots)
 	results := make(chan slotResult, n)
 	busy := make([]bool, n)
 	running := 0
@@ -219,8 +273,15 @@ func (w *worker) servePool(parent context.Context, initial model.QueueSnapshot) 
 	}()
 	var idleSince time.Time
 	for ctx.Err() == nil {
+		recovering, err := recoveryRequested(w.stateDir)
+		if err != nil {
+			return err
+		}
+		if recovering && running == 0 {
+			return nil
+		}
 		for i := range n {
-			if busy[i] {
+			if busy[i] || recovering {
 				continue
 			}
 			slot := w.forSlot(i)
@@ -274,7 +335,7 @@ func (w *worker) servePool(parent context.Context, initial model.QueueSnapshot) 
 				return res.err
 			}
 		case <-tick.C:
-			if running == n {
+			if running == n || recovering {
 				if err := w.expireWaiting(ctx); err != nil && ctx.Err() == nil {
 					return err
 				}

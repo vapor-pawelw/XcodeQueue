@@ -21,6 +21,11 @@ var _ ports.Checkout = (*Git)(nil)
 // New returns a Git checkout implementation with no process-local recovery state.
 func New() *Git { return &Git{} }
 
+func (*Git) VerifyIdentity(ctx context.Context, builder model.Builder) error {
+	_, err := openWorktree(ctx, builder)
+	return err
+}
+
 func (*Git) Preflight(ctx context.Context, builder model.Builder, commit string) (model.SavedCheckout, error) {
 	ctx, release, err := checkoutlock.Acquire(ctx, builder)
 	if err != nil {

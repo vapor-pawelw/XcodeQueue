@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -160,6 +161,9 @@ func (r *run) execute() (bool, error) {
 		if w.slot == 0 {
 			return true, r.requeue(diag)
 		}
+		if errors.Is(err, checkoutlock.ErrUnverified) {
+			return false, w.quarantine(r.ctx, r.token, r.job.ID, err)
+		}
 		if slotErr := w.verifyIdleCheckout(r.ctx); slotErr != nil {
 			if r.cancelled() {
 				return false, r.requeue(r.cancelDiag())
@@ -191,6 +195,9 @@ func (r *run) execute() (bool, error) {
 		return false, r.finish(r.cancelEnd())
 	}
 
+	if err := w.verifySlotBinding(r.ctx); err != nil {
+		return false, r.finish(slotBindingFailed(err))
+	}
 	if e, ok := r.materialize(); !ok {
 		return false, r.finish(e)
 	}
@@ -242,6 +249,9 @@ func (r *run) materialize() (end, bool) {
 
 func (r *run) launch() end {
 	w := r.w
+	if err := w.verifySlotBinding(r.ctx); err != nil {
+		return slotBindingFailed(err)
+	}
 	spec := r.spec()
 	if r.job.Request.Isolated {
 		if err := verifySlotWorkingDirectory(spec); err != nil {
@@ -355,7 +365,7 @@ func (r *run) finish(e end) error {
 	case e.staged:
 		_ = r.record(ports.ActiveUpdate{Phase: model.PhaseRestoring})
 		if err := w.restore(r.ctx, r.job, *r.journal.SavedCheckout); err != nil {
-			safety = blocked(restoreDiag(r.builder(), *r.journal.SavedCheckout, err))
+			safety = checkoutFailure(r.builder(), r.journal.SavedCheckout, err)
 		}
 	}
 	if e.outcome == "" {
@@ -386,7 +396,11 @@ func (w *worker) restore(ctx context.Context, job model.Job, saved model.SavedCh
 	if f := w.opts().Checkpoint; f != nil {
 		f(ctx, job.ID, CheckpointRestore)
 	}
-	return w.deps().Checkout.Restore(ctx, w.builder(), job.Request.Source.Commit, saved)
+	builder := w.builder()
+	if err := w.deps().Checkout.Restore(ctx, builder, job.Request.Source.Commit, saved); err != nil {
+		return err
+	}
+	return checkoutlock.VerifyIdle(ctx, builder)
 }
 
 func (r *run) requeue(diag model.Diagnostic) error {
@@ -441,6 +455,27 @@ func (r *run) cancelEnd() end {
 		e.diag = &model.Diagnostic{Code: "worker_stopped", Message: "The queue worker stopped before the command was launched."}
 	}
 	return e
+}
+
+func slotBindingFailed(err error) end {
+	return end{outcome: model.OutcomeFailed, staged: true, diag: &model.Diagnostic{
+		Code: "slot_unverified", Message: err.Error(),
+	}}
+}
+
+func checkoutFailure(builder model.Builder, saved *model.SavedCheckout, err error) ports.SafetyResult {
+	if errors.Is(err, checkoutlock.ErrUnverified) {
+		safety := blocked(model.Diagnostic{
+			Code: "checkout_activity_unverified", Message: err.Error(),
+			Hint: "Wait for Git to finish or verify that its mutation has stopped, then run xq recover.",
+		})
+		safety.HoldPool = true
+		return safety
+	}
+	if saved != nil {
+		return blocked(restoreDiag(builder, *saved, err))
+	}
+	return blocked(model.Diagnostic{Code: "checkout_unverified", Message: err.Error()})
 }
 
 func blocked(d model.Diagnostic) ports.SafetyResult {

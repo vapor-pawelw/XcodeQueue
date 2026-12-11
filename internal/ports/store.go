@@ -102,9 +102,12 @@ type Store interface {
 // PoolStore contains the state transitions specific to a two-slot registration.
 type PoolStore interface {
 	AcquirePoolSetup(context.Context, model.MaintenanceLease) error
-	EnablePool(context.Context, model.Registration, string) error
+	EnablePool(context.Context, model.Registration, string, [model.PoolSize]model.WorktreeIdentity) error
 	ClaimSlot(context.Context, int, string, time.Time) (ClaimResult, error)
-	QuarantineSlot(context.Context, string, model.Diagnostic, time.Time) (model.Job, error)
+	QuarantineSlot(context.Context, string, SafetyResult, time.Time) (model.Job, error)
+	// LocalizeCheckoutBlock retains the slot's recovery evidence after the
+	// caller proves that both Git and the isolated job are quiescent.
+	LocalizeCheckoutBlock(context.Context, string, model.Diagnostic) error
 }
 
 type Admission struct {
@@ -139,4 +142,5 @@ type Completion struct {
 type SafetyResult struct {
 	CheckoutVerified bool
 	BlockReason      *model.Diagnostic
+	HoldPool         bool // A mutation may still be running outside the worker.
 }

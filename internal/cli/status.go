@@ -50,6 +50,7 @@ func toQueueStatus(snapshot model.QueueSnapshot, now time.Time) model.QueueStatu
 	}
 	if len(snapshot.Slots) == 0 {
 		status.ActiveJobID = model.ActiveJobReference(snapshot)
+		status.DispatchHeld = snapshot.DispatchHeld()
 	} else {
 		status.SchemaVersion = model.PoolStatusSchemaVersion
 		status.Builders, status.ActiveJobIDs, status.DispatchHeld = poolStatus(snapshot)
@@ -88,6 +89,12 @@ func toBuilderStatus(snapshot model.QueueSnapshot) model.BuilderStatus {
 	} else if snapshot.Block != nil {
 		builder.Health = model.BuilderBlocked
 		builder.BlockReason = &snapshot.Block.Diagnostic
+	} else if snapshot.DispatchHeld() {
+		builder.Health = model.BuilderBlocked
+		builder.BlockReason = &model.Diagnostic{
+			Code: "pool_setup", Message: "Builder pool setup holds dispatch.",
+			Hint: "Wait for setup to finish, or run xq recover after Git exits.",
+		}
 	}
 	return builder
 }

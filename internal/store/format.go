@@ -13,8 +13,8 @@ import (
 )
 
 // The on-disk format is versioned independently of the CLI status JSON.
-// Version 1 remains the encoding for a single builder. Version 2 adds
-// slot ownership and isolated job requests.
+// Version 1 encodes single-builder queues. Version 2 adds isolated jobs,
+// per-slot identity and ownership, and interrupted pool setup evidence.
 const (
 	StateFormat  = "xcodequeue-state"
 	StateVersion = 2
@@ -74,9 +74,10 @@ type stateDoc struct {
 }
 
 type slotDoc struct {
-	CheckoutVerified bool      `json:"checkout_verified"`
-	Active           *leaseDoc `json:"active,omitempty"`
-	Block            *blockDoc `json:"block,omitempty"`
+	Identity         model.WorktreeIdentity `json:"identity"`
+	CheckoutVerified bool                   `json:"checkout_verified"`
+	Active           *leaseDoc              `json:"active,omitempty"`
+	Block            *blockDoc              `json:"block,omitempty"`
 }
 
 type registrationDoc struct {
@@ -158,8 +159,9 @@ type processDoc struct {
 }
 
 type maintenanceDoc struct {
-	Token string     `json:"token"`
-	Owner processDoc `json:"owner"`
+	PoolSetupLock *model.FileIdentity `json:"pool_setup_lock,omitempty"`
+	Token         string              `json:"token"`
+	Owner         processDoc          `json:"owner"`
 }
 
 type blockDoc struct {
@@ -197,7 +199,8 @@ func encodeState(st *state) ([]byte, error) {
 		doc.Version = StateVersion
 		for _, slot := range s.Slots {
 			doc.Slots = append(doc.Slots, slotDoc{
-				CheckoutVerified: slot.CheckoutVerified, Active: leaseToDoc(slot.Active), Block: blockToDoc(slot.Block),
+				Identity: slot.Identity, CheckoutVerified: slot.CheckoutVerified,
+				Active: leaseToDoc(slot.Active), Block: blockToDoc(slot.Block),
 			})
 		}
 	} else {
@@ -205,6 +208,9 @@ func encodeState(st *state) ([]byte, error) {
 		doc.CheckoutVerified = slot.CheckoutVerified
 		doc.Active = leaseToDoc(slot.Active)
 		doc.Block = blockToDoc(slot.Block)
+		if hasPoolSetup(doc.Maintenance, doc.Block) {
+			doc.Version = StateVersion
+		}
 	}
 	for i := range s.Jobs {
 		doc.Jobs = append(doc.Jobs, jobToDoc(&s.Jobs[i]))
@@ -252,7 +258,16 @@ func decodeState(data []byte) (*state, error) {
 		return nil, corrupt("the state file has trailing data")
 	}
 
-	st := &state{revision: doc.Revision, nextSequence: doc.NextSequence, pool: doc.Version == StateVersion}
+	poolSetup := hasPoolSetup(doc.Maintenance, doc.Block)
+	for _, m := range []*maintenanceDoc{doc.Maintenance, blockMaintenance(doc.Block)} {
+		if m != nil && m.PoolSetupLock != nil && m.PoolSetupLock.Inode == 0 {
+			return nil, corrupt("pool setup requires a checkout lock identity")
+		}
+	}
+	if (doc.Version == StateVersion) != (doc.Slots != nil || poolSetup) {
+		return nil, corrupt("state version disagrees with pool ownership or setup evidence")
+	}
+	st := &state{revision: doc.Revision, nextSequence: doc.NextSequence, pool: doc.Slots != nil}
 	s := &st.snap
 	s.Registration = model.Registration{
 		Repository: model.Repository{
@@ -274,7 +289,8 @@ func decodeState(data []byte) (*state, error) {
 		}
 		for _, slot := range doc.Slots {
 			s.Slots = append(s.Slots, model.BuilderSlot{
-				CheckoutVerified: slot.CheckoutVerified, Active: leaseFromDoc(slot.Active), Block: blockFromDoc(slot.Block),
+				Identity: slot.Identity, CheckoutVerified: slot.CheckoutVerified,
+				Active: leaseFromDoc(slot.Active), Block: blockFromDoc(slot.Block),
 			})
 		}
 	} else {
@@ -441,14 +457,38 @@ func maintenanceToDoc(m *model.MaintenanceLease) *maintenanceDoc {
 	if m == nil {
 		return nil
 	}
-	return &maintenanceDoc{Token: m.Token, Owner: processDoc(m.Owner)}
+	d := &maintenanceDoc{Token: m.Token, Owner: processDoc(m.Owner)}
+	if m.PoolSetupLock.Inode != 0 {
+		d.PoolSetupLock = &m.PoolSetupLock
+	}
+	return d
 }
 
 func maintenanceFromDoc(d *maintenanceDoc) *model.MaintenanceLease {
 	if d == nil {
 		return nil
 	}
-	return &model.MaintenanceLease{Token: d.Token, Owner: model.ProcessIdentity(d.Owner)}
+	m := &model.MaintenanceLease{Token: d.Token, Owner: model.ProcessIdentity(d.Owner)}
+	if d.PoolSetupLock != nil {
+		m.PoolSetupLock = *d.PoolSetupLock
+	}
+	return m
+}
+
+func blockMaintenance(b *blockDoc) *maintenanceDoc {
+	if b == nil {
+		return nil
+	}
+	return b.Maintenance
+}
+
+func hasPoolSetup(m *maintenanceDoc, b *blockDoc) bool {
+	for _, lease := range []*maintenanceDoc{m, blockMaintenance(b)} {
+		if lease != nil && lease.PoolSetupLock != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func utcPtr(t *time.Time) *time.Time {

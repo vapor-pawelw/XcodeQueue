@@ -99,8 +99,9 @@ once the checkout and process state can be verified safe.
 ## Run parallel builds
 
 Enable the pool in a new repository with `xq init --builder-pool`. To upgrade
-an existing dedicated queue, run `xq pause`, wait for `ready_to_edit`, and run
-`xq init --builder-pool` followed by `xq resume`. The first worktree and its
+an existing dedicated queue, run `xq pause`, wait for `ready_to_edit` and
+the worker to exit, then run `xq init --builder-pool` followed by `xq resume`.
+If a worker still owns the queue, setup refuses and you can retry after it exits. The first worktree and its
 queue history, references, logs, pending jobs and pause setting carry over.
 The second linked worktree is a sibling with a `-2` suffix. The pool supports
 two slots and a dedicated registration. Use a pool-aware CLI and GUI after
@@ -136,8 +137,9 @@ exposes `builders` and `active_job_ids`. Individual job JSON stays at v1.
 Plain pause holds dispatch globally. When multiple jobs are active, pass
 `--if-active JOB` to `xq pause --abort` to target the intended job. A
 quarantined checkout with verified process termination can leave its peer
-available. Unverified process activity holds both slots until `xq recover`
-can verify the lease evidence. Do not edit builder worktrees until
+available. Unverified build or Git activity holds dispatch until it can be
+verified. If a surviving Git operation leaves checkout changes after it stops,
+`xq recover` preserves those changes and keeps the affected checkout blocked. Do not edit builder worktrees until
 `ready_to_edit` is true for the paused pool.
 
 Optional cleanup inventory entries named `slot-1` and `slot-2` let
