@@ -43,8 +43,9 @@ in parallel with 18 if its build target and test Mac are available.
 
 Start [20](20-gui-onboarding.md) and [21](21-numbered-job-references.md) in
 parallel from the integrated release. Start [22](22-job-presentation.md) after
-21 is accepted and merged. Exercise GUI onboarding and job presentation
-against the composed binary after integration.
+21 is accepted and merged. Start [23](23-bundled-cli-setup.md) after 20 and 21
+are accepted and merged. Exercise GUI onboarding, command-line installation
+and job presentation against the composed binary after integration.
 
 ## Assignment and integration protocol
 
