@@ -118,8 +118,11 @@ PATH for new terminal sessions. No `sudo`, nothing outside your home folder.
   `xq` first:
   - zsh: `.zshenv` (every zsh, including scripts and agent hooks) and `.zprofile`,
     which runs after macOS's `/etc/zprofile` has reordered PATH with `path_helper`.
-    `$ZDOTDIR` is honoured, including one set inside `~/.zshenv` (then zsh itself is
-    asked where `.zprofile` lives).
+    `$ZDOTDIR` is honoured, including one set inside `~/.zshenv`: then only the
+    explicit install or restore runs zsh (in the background, with a time limit) to
+    ask where `.zprofile` lives, and keeps the answer for that same `.zshenv`.
+    Status checks and the setup preview never run a shell or write anything; until
+    zsh has been asked, they describe that `.zprofile` instead of naming a path.
   - bash: the login file bash actually reads (the first readable of
     `~/.bash_profile`, `~/.bash_login`, `~/.profile`; a new `.bash_profile` only
     when none exists) and `~/.bashrc` for interactive non-login shells. The bash

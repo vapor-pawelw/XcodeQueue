@@ -58,7 +58,9 @@ public struct TerminalCommandStatus: Equatable, Sendable {
         /// Every startup file the shell reads for new sessions carries
         /// XcodeQueue's block, which puts the command folder first on PATH.
         case configured(files: [String])
-        /// These startup files still need the block.
+        /// These startup files still need the block. An entry may describe a
+        /// file instead of naming it when its location is not verified yet (a
+        /// `.zprofile` in a ZDOTDIR that `.zshenv` sets).
         case notConfigured(files: [String])
         /// A startup file that needs the block cannot be edited safely, such as
         /// a broken symbolic link. It is left as it is.
@@ -148,6 +150,8 @@ public struct TerminalCommandOutcome: Equatable, Sendable {
 ///   followed only to a regular file the user owns; anything else is reported.
 /// - Install and restore start real shells afterwards to check which `xq` they
 ///   find, so a later setting that changes PATH again is reported, not hidden.
+/// - Inspecting and planning never start a shell or write anything: a user's
+///   `.zshenv` is only ever run by the explicit install or restore action.
 public struct TerminalCommandInstaller: Sendable {
     public var home: URL
     /// The xq packaged in the app. `nil` when running outside the app bundle.
@@ -284,7 +288,12 @@ public struct TerminalCommandInstaller: Sendable {
                 return outcome
             }
         }
-        applyPath(&outcome)
+        // Only here, in the explicit action, is the user's .zshenv run to learn
+        // where it moves ZDOTDIR. The answer is kept in the record so later
+        // read-only inspections can use it without starting a shell.
+        let profileDirectory = await resolveProfileDirectory()
+        applyPath(&outcome, profileDirectory: profileDirectory)
+        rememberProfileDirectory(profileDirectory)
         outcome.status = inspect()
         if outcome.errors.isEmpty, outcome.status.command == .current {
             let issue = await checkNewShells()
@@ -307,13 +316,18 @@ public struct TerminalCommandInstaller: Sendable {
         try? writeRecord(hash: hash)
     }
 
-    private func applyPath(_ outcome: inout TerminalCommandOutcome) {
-        guard let files = startupFiles() else {
+    private func applyPath(_ outcome: inout TerminalCommandOutcome, profileDirectory: URL?) {
+        guard let locations = startupLocations(profileDirectory: profileDirectory) else {
             outcome.warnings.append("\(shell.name) is not configured automatically. Add ~/.local/bin to its PATH yourself, then open a new terminal.")
             return
         }
+        if let unresolved = locations.unresolved {
+            let reason = "zsh did not say where to find \(unresolved)."
+            outcome.conflict = outcome.conflict ?? reason
+            outcome.warnings.append("\(reason) Add ~/.local/bin to PATH there yourself.")
+        }
         var updated: [String] = [], current: [String] = []
-        for file in files {
+        for file in locations.files.map({ StartupFile(url: $0, state: state(of: $0)) }) {
             let name = display(file.url)
             switch file.state {
             case .current: current.append(name)
@@ -337,10 +351,15 @@ public struct TerminalCommandInstaller: Sendable {
 
     private struct Record: Codable {
         struct Check: Codable { var fingerprint: String; var issue: String? }
+        /// Where zsh looked for `.zprofile` after running a `.zshenv` that
+        /// mentions ZDOTDIR, valid only for the same `.zshenv`, shell and
+        /// starting ZDOTDIR (`key`).
+        struct ProfileDirectory: Codable { var key: String; var path: String }
         var path: String
         var sha256: String
         /// What new shells found after the last install or restore.
         var check: Check?
+        var profileDirectory: ProfileDirectory?
     }
     private struct InstallFailure: Error { var message: String }
 
@@ -369,7 +388,7 @@ public struct TerminalCommandInstaller: Sendable {
         var urls = [commandURL]
         switch shell {
         case .zsh:
-            let directories = Set((startupFileURLs() ?? []).map { $0.deletingLastPathComponent() } + [home])
+            let directories = Set((startupLocations()?.files ?? []).map { $0.deletingLastPathComponent() } + [home])
             for directory in directories.sorted(by: { $0.path < $1.path }) {
                 urls += [".zshenv", ".zprofile", ".zshrc", ".zlogin"].map { directory.appendingPathComponent($0) }
             }
@@ -479,36 +498,75 @@ public struct TerminalCommandInstaller: Sendable {
             + pathLines + [Self.endMarker]).joined(separator: "\n") + "\n"
     }
 
-    /// The files the shell reads for new sessions that need the block.
-    func startupFileURLs() -> [URL]? {
+    /// The startup files that need the block. `unresolved` describes a file
+    /// whose location is not known without running the user's `.zshenv`.
+    struct StartupLocations: Equatable {
+        var files: [URL]
+        var unresolved: String?
+    }
+
+    /// Read-only: never starts a shell. When `.zshenv` mentions ZDOTDIR, the
+    /// `.zprofile` folder comes from `profileDirectory` (found by `apply`) or
+    /// from the record of the last install for this same `.zshenv`; otherwise
+    /// it is reported as unresolved rather than guessed.
+    func startupLocations(profileDirectory: URL? = nil) -> StartupLocations? {
         switch shell {
         case .zsh:
-            var envDirectory = home
-            if let zdotdir = environment["ZDOTDIR"], zdotdir.hasPrefix("/") {
-                envDirectory = URL(fileURLWithPath: zdotdir, isDirectory: true)
-            }
+            let envDirectory = zshenvDirectory
             let zshenv = envDirectory.appendingPathComponent(".zshenv")
-            // `.zshenv` may itself move ZDOTDIR, and the login files follow it.
-            let profileDirectory = effectiveZDOTDIR(after: zshenv) ?? envDirectory
-            return [zshenv, profileDirectory.appendingPathComponent(".zprofile")]
+            guard let key = profileDirectoryKey() else {
+                // `.zshenv` cannot move ZDOTDIR, so the login files stay beside it.
+                return StartupLocations(files: [zshenv, envDirectory.appendingPathComponent(".zprofile")])
+            }
+            let known = profileDirectory?.path
+                ?? readRecord()?.profileDirectory.flatMap { $0.key == key ? $0.path : nil }
+            guard let known else {
+                return StartupLocations(
+                    files: [zshenv], unresolved: "the .zprofile in the ZDOTDIR that \(display(zshenv)) sets")
+            }
+            return StartupLocations(files: [
+                zshenv, URL(fileURLWithPath: known, isDirectory: true).appendingPathComponent(".zprofile")])
         case .bash:
             // Login shells (Terminal) read only the first readable of these;
             // interactive non-login shells read .bashrc.
             let login = [".bash_profile", ".bash_login", ".profile"].map { home.appendingPathComponent($0) }
             let target = login.first { access($0.path, R_OK) == 0 } ?? login[0]
-            return [target, home.appendingPathComponent(".bashrc")]
+            return StartupLocations(files: [target, home.appendingPathComponent(".bashrc")])
         case .unsupported: return nil
         }
     }
 
-    private func startupFiles() -> [StartupFile]? {
-        startupFileURLs()?.map { StartupFile(url: $0, state: state(of: $0)) }
+    private var zshenvDirectory: URL {
+        if let zdotdir = environment["ZDOTDIR"], zdotdir.hasPrefix("/") {
+            return URL(fileURLWithPath: zdotdir, isDirectory: true)
+        }
+        return home
+    }
+
+    /// Identifies a `.zshenv` that may move ZDOTDIR, together with what else
+    /// decides where it points. `nil` when `.zshenv` does not mention ZDOTDIR
+    /// (or is missing or unsafe, so it is not read or run).
+    private func profileDirectoryKey() -> String? {
+        let zshenv = zshenvDirectory.appendingPathComponent(".zshenv")
+        let text: String
+        switch state(of: zshenv) {
+        case .withoutBlock(let t), .stale(let t): text = t
+        case .current:
+            guard let t = try? String(contentsOf: zshenv, encoding: .utf8) else { return nil }
+            text = t
+        case .absent, .unsafe: return nil
+        }
+        guard text.contains("ZDOTDIR") else { return nil }
+        let parts = [home.path, zshenv.path, shellExecutable?.path ?? "", environment["ZDOTDIR"] ?? "", text]
+        return SHA256.hash(data: Data(parts.joined(separator: "\u{0}").utf8))
+            .map { String(format: "%02x", $0) }.joined()
     }
 
     private func pathSetup() -> TerminalCommandStatus.PathSetup {
-        guard let files = startupFiles() else { return .unsupportedShell(shell.name) }
+        guard let locations = startupLocations() else { return .unsupportedShell(shell.name) }
+        let files = locations.files.map { StartupFile(url: $0, state: state(of: $0)) }
         for file in files { if case .unsafe(let reason) = file.state { return .blocked(file: file.url.path, reason: reason) } }
-        let missing = files.filter { $0.state != .current }.map(\.url.path)
+        let missing = files.filter { $0.state != .current }.map(\.url.path) + (locations.unresolved.map { [$0] } ?? [])
         return missing.isEmpty ? .configured(files: files.map(\.url.path)) : .notConfigured(files: missing)
     }
 
@@ -606,43 +664,33 @@ public struct TerminalCommandInstaller: Sendable {
         return env
     }
 
-    /// Where zsh looks for `.zprofile` once `.zshenv` has run. Asked of zsh only
-    /// when `.zshenv` mentions ZDOTDIR, since otherwise it cannot change, and
-    /// remembered for the same `.zshenv` text.
-    private func effectiveZDOTDIR(after zshenv: URL) -> URL? {
-        guard let shellExecutable else { return nil }
-        let text: String
-        switch state(of: zshenv) {
-        case .withoutBlock(let t), .stale(let t): text = t
-        case .current:
-            guard let t = try? String(contentsOf: zshenv, encoding: .utf8) else { return nil }
-            text = t
-        case .absent, .unsafe: return nil
-        }
-        guard text.contains("ZDOTDIR") else { return nil }
-        let key = [home.path, zshenv.path, shellExecutable.path, environment["ZDOTDIR"] ?? "", text].joined(separator: "\u{0}")
-        if let cached = Self.zdotdirCache.value(for: key) { return cached.map { URL(fileURLWithPath: $0, isDirectory: true) } }
-        let output = Self.runShellBlocking(
+    /// Where zsh looks for `.zprofile` once `.zshenv` has run, asked of zsh
+    /// itself. Runs the user's `.zshenv`, so it is called only from `apply`,
+    /// only when `.zshenv` mentions ZDOTDIR, off the main thread and with a
+    /// time limit. `nil` when not needed or zsh gives no usable answer.
+    private func resolveProfileDirectory() async -> URL? {
+        guard shell == .zsh, let shellExecutable, profileDirectoryKey() != nil else { return nil }
+        guard let output = await Self.runShell(
             shellExecutable, ["-c", #"print -r -- "__XQ__${ZDOTDIR:-$HOME}""#],
-            environment: shellEnvironment, directory: home, timeout: 5)
-        guard let output else { return nil }   // not cached: try again next time
-        let value = Self.marked(output).flatMap { $0.hasPrefix("/") ? $0 : nil }
-        Self.zdotdirCache.set(value, for: key)
-        return value.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            environment: shellEnvironment, directory: home, timeout: 5),
+            let value = Self.marked(output), value.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: value, isDirectory: true)
     }
 
-    private final class Cache: @unchecked Sendable {
-        private let lock = NSLock()
-        private var values: [String: String?] = [:]
-        func value(for key: String) -> String?? { lock.lock(); defer { lock.unlock() }; return values[key] }
-        func set(_ value: String?, for key: String) { lock.lock(); values[key] = .some(value); lock.unlock() }
+    /// Keeps the answer for read-only inspections, keyed to `.zshenv` as it
+    /// is now (its XcodeQueue block does not touch ZDOTDIR).
+    private func rememberProfileDirectory(_ directory: URL?) {
+        guard var record = readRecord() else { return }
+        record.profileDirectory = profileDirectoryKey().flatMap { key in
+            directory.map { Record.ProfileDirectory(key: key, path: $0.path) }
+        }
+        try? writeRecord(record)
     }
-    private static let zdotdirCache = Cache()
 
     /// Starts the kinds of shell a user or agent gets and returns a sentence
     /// about the first one that does not find the installed command.
     func checkNewShells() async -> String? {
-        guard let shellExecutable, startupFileURLs() != nil else { return nil }
+        guard let shellExecutable else { return nil }
         let modes: [([String], String)] = switch shell {
         case .zsh: [(["-l", "-i"], "New Terminal windows (zsh)"), (["-l"], "New zsh login shells"),
                     ([], "zsh scripts and agent hooks")]

@@ -273,12 +273,62 @@ private struct Home {
 
     @Test func zshenvThatMovesZDOTDIRSendsTheLoginBlockThere() async throws {
         let h = try Home(); defer { h.cleanUp() }
-        try h.write("export ZDOTDIR=\"$HOME/.config/zsh\"\n", ".zshenv")
-        let outcome = await h.installer().apply()
+        let zshenv = "export ZDOTDIR=\"$HOME/.config/zsh\"\ntouch \"$HOME/SIDE_EFFECT\"\n"
+        try h.write(zshenv, ".zshenv")
+        let marker = h.home.appendingPathComponent("SIDE_EFFECT")
+        let profile = h.home.appendingPathComponent(".config/zsh/.zprofile").path
+
+        // Before setup the folder is not known without running .zshenv, so it
+        // is described, not guessed as ~/.zprofile.
+        #expect(h.installer().plan().actions.contains {
+            $0.contains("the .zprofile in the ZDOTDIR that ~/.zshenv sets") && !$0.contains("~/.zprofile")
+        })
+        #expect(!FileManager.default.fileExists(atPath: marker.path), "planning ran .zshenv")
+
+        let outcome = await h.installer().apply()   // the explicit action may run it
         #expect(outcome.isSuccess, "\(outcome)")
         #expect(h.blocks(".zshenv") == 1 && h.blocks(".config/zsh/.zprofile") == 1)
         #expect(h.read(".zprofile") == nil, "zsh would not read it")
         #expect(try h.shell("/bin/zsh", ["-l"], "xq") == "fake xq v1")
+
+        // Later inspections, as after a relaunch, use what setup found and run nothing.
+        try FileManager.default.removeItem(at: marker)
+        let status = h.installer().inspect()
+        #expect(status.isCurrent && status.needsRestore == false, "\(status)")
+        guard case .configured(let files) = status.path else { Issue.record("\(status.path)"); return }
+        #expect(files.contains(profile))
+        #expect(h.installer().plan().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: marker.path), "inspecting ran .zshenv")
+
+        // A changed .zshenv may point elsewhere: no longer claimed as verified
+        // until the explicit action asks zsh again.
+        try h.write(h.read(".zshenv")!.replacingOccurrences(of: ".config/zsh", with: ".zsh2"), ".zshenv")
+        let changed = h.installer().inspect()
+        #expect(changed.path == .notConfigured(files: ["the .zprofile in the ZDOTDIR that ~/.zshenv sets"]))
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        let again = await h.installer().apply()
+        #expect(again.isSuccess && again.status.isCurrent, "\(again)")
+        #expect(h.blocks(".zsh2/.zprofile") == 1 && h.blocks(".zshenv") == 1)
+    }
+
+    /// Inspection and planning run at launch and on refresh, on the main actor.
+    /// A `.zshenv` that only mentions ZDOTDIR must never be run by them.
+    @MainActor @Test func inspectingAndPlanningNeverRunTheUsersZshenv() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        try h.write("# ZDOTDIR is not set here\ntouch \"$HOME/SIDE_EFFECT\"\nsleep 30\n", ".zshenv")
+        let before = h.tree()
+        let started = Date()
+        let installer = h.installer()
+        let status = installer.inspect()
+        _ = installer.plan()
+        _ = installer.plan(for: status)
+        let model = TerminalCommandModel(installer: installer)
+        model.refresh()
+        #expect(Date().timeIntervalSince(started) < 5, "blocked on a shell")
+        #expect(h.tree() == before, "nothing written and .zshenv not run")
+        #expect(!FileManager.default.fileExists(atPath: h.home.appendingPathComponent("SIDE_EFFECT").path))
+        #expect(status.path == .notConfigured(files: [
+            h.home.appendingPathComponent(".zshenv").path, "the .zprofile in the ZDOTDIR that ~/.zshenv sets"]))
     }
 
     @Test func zdotdirAndBashStartupFileChoiceFollowTheShellsOwnRules() async throws {
