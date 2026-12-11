@@ -23,8 +23,34 @@ struct XQueueApp: App {
                 .frame(minWidth: 860, minHeight: 540)
                 .task { model.startPolling() }
         }
+        .commands { QueueRefreshCommands() }
         Settings {
             SettingsView(model: model, terminal: terminal)
         }
+    }
+}
+
+private struct QueueRefreshCommands: Commands {
+    @FocusedValue(\.queueForRefresh) private var model
+
+    var body: some Commands {
+        CommandGroup(after: .toolbar) {
+            Button("Refresh Queue") {
+                if let model { Task { await model.refresh() } }
+            }
+            .keyboardShortcut("r")
+            .disabled(model == nil)
+        }
+    }
+}
+
+private struct QueueRefreshKey: FocusedValueKey {
+    typealias Value = QueueViewModel
+}
+
+extension FocusedValues {
+    var queueForRefresh: QueueViewModel? {
+        get { self[QueueRefreshKey.self] }
+        set { self[QueueRefreshKey.self] = newValue }
     }
 }

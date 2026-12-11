@@ -152,7 +152,7 @@ private struct ChoosePage: View {
                     }
                     .padding(4)
                 }
-                GroupBox("Terminal") {
+                GroupBox("Terminal command") {
                     if setup.terminalStatus.isChoice {
                         Toggle(isOn: $setup.installTerminalCommand) { terminalLabel }
                             .accessibilityIdentifier("setup-terminal")
@@ -186,30 +186,36 @@ private struct ChoosePage: View {
     private var terminalLabel: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text("Use xq in Terminal")
-            TerminalStatusLine(status: setup.terminalStatus, selected: setup.installTerminalCommand)
+            TerminalStatusLine(status: setup.terminalStatus,
+                               text: setup.terminalStatus.choiceDetail(selected: setup.installTerminalCommand))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(4)
     }
 }
 
-private struct TerminalStatusLine: View {
+struct TerminalStatusLine: View {
     let status: TerminalCommandStatus
-    let selected: Bool
+    let text: String
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let detail = status.choiceDetail(selected: selected)
         switch status.command {
-        case .conflict:
-            Label(detail, systemImage: "exclamationmark.triangle.fill")
-                .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
-        case .current:
-            Label(detail, systemImage: status.isCurrent ? "checkmark.circle.fill" : "exclamationmark.circle")
-                .font(.caption).foregroundStyle(status.isCurrent ? .green : .orange)
-        default:
-            // A normal first install is a plain, optional step. No warning colour.
-            Text(detail).font(.caption).foregroundStyle(.secondary)
+        case .current where status.isCurrent:
+            label("checkmark.circle.fill", tint: .green)
+        case .conflict, .current:
+            label(NoticeLevel.warning.symbol, tint: NoticeLevel.warning.tint(in: colorScheme))
+        default: Text(text).font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    private func label(_ icon: String, tint: Color) -> some View {
+        Label {
+            Text(verbatim: text).textSelection(.enabled)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(tint).accessibilityHidden(true)
+        }
+        .font(.caption).foregroundStyle(.secondary)
     }
 }
 

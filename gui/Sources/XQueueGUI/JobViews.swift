@@ -38,23 +38,24 @@ struct JobRow: View {
             let fetchedAt = model.snapshot?.fetchedAt ?? context.date
             let now = model.connectionError == nil ? context.date : fetchedAt
             let timing = Display.sidebarTiming(for: job, fetchedAt: fetchedAt, now: now)
+            let metadata: HierarchicalShapeStyle = model.selectedJobID == job.id ? .primary : .secondary
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(job.title.headline).bold().lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 8)
-                    Text(timing).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(timing).font(.caption.monospacedDigit()).foregroundStyle(metadata)
                 }
                 HStack(spacing: 6) {
-                    if job.phase != .queued { StateBadge(job: job) }
+                    if job.phase != .queued && job.phase != .running { StateBadge(job: job) }
                     Text(job.reference).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
                     if job.showsSequence, let number = job.sequenceLabel {
-                        Text(number).font(.caption2).foregroundStyle(.tertiary)
+                        Text(number).font(.caption2)
                     }
-                    if let note = job.completionNote ?? job.title.detail {
+                    if let note = rowNote {
                         Text(note).font(.caption).lineLimit(1).truncationMode(.tail)
                     }
-                }.foregroundStyle(.secondary)
-                BranchCommit(job: job)
+                }.foregroundStyle(metadata)
+                BranchCommit(job: job, metadata: metadata)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Display.accessibilityLabel(for: job, timing: timing))
@@ -69,22 +70,28 @@ struct JobRow: View {
         }
         .padding(.vertical, 2)
     }
+
+    private var rowNote: String? {
+        if model.selectedJobID != job.id, let completion = job.completionNote { return completion }
+        return job.title.detail
+    }
 }
 
 /// Branch and short commit on one line. The branch truncates in the middle;
 /// the commit never does, so the pair stays recognizable in a narrow sidebar.
 struct BranchCommit: View {
     let job: Job
+    let metadata: HierarchicalShapeStyle
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
             Text(job.branchLabel).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(job.hasBranch ? .primary : .secondary)
-            Text(job.shortCommit).font(.caption.monospaced()).fixedSize().foregroundStyle(.secondary)
+                .foregroundStyle(job.hasBranch ? .primary : metadata)
+            Text(job.shortCommit).font(.caption.monospaced()).fixedSize()
         }
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(metadata)
     }
 }
 
@@ -111,7 +118,9 @@ struct CopyReferenceButton: View {
 struct StateBadge: View {
     let job: Job
     var body: some View {
-        Text(Display.label(for: job.state)).font(.caption2.weight(.semibold)).textCase(.uppercase)
+        let label = Display.label(for: job.state)
+        Text(label.prefix(1).uppercased() + label.dropFirst())
+            .font(.caption.weight(.medium)).foregroundStyle(.primary)
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(tint.opacity(0.2), in: RoundedRectangle(cornerRadius: 4))
     }
@@ -139,9 +148,7 @@ struct JobDetail: View {
             let now = model.connectionError == nil ? context.date : model.snapshot?.fetchedAt ?? context.date
             VStack(alignment: .leading, spacing: 10) {
                 summary(now: now)
-                if job.diagnostic != nil || !(job.assetDiagnostics ?? []).isEmpty {
-                    diagnostics
-                }
+                diagnostics
                 JobDetails(job: job)
                 Divider()
                 LogView(output: output, freshness: Display.freshness(of: job, now: now))
@@ -197,22 +204,26 @@ struct JobDetail: View {
             .compactMap { $0 }.joined(separator: " · ")
     }
 
+    @ViewBuilder
     private var diagnostics: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                if let diagnostic = job.diagnostic {
-                    DiagnosticView(title: diagnostic.code, message: diagnostic.message, hint: diagnostic.hint)
-                }
-                ForEach(job.assetDiagnostics ?? [], id: \.path) {
-                    DiagnosticView(title: $0.path, message: $0.message, hint: $0.hint)
-                }
+        let assets = job.assetDiagnostics ?? []
+        if let message = job.diagnostic?.message ?? assets.first?.message {
+            let primary = job.diagnostic.map { [$0.code, $0.message, $0.hint].compactMap { $0 }.joined(separator: "\n") }
+            let assetDetails = assets.map { asset in
+                [asset.path, asset.objectId, asset.code, asset.message, asset.hint].compactMap { $0 }.joined(separator: "\n")
             }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            let details = ([primary].compactMap { $0 } + assetDetails).joined(separator: "\n\n")
+            Notice(diagnosticLevel, title: message, details: details, detailsID: "job-diagnostic-details")
+                .accessibilityIdentifier("job-diagnostics")
         }
-        .frame(maxHeight: 76)
-        .background(.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
-        .accessibilityIdentifier("job-diagnostics")
+    }
+
+    private var diagnosticLevel: NoticeLevel {
+        switch job.state {
+        case .outcome(.failed): .failure
+        case .outcome(.timedOut), .phase(.queued), .phase(.stopping), .phase(.restoring): .warning
+        default: .information
+        }
     }
 }
 
@@ -234,7 +245,7 @@ private struct JobDetails: View {
             .frame(maxHeight: 112)
             .accessibilityIdentifier("job-details-fields")
         } label: {
-            Text("Job Details").accessibilityIdentifier("job-details")
+            Text("Job Details").font(.headline).accessibilityIdentifier("job-details")
         }
     }
 
@@ -247,23 +258,11 @@ private struct JobDetails: View {
     }
 }
 
-private struct DiagnosticView: View {
-    let title: String, message: String, hint: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(message).font(.callout.weight(.medium))
-            if let hint { Text(hint).font(.caption).foregroundStyle(.secondary) }
-            Text(title).font(.caption.monospaced()).foregroundStyle(.secondary)
-        }
-        .textSelection(.enabled)
-    }
-}
-
 private struct LogView: View {
     let output: JobOutput
     let freshness: OutputFreshness
     @State private var viewport: Viewport?
+    @Environment(\.colorScheme) private var colorScheme
 
     private struct Viewport: Equatable, Sendable {
         var size: CGSize
@@ -274,17 +273,14 @@ private struct LogView: View {
         ScrollViewReader { reader in
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
-                    if case .captured(_, let issue?) = output {
-                        Label("Last captured output", systemImage: "exclamationmark.circle")
-                            .font(.headline).help(issue)
-                    } else {
-                        Text("Captured output").font(.headline)
-                    }
+                    Text(outputTitle).font(.headline)
+                        .padding(.leading, 12)
+                        .help(refreshIssue ?? "")
                     Spacer(minLength: 0)
                     if case .captured(_, let issue) = output {
                         if issue == nil, case .stale(let age) = freshness {
                             Label("No new output for \(Display.duration(age))", systemImage: "clock")
-                                .font(.caption).foregroundStyle(.orange)
+                                .font(.caption).foregroundStyle(NoticeLevel.warning.tint(in: colorScheme))
                         }
                         if viewport?.atLatest == false {
                             Button("Jump to Latest") { reader.scrollTo("latest", anchor: .bottom) }
@@ -307,6 +303,15 @@ private struct LogView: View {
                 }
             }
         }
+    }
+
+    private var refreshIssue: String? {
+        if case .captured(_, let issue) = output { return issue }
+        return nil
+    }
+
+    private var outputTitle: String {
+        refreshIssue == nil ? "Captured output" : "Last captured output"
     }
 
     private func captured(_ text: String, reader: ScrollViewProxy) -> some View {

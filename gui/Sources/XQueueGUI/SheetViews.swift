@@ -51,11 +51,16 @@ struct SettingsView: View {
                     }
                 }
             }
-            Section("Repository") {
+            Section {
                 RepositoryField(path: $draft.repositoryPath)
+            } header: {
+                Text("Repository or worktree")
+            } footer: {
+                Text("Save to switch the queue this app displays.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                Text(terminal.summary).font(.callout).foregroundStyle(.secondary)
+                TerminalStatusLine(status: terminal.status, text: terminal.summary)
                 if terminal.status.canRepair {
                     Button(terminal.actionTitle) {
                         Task { await terminal.install() }
@@ -71,7 +76,7 @@ struct SettingsView: View {
             } header: {
                 Text("Terminal command")
             } footer: {
-                Text("Installs xq for new Terminal windows and agent hooks. The app keeps using its own xq either way.")
+                Text("Installing or repairing xq for Terminal applies when clicked. XcodeQueue uses its own copy.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {

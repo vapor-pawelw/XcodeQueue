@@ -220,6 +220,8 @@ also verifies the real home folder was not touched.
 
 ## Behavior notes
 
+- The queue polls automatically. Use **View > Refresh Queue** or Command-R
+  for an immediate read.
 - "Safe to edit" appears only when `ready_to_edit` is true. Stopping, restoring,
   a blocked builder and "paused but not yet verified" are shown separately, and a
   blocked builder always wins.
