@@ -166,7 +166,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		if cmd.request.Isolated && len(snapshot.Slots) == 0 {
 			return errors.New("--isolated requires a builder pool; see xq init --builder-pool")
 		}
-		return c.submit(ctx, q, snapshot, loc, cmd.request, stdout, stderr)
+		return c.submit(ctx, q, snapshot, loc, cmd, stdout, stderr)
 	case "status":
 		if job == nil || !cmd.json {
 			c.inspectSlots(ctx, &snapshot)
@@ -185,7 +185,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 			return err
 		}
 		if err := c.worker.Activate(ctx, q.reg); err != nil {
-			fmt.Fprintf(stderr, "Queue resumed. Worker activation failed: %v. Retry with xq resume.\n", err)
+			return fmt.Errorf("queue was resumed. Worker activation failed: %w. Retry with xq resume", err)
 		}
 		_, err := fmt.Fprintln(stdout, "Queue resumed.")
 		return err

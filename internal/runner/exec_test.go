@@ -69,7 +69,7 @@ func helperRunner(t *testing.T, stateDir string) *Runner {
 		Process:    process.New(process.Options{GracePeriod: time.Second, TermPeriod: time.Second, KillPeriod: time.Second}),
 		Spawner: ExecSpawner{
 			Command: func(model.Registration) (string, []string, error) {
-				return os.Args[0], []string{"-test.run=^TestHelperProcess$"}, nil
+				return os.Args[0], []string{"-test.run=^TestHelperProcess$", "--"}, nil
 			},
 			Env: append(os.Environ(), helperEnv+"=worker"),
 		},
@@ -93,7 +93,11 @@ func TestHelperProcess(t *testing.T) {
 	case "worker":
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 		defer stop()
-		if err := r.Serve(ctx, dir); err != nil {
+		serve := r.Serve
+		if os.Args[len(os.Args)-1] == InheritWorkerLockFlag {
+			serve = r.ServeInherited
+		}
+		if err := serve(ctx, dir); err != nil {
 			t.Fatal(err)
 		}
 	case "submitter":

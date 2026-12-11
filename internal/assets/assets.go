@@ -56,7 +56,9 @@ func (Materializer) Materialize(ctx context.Context, request ports.AssetRequest)
 		err := materialize(ctx, root, cachePath, pointer, buffer)
 		switch {
 		case err == nil:
-			continue
+			if request.Materialized != nil {
+				request.Materialized[pointer.path] = model.LFSPayload{ObjectID: pointer.oid, Size: pointer.size}
+			}
 		case errors.Is(err, errCacheMissing), errors.Is(err, errCacheInvalid):
 			diagnostic := model.AssetDiagnostic{Path: pointer.path, ObjectID: pointer.oid}
 			if errors.Is(err, errCacheMissing) {

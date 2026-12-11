@@ -1,0 +1,300 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+)
+
+type lockHandoffSpawner struct {
+	start func(context.Context, *workerLock) error
+}
+
+func (s lockHandoffSpawner) Spawn(context.Context, model.Registration) (<-chan error, error) {
+	panic("state upgrade must hand off its worker lock")
+}
+
+func (s lockHandoffSpawner) spawnWithLock(ctx context.Context, _ model.Registration, lock, _ *workerLock) error {
+	return s.start(ctx, lock)
+}
+
+func TestStateUpgradeHoldsActualWorkerLockThroughSpawn(t *testing.T) {
+	h := newHarness(t)
+	assertLocked := func() {
+		t.Helper()
+		lock, acquired, err := tryLock(h.dir)
+		lock.release()
+		if err != nil || acquired {
+			t.Fatalf("another worker could acquire the lock: acquired=%t, err=%v", acquired, err)
+		}
+	}
+	var inherited *os.File
+	defer func() {
+		if inherited != nil {
+			inherited.Close()
+		}
+	}()
+	written := false
+	h.r.deps.Spawner = lockHandoffSpawner{start: func(_ context.Context, lock *workerLock) error {
+		if !written {
+			t.Fatal("handoff started before the state write")
+		}
+		assertLocked()
+		fd, err := syscall.Dup(int(lock.f.Fd()))
+		if err != nil {
+			return err
+		}
+		inherited = os.NewFile(uintptr(fd), "worker child")
+		return nil
+	}}
+	activationErr, writeErr := h.r.UpgradeState(t.Context(), h.reg, func(context.Context) error {
+		assertLocked()
+		written = true
+		return nil
+	})
+	if activationErr != nil || writeErr != nil || inherited == nil {
+		t.Fatalf("state upgrade: %v, %v, inherited=%v", activationErr, writeErr, inherited)
+	}
+	assertLocked()
+	inherited.Close()
+	inherited = nil
+	if held, err := lockHeld(h.dir); err != nil || held {
+		t.Fatalf("closing the inherited reference did not release ownership: held=%t, err=%v", held, err)
+	}
+}
+
+// The fake builder keeps the standard journal assertions for the test job.
+type snapshotHandoffCheckout struct{ ports.Checkout }
+
+func (c snapshotHandoffCheckout) PreflightSnapshot(ctx context.Context, b model.Builder, src model.Source) (model.SavedCheckout, error) {
+	return c.Preflight(ctx, b, src.Commit)
+}
+
+func (c snapshotHandoffCheckout) StageSnapshot(ctx context.Context, b model.Builder, src model.Source, saved model.SavedCheckout) error {
+	return c.Stage(ctx, b, src.Commit, saved)
+}
+
+func (c snapshotHandoffCheckout) RestoreSnapshot(ctx context.Context, b model.Builder, commit string, saved model.SavedCheckout) error {
+	return c.Restore(ctx, b, commit, saved)
+}
+
+func (snapshotHandoffCheckout) VerifySnapshot(context.Context, model.Builder, string, map[string]model.LFSPayload) error {
+	return nil
+}
+
+func prepareSnapshotHandoff(t *testing.T, h *harness) func(context.Context) error {
+	t.Helper()
+	h.r.deps.Checkout = snapshotHandoffCheckout{h.co}
+	source := t.TempDir()
+	return func(context.Context) error {
+		h.enqueue("snapshot", func(req *model.JobRequest) {
+			req.SourceMode = model.SourceSnapshot
+			req.Source.Worktree = source
+		})
+		return nil
+	}
+}
+
+func TestActivationObservesStartupBeforeHandoffIsReady(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.IdleTimeout = time.Second })
+	write := prepareSnapshotHandoff(t, h)
+	started, allowReady := make(chan struct{}), make(chan struct{})
+	h.r.deps.Spawner = lockHandoffSpawner{start: func(ctx context.Context, lock *workerLock) error {
+		close(started)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-allowReady:
+		}
+		fd, err := syscall.Dup(int(lock.f.Fd()))
+		if err != nil {
+			return err
+		}
+		inherited := &workerLock{f: os.NewFile(uintptr(fd), "worker child")}
+		h.spawns.Add(1)
+		h.wg.Add(1)
+		go func() {
+			defer h.wg.Done()
+			if err := h.r.serve(h.ctx, h.dir, inherited, nil); err != nil && h.ctx.Err() == nil {
+				h.errs <- err
+			}
+		}()
+		return nil
+	}}
+	finished := make(chan error, 1)
+	go func() {
+		activationErr, writeErr := h.r.UpgradeState(h.ctx, h.reg, write)
+		finished <- errors.Join(activationErr, writeErr)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("snapshot handoff did not start")
+	}
+	if job := h.job("snapshot"); job.Phase != model.PhaseQueued {
+		t.Fatalf("admission did not remain queued before readiness: %+v", job)
+	}
+
+	// A lock probe alone would return success here, even though no child
+	// is ready and the upgrade still owns the worker lock.
+	short, cancel := context.WithTimeout(h.ctx, 25*time.Millisecond)
+	defer cancel()
+	err := h.r.Activate(short, h.reg)
+	if !errors.Is(err, ports.ErrWorkerUnavailable) || !strings.Contains(err.Error(), "worker startup") {
+		t.Fatalf("concurrent activation before readiness: %v", err)
+	}
+	waiting := make(chan error, 1)
+	go func() { waiting <- h.r.Activate(h.ctx, h.reg) }()
+	close(allowReady)
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-waiting; err != nil {
+		t.Fatalf("concurrent activation after readiness: %v", err)
+	}
+	if job := h.waitTerminal("snapshot"); job.Outcome != model.OutcomeSucceeded || h.proc.launches() != 1 {
+		t.Fatalf("handoff job %+v, launches %d", job, h.proc.launches())
+	}
+}
+
+func TestFailedHandoffYieldsOwnershipForResume(t *testing.T) {
+	for _, mode := range []string{"exit", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t, func(o *Options) { o.ActivateTimeout = 400 * time.Millisecond })
+			write := prepareSnapshotHandoff(t, h)
+			if _, err := h.store.Pause(h.ctx, false, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.r.deps.Spawner = ExecSpawner{
+				Command: func(model.Registration) (string, []string, error) {
+					return exe, []string{"-test.run=^TestStartupFixtureProcess$", "--"}, nil
+				},
+				Env: append(os.Environ(), "XQ_TEST_STARTUP_FIXTURE="+mode),
+			}
+			activationErr, writeErr := h.r.UpgradeState(h.ctx, h.reg, write)
+			if writeErr != nil || activationErr == nil || !strings.Contains(activationErr.Error(), "did not acknowledge startup") {
+				t.Fatalf("state upgrade: %v, %v", activationErr, writeErr)
+			}
+			for _, name := range []string{workerLockName, startupLockName} {
+				lock, acquired, err := tryNamedLock(h.dir, name)
+				lock.release()
+				if err != nil || !acquired {
+					t.Fatalf("failed child still owns %s: acquired=%t, err=%v", name, acquired, err)
+				}
+			}
+			if job := h.job("snapshot"); job.Phase != model.PhaseQueued || !h.repo.pinned(job.ID) {
+				t.Fatalf("failed startup lost the queued job or pin: %+v", job)
+			}
+			h.r.deps.Spawner = h
+			if err := h.store.Resume(h.ctx); err != nil {
+				t.Fatal(err)
+			}
+			h.activate()
+			h.activate()
+			if job := h.waitTerminal("snapshot"); job.Outcome != model.OutcomeSucceeded || h.proc.launches() != 1 {
+				t.Fatalf("resume job %+v, launches %d", job, h.proc.launches())
+			}
+			h.waitWorkers()
+			if h.repo.pinned("snapshot") {
+				t.Fatal("terminal job kept the pin")
+			}
+		})
+	}
+}
+
+func TestAcknowledgedHandoffWorkerOutlivesActivationContext(t *testing.T) {
+	h := newHarness(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.r.deps.Spawner = ExecSpawner{
+		Command: func(model.Registration) (string, []string, error) {
+			return exe, []string{"-test.run=^TestStartupFixtureProcess$", "--"}, nil
+		},
+		Env: append(os.Environ(), "XQ_TEST_STARTUP_FIXTURE=ready"),
+	}
+	done := filepath.Join(h.dir, "finish-startup-fixture")
+	t.Cleanup(func() {
+		if err := os.WriteFile(done, nil, 0o600); err != nil {
+			t.Error(err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if held, err := lockHeld(h.dir); err == nil && !held {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Error("startup fixture did not release its worker lock")
+	})
+	ctx, cancel := context.WithCancel(h.ctx)
+	if err := h.r.Activate(ctx, h.reg); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	cancel()
+	deadline := time.Now().Add(time.Second)
+	for {
+		_, err := os.Stat(filepath.Join(h.dir, "startup-fixture-dispatching"))
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("worker never received dispatch permission: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if held, err := lockHeld(h.dir); err != nil || !held {
+		t.Fatalf("cancelled activation terminated the authorized worker: held=%t, err=%v", held, err)
+	}
+}
+
+func TestStartupFixtureProcess(_ *testing.T) {
+	switch os.Getenv("XQ_TEST_STARTUP_FIXTURE") {
+	case "exit":
+		os.Exit(42)
+	case "timeout":
+		// Inherited descriptors stay open until the starter cancels
+		// this child. It never grants itself permission to dispatch.
+		time.Sleep(time.Minute)
+		os.Exit(43)
+	case "ready":
+		ready := os.NewFile(inheritedReadyFD, "fixture readiness")
+		permit := os.NewFile(inheritedPermitFD, "fixture permission")
+		startup := os.NewFile(inheritedStartupFD, "fixture startup lock")
+		if _, err := ready.Write([]byte{workerReady}); err != nil {
+			os.Exit(44)
+		}
+		ready.Close()
+		var grant [1]byte
+		if _, err := io.ReadFull(permit, grant[:]); err != nil || grant[0] != workerPermit {
+			os.Exit(45)
+		}
+		permit.Close()
+		startup.Close()
+		if err := os.WriteFile("startup-fixture-dispatching", nil, 0o600); err != nil {
+			os.Exit(46)
+		}
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			if _, err := os.Stat("finish-startup-fixture"); err == nil {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		os.Exit(47)
+	}
+}

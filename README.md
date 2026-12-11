@@ -82,6 +82,61 @@ Share the reference, repository, and selected commit with the submitting
 agent so it can check the same job. The CLI also accepts the exact opaque IDs
 printed by older versions. A client timeout from `xq wait` leaves the job
 with the queue.
+
+### Build current worktree edits
+
+Use `--snapshot` to queue the bytes currently on disk for Git-indexed files.
+A staged new file is included. When a file has both staged and unstaged edits,
+the working file supplies the bytes. A file missing from disk or removed from
+the index is excluded. The branch and staging area keep their current state.
+
+```sh
+xq run --snapshot -- xcodebuild -scheme 'App Tests' test
+xq run --snapshot --include 'App/Local Fixture.json' -- ./scripts/run-tests
+```
+
+Repeat `--include PATH` for individual nonignored untracked files or symlinks.
+Use literal paths relative to the worktree root, even when submitting from a
+subdirectory. Ignored files and unselected untracked files stay out of the
+snapshot. The queue pins a synthetic child of the submitting `HEAD` with
+XcodeQueue as its author and reports the snapshot commit. Keep the same
+`HEAD`, source bytes and command when retrying with the same request ID.
+Later edits leave an admitted job's source unchanged. Finish editing the
+task worktree before submission so capture can verify a stable set of bytes,
+paths and Git refs.
+
+Snapshot submissions require a task worktree separate from every registered
+builder. Snapshot capture refuses sparse index entries, conflicts, populated
+or changed submodules, unsupported checkout conversions, and Git ref
+backends other than the files backend. The worker isolates snapshot checkout
+from external Git filters and checks the final tree after LFS preflight.
+It verifies ordinary files and unselected LFS pointers against the Git tree
+and selected materialized assets against their pinned payload digests. It
+also checks that tracked paths removed by the snapshot are still absent.
+Commit new or changed LFS inputs and submit with the default `xq run`
+workflow.
+
+Ordinary HEAD submissions keep the existing single-builder or pool format.
+The first snapshot upgrades the queue to v3 while holding the existing worker
+lock and hands the lock to the upgraded worker. Finish all in-flight
+submissions from older clients before upgrading. An older client can pin
+a commit just before the format changes and leave the pin behind when it
+can no longer read the queue to reconcile admission. XcodeQueue preserves
+those refs for inspection.
+
+If a worker still owns the queue, use the upgraded `xq pause`, let active jobs
+finish or cancel them through `xq cancel`, and wait for the worker to exit
+before retrying the snapshot. A paused worker continues enforcing queued wait deadlines. If a
+lease or builder block remains after the worker exits, use the upgraded
+`xq recover` before retrying. Resume with the upgraded `xq resume` when
+ready to dispatch. Older clients reject v3 even for status requests.
+Concurrent activation waits for worker startup to finish and reports an
+error if the wait expires. If admission succeeds but worker startup fails,
+keep the job reference and run the upgraded `xq resume`.
+For an uncertain admission, retry with the same request ID and snapshot inputs.
+
+### Queue controls
+
 `--wait-timeout` caps the time spent queued. A running worker records the
 expired job even while another job holds the builder. If a builder block has
 stopped the worker, it checks waiting deadlines when dispatch resumes.
@@ -105,7 +160,8 @@ If a worker still owns the queue, setup refuses and you can retry after it exits
 queue history, references, logs, pending jobs and pause setting carry over.
 The second linked worktree is a sibling with a `-2` suffix. The pool supports
 two slots and a dedicated registration. Use a pool-aware CLI and GUI after
-upgrading. The pool state is version 2 and older CLIs refuse to open it.
+upgrading. A pool uses state version 2 until a snapshot requires version 3.
+Older CLIs refuse to open versions they cannot read.
 
 The worker claims jobs in FIFO order. An ordinary `xq run` has the pool to
 itself, including staging and restoration. An exclusive job at the queue

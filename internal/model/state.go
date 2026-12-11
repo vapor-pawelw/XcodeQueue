@@ -123,3 +123,37 @@ func (s QueueSnapshot) CanDispatch() bool {
 	}
 	return false
 }
+
+// HasSnapshots reports whether this queue has admitted a snapshot request.
+func (s QueueSnapshot) HasSnapshots() bool {
+	for _, job := range s.Jobs {
+		if job.Request.SourceMode == SourceSnapshot {
+			return true
+		}
+	}
+	return false
+}
+
+func (s QueueSnapshot) IsBuilderWorktree(path string) bool {
+	if path == s.Registration.Builder.Path {
+		return true
+	}
+	for i := 1; i < len(s.Slots); i++ {
+		if path == s.Registration.PoolBuilder(i).Path {
+			return true
+		}
+	}
+	return false
+}
+
+func (s QueueSnapshot) CanUpgradeState() bool {
+	if s.Maintenance != nil {
+		return false
+	}
+	for _, slot := range s.BuilderSlots() {
+		if slot.Active != nil || slot.Block != nil {
+			return false
+		}
+	}
+	return true
+}

@@ -614,6 +614,26 @@ func TestFinalizeRecordsResultAndBlock(t *testing.T) {
 	}
 }
 
+func TestFirstSnapshotRechecksMaintenanceBeforeFormatWrite(t *testing.T) {
+	ctx := t.Context()
+	s := newStore(t, model.BuilderDedicated)
+	if _, err := s.Pause(ctx, false, at(0)); err != nil {
+		t.Fatal(err)
+	}
+	lease := model.MaintenanceLease{Token: "m-1", Owner: model.ProcessIdentity{PID: 77, GroupID: 77, StartID: "s"}}
+	if err := s.AcquireMaintenance(ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(t, s.StatePath())
+	req := request("build")
+	req.SourceMode = model.SourceSnapshot
+	_, err := s.Enqueue(ctx, "job-01", req, at(1))
+	wantErr(t, err, ports.ErrStateUpgradeBusy)
+	if got := readFile(t, s.StatePath()); !reflect.DeepEqual(got, before) {
+		t.Fatal("snapshot refusal modified the state held for maintenance")
+	}
+}
+
 func TestMaintenanceAdmission(t *testing.T) {
 	ctx := context.Background()
 	owner := model.ProcessIdentity{PID: 77, GroupID: 77, StartID: "s"}

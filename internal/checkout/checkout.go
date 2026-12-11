@@ -27,27 +27,42 @@ func (*Git) VerifyIdentity(ctx context.Context, builder model.Builder) error {
 }
 
 func (*Git) Preflight(ctx context.Context, builder model.Builder, commit string) (model.SavedCheckout, error) {
+	return preflight(ctx, builder, commit, false)
+}
+
+func preflight(ctx context.Context, builder model.Builder, commit string, snapshot bool) (model.SavedCheckout, error) {
 	ctx, release, err := checkoutlock.Acquire(ctx, builder)
 	if err != nil {
 		return model.SavedCheckout{}, err
 	}
 	defer release()
-	_, saved, err := prepare(ctx, builder, commit)
+	_, saved, cleanup, err := prepare(ctx, builder, commit, snapshot)
+	defer cleanup()
 	return saved, err
 }
 
 func (*Git) Stage(ctx context.Context, builder model.Builder, commit string, saved model.SavedCheckout) error {
+	return stage(ctx, builder, commit, saved, false)
+}
+
+func stage(ctx context.Context, builder model.Builder, commit string, saved model.SavedCheckout, snapshot bool) error {
 	ctx, release, err := checkoutlock.Acquire(ctx, builder)
 	if err != nil {
 		return err
 	}
 	defer release()
-	worktree, current, err := prepare(ctx, builder, commit)
+	worktree, current, cleanup, err := prepare(ctx, builder, commit, snapshot)
+	defer cleanup()
 	if err != nil {
 		return err
 	}
 	if current != saved {
 		return unsafe(builder, fmt.Errorf("checkout changed since preflight (expected %s, found %s)", describe(saved), describe(current)))
+	}
+	if snapshot {
+		if err := worktree.verifyPathsBeingReplaced(ctx, current.Commit, commit); err != nil {
+			return preflightError(builder, err)
+		}
 	}
 
 	if err := worktree.switchTo(ctx, model.SavedCheckout{Commit: commit}); err != nil {
@@ -60,43 +75,50 @@ func (*Git) Stage(ctx context.Context, builder model.Builder, commit string, sav
 }
 
 func (*Git) Restore(ctx context.Context, builder model.Builder, commit string, saved model.SavedCheckout) error {
-	ctx, release, err := checkoutlock.Acquire(ctx, builder)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := restore(ctx, builder, commit, saved); err != nil {
+	if err := restore(ctx, builder, commit, saved, false); err != nil {
 		return unsafe(builder, err)
 	}
 	return nil
 }
 
-func prepare(ctx context.Context, builder model.Builder, commit string) (worktree, model.SavedCheckout, error) {
+func prepare(ctx context.Context, builder model.Builder, commit string, snapshot bool) (worktree, model.SavedCheckout, func(), error) {
+	cleanup := func() {}
 	tree, err := openWorktree(ctx, builder)
 	if err != nil {
-		return "", model.SavedCheckout{}, unsafe(builder, err)
+		return worktree{}, model.SavedCheckout{}, cleanup, unsafe(builder, err)
 	}
 	if err := tree.verifyCommit(ctx, commit); err != nil {
-		return "", model.SavedCheckout{}, unsafe(builder, err)
+		return worktree{}, model.SavedCheckout{}, cleanup, unsafe(builder, err)
 	}
 	current, err := tree.head(ctx)
 	if err != nil {
-		return "", model.SavedCheckout{}, unsafe(builder, err)
+		return worktree{}, model.SavedCheckout{}, cleanup, unsafe(builder, err)
+	}
+	if snapshot {
+		tree, cleanup, err = tree.rawView(ctx, current)
+		if err != nil {
+			return worktree{}, model.SavedCheckout{}, cleanup, unsafe(builder, err)
+		}
 	}
 	index, err := tree.cleanIndex(ctx)
 	if err != nil {
-		return "", model.SavedCheckout{}, preflightError(builder, err)
+		return worktree{}, model.SavedCheckout{}, cleanup, preflightError(builder, err)
 	}
 	if err := tree.checkCollisions(ctx, index, current.Commit, commit); err != nil {
-		return "", model.SavedCheckout{}, preflightError(builder, err)
+		return worktree{}, model.SavedCheckout{}, cleanup, preflightError(builder, err)
 	}
-	return tree, current, nil
+	return tree, current, cleanup, nil
 }
 
-func restore(ctx context.Context, builder model.Builder, commit string, saved model.SavedCheckout) error {
+func restore(ctx context.Context, builder model.Builder, commit string, saved model.SavedCheckout, snapshot bool) error {
 	if !validCommit(commit) || !validCommit(saved.Commit) {
 		return fmt.Errorf("expected full commit IDs for staged and original checkouts")
 	}
+	ctx, release, err := checkoutlock.Acquire(ctx, builder)
+	if err != nil {
+		return err
+	}
+	defer release()
 	tree, err := openWorktree(ctx, builder)
 	if err != nil {
 		return err
@@ -122,6 +144,18 @@ func restore(ctx context.Context, builder model.Builder, commit string, saved mo
 	if current != saved && current != staged {
 		return fmt.Errorf("unexpected checkout %s (expected %s or %s)", describe(current), describe(staged), describe(saved))
 	}
+	realTree := tree
+	if snapshot {
+		if err := tree.checkBranchOwner(ctx, saved.BranchRef); err != nil {
+			return err
+		}
+		var cleanup func()
+		tree, cleanup, err = tree.rawView(ctx, saved)
+		defer cleanup()
+		if err != nil {
+			return err
+		}
+	}
 	index, err := tree.cleanIndex(ctx)
 	if errors.Is(err, errConflict) && current == staged {
 		if normalizeErr := tree.restoreAssetPointers(ctx, commit); normalizeErr != nil {
@@ -144,6 +178,15 @@ func restore(ctx context.Context, builder model.Builder, commit string, saved mo
 	if err := tree.switchTo(ctx, saved); err != nil {
 		return fmt.Errorf("restore %s: %w", describe(saved), err)
 	}
+	if snapshot {
+		actual, err := realTree.head(ctx)
+		if err != nil {
+			return err
+		}
+		if actual != saved {
+			return fmt.Errorf("restore point changed: expected %s, found %s", describe(saved), describe(actual))
+		}
+	}
 	return tree.verify(ctx, saved)
 }
 
@@ -163,11 +206,12 @@ func (tree worktree) restoreAssetPointers(ctx context.Context, commit string) er
 	if len(paths) == 0 {
 		return nil
 	}
-	commonDir, err := tree.gitPath(ctx, "--path-format=absolute", "--git-common-dir")
+	realTree := worktree{path: tree.path}
+	commonDir, err := realTree.gitPath(ctx, "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return err
 	}
-	return assets.RestorePointers(ctx, string(tree), commonDir, commit, paths)
+	return assets.RestorePointers(ctx, tree.path, commonDir, commit, paths)
 }
 
 func describe(saved model.SavedCheckout) string {

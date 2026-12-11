@@ -10,6 +10,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"xcodequeue/internal/worktreeid"
 )
 
 var errConflict = errors.New("checkout conflict")
@@ -35,6 +37,11 @@ func (tree worktree) cleanIndex(ctx context.Context) (indexPaths, error) {
 			paths[dir] = true
 		}
 	}
+	if len(tree.env) != 0 {
+		if err := tree.verifySnapshotIndex(ctx, "HEAD"); err != nil {
+			return nil, err
+		}
+	}
 	status, err := tree.trackedStatus(ctx)
 	if err != nil {
 		return nil, err
@@ -46,7 +53,13 @@ func (tree worktree) cleanIndex(ctx context.Context) (indexPaths, error) {
 }
 
 func (tree worktree) trackedStatus(ctx context.Context) ([]byte, error) {
-	return tree.run(ctx, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none")
+	submodules := "--ignore-submodules=none"
+	if len(tree.env) != 0 {
+		// Snapshot verification checks gitlinks directly. Avoid running Git
+		// with a nested repository's independent configuration.
+		submodules = "--ignore-submodules=all"
+	}
+	return tree.run(ctx, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", submodules)
 }
 
 func (tree worktree) checkCollisions(ctx context.Context, index indexPaths, from, to string) error {
@@ -55,7 +68,7 @@ func (tree worktree) checkCollisions(ctx context.Context, index indexPaths, from
 	if err != nil {
 		return err
 	}
-	probe := collisionProbe{root: string(tree), index: index, directories: make(map[string]bool)}
+	probe := collisionProbe{root: tree.path, index: index, directories: make(map[string]bool), snapshot: len(tree.env) != 0}
 	fields := nulFields(diff)
 	if len(fields)%2 != 0 {
 		return fmt.Errorf("unexpected Git tree diff")
@@ -86,6 +99,7 @@ type collisionProbe struct {
 	root        string
 	index       indexPaths
 	directories map[string]bool
+	snapshot    bool
 }
 
 func (probe collisionProbe) checkSubmodule(name string) error {
@@ -115,13 +129,17 @@ func (probe collisionProbe) checkTarget(ctx context.Context, name string) error 
 	if err != nil {
 		return err
 	}
-	if _, tracked := probe.index[name]; !tracked {
+	trackedPath, err := probe.trackedPath(name, info)
+	if err != nil {
+		return err
+	}
+	if trackedPath == "" {
 		return untrackedCollision(name)
 	}
 	if !info.IsDir() {
 		return nil
 	}
-	return filepath.WalkDir(fullPath, func(current string, _ fs.DirEntry, err error) error {
+	return filepath.WalkDir(filepath.Join(probe.root, trackedPath), func(current string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -159,7 +177,11 @@ func (probe collisionProbe) checkDirectory(name string) (bool, error) {
 	case err != nil:
 		return false, err
 	case !info.IsDir():
-		if directory, tracked := probe.index[name]; !tracked || directory {
+		trackedPath, err := probe.trackedPath(name, info)
+		if err != nil {
+			return false, err
+		}
+		if trackedPath == "" || probe.index[trackedPath] {
 			return false, untrackedCollision(name)
 		}
 		// Git can replace a tracked file or symlink with a directory.
@@ -173,6 +195,25 @@ func (probe collisionProbe) checkDirectory(name string) (bool, error) {
 	}
 	probe.directories[name] = true
 	return true, nil
+}
+
+func (probe collisionProbe) trackedPath(name string, info os.FileInfo) (string, error) {
+	if _, tracked := probe.index[name]; tracked {
+		return name, nil
+	}
+	if !probe.snapshot {
+		return "", nil
+	}
+	root, err := os.OpenRoot(probe.root)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	actual, err := worktreeid.CaseAlias(root, name, info)
+	if _, tracked := probe.index[actual]; tracked {
+		return actual, err
+	}
+	return "", err
 }
 
 func untrackedCollision(path string) error {

@@ -44,7 +44,7 @@ type Options struct {
 	CancelPollInterval time.Duration // Persisted cancellation and output polling. Default 200ms.
 	RecheckInterval    time.Duration // Retry after a busy builder. Default 5s.
 	IdleTimeout        time.Duration // Linger with an empty queue. Default 30s.
-	ActivateTimeout    time.Duration // Wait for a spawned worker to hold the lock. Default 10s.
+	ActivateTimeout    time.Duration // Bound worker startup and waits for another startup. Default 10s.
 	LockRetry          time.Duration // Worker lock retry at startup and after release. Default 2s.
 	RecoverLockWait    time.Duration // Recover's wait for a worker to exit. Default 30s.
 	RestoreTimeout     time.Duration // Bound on one restoration. Default 15m.
@@ -127,10 +127,20 @@ func (r *Runner) Activate(ctx context.Context, reg model.Registration) error {
 
 func (r *Runner) activate(ctx context.Context, reg model.Registration) error {
 	dir := reg.Repository.StateDir
-	held, err := lockHeld(dir)
-	if err != nil || held {
+	startup, err := r.waitForStartup(ctx, dir)
+	if err != nil {
 		return err
 	}
+	defer startup.release()
+	lock, available, err := tryLock(dir)
+	if err != nil || !available {
+		return err
+	}
+	if spawner, ok := r.deps.Spawner.(handoffSpawner); ok {
+		defer lock.release()
+		return r.startWorker(ctx, spawner, reg, lock, startup)
+	}
+	lock.release()
 	if r.deps.Spawner == nil {
 		return errors.New("no worker spawner is configured")
 	}
@@ -167,21 +177,30 @@ func (r *Runner) activate(ctx context.Context, reg model.Registration) error {
 // ctx ends. It returns nil when another worker owns the queue. A job active
 // when ctx ends is stopped, restored and finalized before Serve returns.
 func (r *Runner) Serve(ctx context.Context, stateDir string) error {
+	return r.serve(ctx, stateDir, nil, nil)
+}
+
+func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, beforeDispatch func() error) error {
 	st, err := r.deps.OpenStore(stateDir)
 	if err != nil {
+		lock.release()
 		return err
 	}
-	lock, ok, err := acquireLock(ctx, stateDir, r.opts.LockRetry)
-	if err != nil || !ok {
-		if err == nil {
-			r.opts.Logf("another worker owns %s", stateDir)
+	var ok bool
+	if lock == nil {
+		lock, ok, err = acquireLock(ctx, stateDir, r.opts.LockRetry)
+		if err != nil || !ok {
+			if err == nil {
+				r.opts.Logf("another worker owns %s", stateDir)
+			}
+			return err
 		}
-		return err
 	}
 	for {
 		writeWorkerPID(stateDir)
 		w := &worker{r: r, store: st, stateDir: stateDir}
-		err := w.serve(ctx)
+		err := w.serve(ctx, beforeDispatch)
+		beforeDispatch = nil // The handoff only applies to the first ownership.
 		if r.hooks.beforeRelease != nil && err == nil {
 			r.hooks.beforeRelease()
 		}

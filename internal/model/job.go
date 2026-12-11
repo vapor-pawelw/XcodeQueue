@@ -22,9 +22,14 @@ const (
 	OutcomeTimedOut  JobOutcome = "timed_out"
 )
 
+type SourceMode string
+
+const SourceSnapshot SourceMode = "snapshot"
+
 type JobRequest struct {
-	RequestID   string // Optional caller idempotency key.
-	Isolated    bool   // Caller attests that the complete command can overlap safely.
+	RequestID   string     // Optional caller idempotency key.
+	Isolated    bool       // Caller attests that the complete command can overlap safely.
+	SourceMode  SourceMode // Empty for ordinary HEAD submissions.
 	Source      Source
 	Argv        []string      // Direct invocation, including the executable.
 	WaitTimeout time.Duration // Zero disables the wait deadline.
@@ -41,6 +46,12 @@ type AssetDiagnostic struct {
 	Path     string `json:"path"`
 	ObjectID string `json:"object_id"` // Full LFS SHA-256, with no algorithm prefix.
 	Diagnostic
+}
+
+// LFSPayload identifies the bytes named by a pinned LFS pointer.
+type LFSPayload struct {
+	ObjectID string
+	Size     int64
 }
 
 // Job is the state record. The CLI projects it to JobStatus for clients.

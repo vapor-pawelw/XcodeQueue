@@ -22,16 +22,16 @@ source state tested.
 repository Git metadata and shared LFS object store
   ├── task worktree A: agent edits, no direct local builds
   ├── task worktree B: agent edits, no direct local builds
-  └── configured build worktree: fixed path, one queued job at a time
+  └── dedicated builder slot(s): fixed paths, one job per slot at a time
        ├── required LFS files materialized here
        ├── stable Xcode/DerivedData context
        └── stable Bazel workspace/output-base identity
 ```
 
 By default, setup creates a separate linked worktree reserved for builds under a
-hidden XcodeQueue directory outside the repository. A user can
-explicitly register the repository's main worktree instead. In either mode, all jobs
-use the same fixed path. Git worktrees share Git objects, and linked worktrees normally
+hidden XcodeQueue directory outside the repository. A user can register the main
+worktree or enable a second dedicated slot. Each slot has a fixed path and its
+own checkout state. Git worktrees share Git objects, and linked worktrees normally
 share Git LFS object storage. The runner materializes required LFS files in the builder.
 
 Under the exclusive build lease, the runner records the original checkout and checks
@@ -69,21 +69,34 @@ idempotency key scoped to the submitting client/request.
 
 ## Source selection
 
-The first version resolves the submitting worktree's `HEAD` to a full commit SHA
+By default, the CLI resolves the submitting worktree's `HEAD` to a full commit SHA
 when the job is submitted. The commit can be on a local branch. Later commits, staged
 or unstaged changes, and untracked files are excluded from the build. The CLI reports
 the selected SHA and tells the caller when their worktree has excluded local changes.
 The runner checks out that SHA in the configured builder, including when a branch has
 moved since submission.
 
-Support for uncommitted source snapshots can follow if needed. Candidate approaches
-include a temporary Git tree built with a private index and a filesystem snapshot
-with a verified manifest.
+`xq run --snapshot` builds a Git tree from the indexed paths' current worktree
+bytes and any exact nonignored untracked paths named by `--include`. It
+builds the tree with a private Git index and rechecks the captured inputs
+before admission. The synthetic commit has the submitting `HEAD` as parent
+and a stable identity for the same parent and tree, so request-ID replay uses
+the same admission contract. Edits can continue after the queue pins the
+snapshot. The user index, branch and working files retain their state.
+The submitting worktree must be separate from all registered builders. For staging and
+restoration the worker uses a private Git common directory to disable
+checkout transformations while keeping the builder's HEAD and index.
+It verifies the final bytes after LFS materialization and before recording
+launch intent. The saved source mode keeps this behavior across worker
+restarts and recovery. The worker lease keeps queue workers serialized.
+An external writer can still race verification and process launch.
 
 ## Queue and locking model
 
-The first build capacity is one. The queue should be FIFO by accepted sequence number,
-with explicit cancellation and bounded waiting. A build lease covers the full
+The default build capacity is one. A dedicated pool supports two concurrent
+jobs when each caller declares separate outputs and no shared mutable resources
+with `--isolated`. The queue remains FIFO by accepted sequence number,
+with explicit cancellation and bounded waiting. A per-slot build lease covers the full
 stage → asset-check → build/test → result collection → builder restoration transaction.
 No second job can mutate the builder while the lease is held.
 
@@ -125,9 +138,9 @@ crash recovery, machine-readable state, and an acceptable dependency/security po
 - Invoke repository-supported entry points and preserve their arguments. The current
   default is `xcodebuild`; use Bazel directly only when requested or required by the
   task's established workflow.
-- Serialize the whole local verification job initially, not individual Bazel actions.
-  Bazel/Xcode can still parallelize work inside the running job.
-- Keep the builder at one stable absolute path so Xcode and Bazel can retain useful
+- Ordinary jobs hold exclusive dispatch through restoration.
+  Bazel and Xcode can still parallelize work inside the running job.
+- Keep each builder at a stable absolute path so Xcode and Bazel can retain useful
   workspace-local state.
 - Keep the repository's existing Bazel cache settings unless evidence supports a
   reviewed change. Shared disk/repository/remote caches are distinct from output bases

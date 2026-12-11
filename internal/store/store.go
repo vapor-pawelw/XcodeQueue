@@ -2,8 +2,7 @@
 //
 // A state directory holds two files:
 //
-//   - state.json: versioned state (format "xcodequeue-state", version 1 for
-//     single builders and version 2 for pools),
+//   - state.json: versioned state (format "xcodequeue-state"),
 //     replaced atomically on each committed mutation by writing and syncing a
 //     private temporary file, renaming it over the old file and syncing the
 //     directory.
@@ -191,6 +190,16 @@ func (s *Store) Enqueue(ctx context.Context, candidateID string, request model.J
 		}
 		if findJob(st, candidateID) != nil {
 			return nil, false, fmt.Errorf("%w: %s", ports.ErrJobIDConflict, candidateID)
+		}
+		if request.SourceMode == model.SourceSnapshot {
+			if st.snap.IsBuilderWorktree(request.Source.Worktree) {
+				return nil, false, ports.ErrSnapshotSourceBuilder
+			}
+			if !st.snap.HasSnapshots() && !st.snap.CanUpgradeState() {
+				// Maintenance can acquire its state lease independently of the
+				// worker lock. Recheck under the state lock before the first v3 write.
+				return nil, false, ports.ErrStateUpgradeBusy
+			}
 		}
 		job := model.Job{
 			ID:         candidateID,
@@ -689,7 +698,8 @@ func unavailableBuilder(slots []model.BuilderSlot) string {
 }
 
 func sameRequest(a, b model.JobRequest) bool {
-	return a.Source == b.Source && a.Isolated == b.Isolated && a.WaitTimeout == b.WaitTimeout &&
+	return a.SourceMode == b.SourceMode && a.Source == b.Source && a.Isolated == b.Isolated &&
+		a.WaitTimeout == b.WaitTimeout &&
 		a.RunTimeout == b.RunTimeout && reflect.DeepEqual(a.Argv, b.Argv)
 }
 

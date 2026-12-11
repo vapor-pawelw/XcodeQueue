@@ -38,11 +38,12 @@ type run struct {
 
 // end describes how a job finishes after it may have touched the builder.
 type end struct {
-	outcome model.JobOutcome
-	diag    *model.Diagnostic
-	assets  []model.AssetDiagnostic
-	process model.ProcessResult
-	staged  bool // Staging was attempted, so the checkout must be restored.
+	outcome        model.JobOutcome
+	diag           *model.Diagnostic
+	assets         []model.AssetDiagnostic
+	process        model.ProcessResult
+	staged         bool // Staging was attempted, so the checkout must be restored.
+	retainCheckout bool // Verification detected unexpected state. Leave it for recovery.
 }
 
 // runJob executes a claimed job. busy reports a requeue that should wait for
@@ -142,12 +143,25 @@ func (r *run) execute() (bool, error) {
 		}
 	}
 	started := time.Now()
-	saved, err := w.deps().Checkout.Preflight(r.ctx, r.builder(), r.commit())
+	snapshot, err := w.snapshotCheckout(r.job)
+	var saved model.SavedCheckout
+	if err == nil {
+		if snapshot != nil {
+			saved, err = snapshot.PreflightSnapshot(r.ctx, r.builder(), r.job.Request.Source)
+		} else {
+			saved, err = w.deps().Checkout.Preflight(r.ctx, r.builder(), r.commit())
+		}
+	}
 	r.checkoutTime = time.Since(started)
 	if r.cancelled() {
 		return false, r.requeue(r.cancelDiag())
 	}
 	if err != nil {
+		if errors.Is(err, ports.ErrSnapshotSourceBuilder) {
+			return false, r.finish(end{outcome: model.OutcomeFailed, diag: &model.Diagnostic{
+				Code: "snapshot_source_is_builder", Message: err.Error(),
+			}})
+		}
 		diag := model.Diagnostic{
 			Code: "builder_busy",
 			Message: fmt.Sprintf("The builder at %s has changes that prevent staging: %v.",
@@ -187,7 +201,12 @@ func (r *run) execute() (bool, error) {
 	}
 	// Staging is not interrupted part way; cancellation is honored after it.
 	started = time.Now()
-	err = w.deps().Checkout.Stage(context.WithoutCancel(r.ctx), r.builder(), r.commit(), saved)
+	stageCtx := context.WithoutCancel(r.ctx)
+	if snapshot != nil {
+		err = snapshot.StageSnapshot(stageCtx, r.builder(), r.job.Request.Source, saved)
+	} else {
+		err = w.deps().Checkout.Stage(stageCtx, r.builder(), r.commit(), saved)
+	}
 	r.checkoutTime += time.Since(started)
 	if err != nil {
 		return false, r.finish(end{outcome: model.OutcomeFailed, staged: true, diag: &model.Diagnostic{
@@ -204,8 +223,12 @@ func (r *run) execute() (bool, error) {
 	if err := w.verifySlotBinding(r.ctx); err != nil {
 		return false, r.finish(slotBindingFailed(err))
 	}
+	var payloads map[string]model.LFSPayload
+	if snapshot != nil {
+		payloads = make(map[string]model.LFSPayload)
+	}
 	started = time.Now()
-	e, ok := r.materialize()
+	e, ok := r.materialize(payloads)
 	r.assetsTime = time.Since(started)
 	if !ok {
 		return false, r.finish(e)
@@ -214,10 +237,27 @@ func (r *run) execute() (bool, error) {
 	if r.cancelled() {
 		return false, r.finish(r.cancelEnd())
 	}
+	if snapshot != nil {
+		started = time.Now()
+		err := snapshot.VerifySnapshot(r.ctx, r.builder(), r.commit(), payloads)
+		r.checkoutTime += time.Since(started)
+		if r.cancelled() {
+			return false, r.finish(r.cancelEnd())
+		}
+		if err != nil {
+			if errors.Is(err, checkoutlock.ErrUnverified) {
+				return false, r.finish(slotBindingFailed(err))
+			}
+			return false, r.finish(end{outcome: model.OutcomeFailed, staged: true, retainCheckout: true, diag: &model.Diagnostic{
+				Code: "snapshot_verification_failed", Message: err.Error(),
+				Hint: "Inspect the builder changes, then run xq recover when the checkout is safe.",
+			}})
+		}
+	}
 	return false, r.finish(r.launch())
 }
 
-func (r *run) materialize() (end, bool) {
+func (r *run) materialize(payloads map[string]model.LFSPayload) (end, bool) {
 	w := r.w
 	var paths []string
 	if f := w.opts().RequiredPaths; f != nil {
@@ -233,7 +273,7 @@ func (r *run) materialize() (end, bool) {
 		}
 	}
 	diags, err := w.deps().Assets.Materialize(r.ctx, ports.AssetRequest{
-		Registration: w.jobRegistration(), Commit: r.commit(), RequiredPaths: paths,
+		Registration: w.jobRegistration(), Commit: r.commit(), RequiredPaths: paths, Materialized: payloads,
 	})
 	switch {
 	case err == nil:
@@ -371,6 +411,8 @@ func (r *run) finish(e end) error {
 	switch {
 	case e.process.Activity == model.ActivityLive || e.process.Activity == model.ActivityUnverified:
 		safety = blocked(processDiag(r.job, r.journal.Process, e.process))
+	case e.retainCheckout:
+		safety = blocked(*e.diag)
 	case e.staged:
 		_ = r.record(ports.ActiveUpdate{Phase: model.PhaseRestoring})
 		started := time.Now()
@@ -414,10 +456,30 @@ func (w *worker) restore(ctx context.Context, job model.Job, saved model.SavedCh
 		f(ctx, job.ID, CheckpointRestore)
 	}
 	builder := w.builder()
-	if err := w.deps().Checkout.Restore(ctx, builder, job.Request.Source.Commit, saved); err != nil {
+	snapshot, err := w.snapshotCheckout(job)
+	if err != nil {
+		return err
+	}
+	if snapshot != nil {
+		err = snapshot.RestoreSnapshot(ctx, builder, job.Request.Source.Commit, saved)
+	} else {
+		err = w.deps().Checkout.Restore(ctx, builder, job.Request.Source.Commit, saved)
+	}
+	if err != nil {
 		return err
 	}
 	return checkoutlock.VerifyIdle(ctx, builder)
+}
+
+func (w *worker) snapshotCheckout(job model.Job) (ports.SnapshotCheckout, error) {
+	if job.Request.SourceMode != model.SourceSnapshot {
+		return nil, nil
+	}
+	checkout, supported := w.deps().Checkout.(ports.SnapshotCheckout)
+	if !supported {
+		return nil, errors.New("builder checkout does not support verified snapshots")
+	}
+	return checkout, nil
 }
 
 func (r *run) requeue(diag model.Diagnostic) error {

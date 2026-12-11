@@ -15,42 +15,46 @@ import (
 	"xcodequeue/internal/worktreeid"
 )
 
-type worktree string
+type worktree struct {
+	path  string
+	env   []string
+	flags []string
+}
 
 func openWorktree(ctx context.Context, builder model.Builder) (worktree, error) {
 	if !filepath.IsAbs(builder.Path) {
-		return "", fmt.Errorf("builder path must be absolute")
+		return worktree{}, fmt.Errorf("builder path must be absolute")
 	}
 	path, err := filepath.EvalSymlinks(builder.Path)
 	if err != nil {
-		return "", err
+		return worktree{}, err
 	}
-	tree := worktree(path)
+	tree := worktree{path: path}
 	root, err := tree.gitPath(ctx, "--show-toplevel")
 	if err != nil {
-		return "", err
+		return worktree{}, err
 	}
 	if path != root || (builder.GitCommonDir != "" && path != builder.Path) {
-		return "", fmt.Errorf("builder path does not identify the expected worktree root (found %q)", root)
+		return worktree{}, fmt.Errorf("builder path does not identify the expected worktree root (found %q)", root)
 	}
 	gitDir, err := tree.gitPath(ctx, "--absolute-git-dir")
 	if err != nil {
-		return "", err
+		return worktree{}, err
 	}
 	commonDir, err := tree.gitPath(ctx, "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return "", err
+		return worktree{}, err
 	}
 	if builder.GitCommonDir != "" {
 		if commonDir != builder.GitCommonDir {
-			return "", fmt.Errorf("worktree %q no longer belongs to %q", path, builder.GitCommonDir)
+			return worktree{}, fmt.Errorf("worktree %q no longer belongs to %q", path, builder.GitCommonDir)
 		}
 		if err := worktreeid.Verify(path, gitDir, builder.Identity); err != nil {
-			return "", err
+			return worktree{}, err
 		}
 		backlink, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
 		if err != nil {
-			return "", err
+			return worktree{}, err
 		}
 		dotGit := trimLine(backlink)
 		if !filepath.IsAbs(dotGit) {
@@ -58,14 +62,14 @@ func openWorktree(ctx context.Context, builder model.Builder) (worktree, error) 
 		}
 		dotGit, err = filepath.EvalSymlinks(dotGit)
 		if err != nil || dotGit != filepath.Join(path, ".git") {
-			return "", fmt.Errorf("worktree %q points to another worktree's Git metadata", path)
+			return worktree{}, fmt.Errorf("worktree %q points to another worktree's Git metadata", path)
 		}
 	}
 	switch {
 	case builder.Mode == model.BuilderMain && gitDir == commonDir:
 	case builder.Mode == model.BuilderDedicated && gitDir != commonDir:
 	default:
-		return "", fmt.Errorf("worktree does not match registered builder mode %q", builder.Mode)
+		return worktree{}, fmt.Errorf("worktree does not match registered builder mode %q", builder.Mode)
 	}
 
 	for _, marker := range []string{
@@ -74,17 +78,17 @@ func openWorktree(ctx context.Context, builder model.Builder) (worktree, error) 
 	} {
 		state := filepath.Join(gitDir, marker)
 		if _, err := os.Lstat(state); err == nil {
-			return "", fmt.Errorf("Git operation or lock present at %q", state)
+			return worktree{}, fmt.Errorf("Git operation or lock present at %q", state)
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
+			return worktree{}, err
 		}
 	}
 	sparse, err := tree.run(ctx, "config", "--type=bool", "--get", "core.sparseCheckout")
 	if err != nil && !exitedWith(err, 1) {
-		return "", err
+		return worktree{}, err
 	}
 	if trimLine(sparse) == "true" {
-		return "", fmt.Errorf("sparse checkout cannot be verified for staging and restoration")
+		return worktree{}, fmt.Errorf("sparse checkout cannot be verified for staging and restoration")
 	}
 	return tree, nil
 }
@@ -154,6 +158,11 @@ func (tree worktree) switchTo(ctx context.Context, target model.SavedCheckout) e
 	if target.BranchRef == "" {
 		args = append(args, "--detach", "--", target.Commit)
 	} else {
+		if len(tree.env) != 0 {
+			// Snapshot restoration checks branch ownership in the real
+			// repository before switching through the private Git directory.
+			args = append(args, "--ignore-other-worktrees")
+		}
 		args = append(args, "--", strings.TrimPrefix(target.BranchRef, "refs/heads/"))
 	}
 	// Once Git starts writing files, let it release its index lock and finish
@@ -164,8 +173,9 @@ func (tree worktree) switchTo(ctx context.Context, target model.SavedCheckout) e
 
 func (tree worktree) run(ctx context.Context, args ...string) ([]byte, error) {
 	options := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false"}
+	options = append(options, tree.flags...)
 	cmd := exec.CommandContext(ctx, "git", append(options, args...)...)
-	cmd.Dir = string(tree)
+	cmd.Dir = tree.path
 	checkoutlock.Inherit(ctx, cmd)
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "GIT_") {
@@ -174,6 +184,7 @@ func (tree worktree) run(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_LFS_SKIP_SMUDGE=1",
 		"GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1")
+	cmd.Env = append(cmd.Env, tree.env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

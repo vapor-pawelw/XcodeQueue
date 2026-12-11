@@ -117,7 +117,7 @@ func TestControlsLogsAndWait(t *testing.T) {
 	f.worker.activateErr = ports.ErrWorkerUnavailable
 	got = invoke(t.Context(), f.cli, f.cwd, "resume")
 	snap, err = f.state.Snapshot(t.Context())
-	if got.code != 0 || !strings.Contains(got.stderr, "Worker activation failed") || err != nil ||
+	if got.code != 1 || !strings.Contains(got.stderr, "Worker activation failed") || err != nil ||
 		snap.Paused || snap.Block == nil || f.worker.activations.Load() != workerCalls+1 {
 		t.Fatalf("resume: %+v, snapshot %+v, error %v", got, snap, err)
 	}

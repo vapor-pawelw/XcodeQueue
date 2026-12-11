@@ -22,7 +22,7 @@ const (
 	workerCommand = "__worker"
 	usage         = `Usage:
   xq init [--use-main-worktree | --builder-pool]
-  xq run [--isolated] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
+  xq run [--isolated] [--snapshot [--include PATH]...] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
   xq status [JOB] [--json]
   xq logs JOB [--tail N]
   xq wait JOB [--timeout DURATION]
@@ -56,6 +56,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return printHelp(stdout, stderr, usage)
 	}
 	command, operands := args[0], args[1:]
+	inheritWorkerLock := false
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "xq %s: %v\n", command, err)
 		return 1
@@ -71,6 +72,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return 2
 		}
 	case workerCommand:
+		if len(operands) == 2 && operands[1] == runner.InheritWorkerLockFlag {
+			inheritWorkerLock = true
+			operands = operands[:1]
+		}
 		if len(operands) != 1 || !filepath.IsAbs(operands[0]) {
 			fmt.Fprintln(stderr, "Usage: xq __worker ABSOLUTE_STATE_DIR")
 			return 2
@@ -114,7 +119,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runClean(ctx, repo, supervisor, queueRunner.VerifyPoolSlot, cwd, operands, stdout, stderr)
 	}
 	if command == workerCommand {
-		if err := queueRunner.Serve(ctx, operands[0]); err != nil {
+		serve := queueRunner.Serve
+		if inheritWorkerLock {
+			serve = queueRunner.ServeInherited
+		}
+		if err := serve(ctx, operands[0]); err != nil {
 			return fail(err)
 		}
 		return 0

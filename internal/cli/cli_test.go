@@ -48,6 +48,13 @@ func (w *fakeWorker) Recover(_ context.Context, _ model.Registration) error {
 	return w.recoverErr
 }
 
+func (w *fakeWorker) UpgradeState(ctx context.Context, reg model.Registration, write func(context.Context) error) (error, error) {
+	if err := write(ctx); err != nil {
+		return nil, err
+	}
+	return w.Activate(ctx, reg), nil
+}
+
 type fakeLogs func(context.Context, ports.LogLocation, int) ([]byte, error)
 
 func (f fakeLogs) Tail(ctx context.Context, loc ports.LogLocation, lines int) ([]byte, error) {

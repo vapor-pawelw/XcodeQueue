@@ -11,12 +11,32 @@ import (
 	"xcodequeue/internal/ports"
 )
 
-func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot, loc model.Location, request model.JobRequest, out, stderr io.Writer) error {
-	selection, err := c.repository.ResolveSource(ctx, loc)
+func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot, loc model.Location, cmd *command, out, stderr io.Writer) error {
+	var selection model.SourceSelection
+	var err error
+	if cmd.capture {
+		if snapshot.IsBuilderWorktree(loc.Worktree) {
+			return ports.ErrSnapshotSourceBuilder
+		}
+		builder := q.reg.Builder
+		for i, slot := range snapshot.Slots {
+			if slot.CheckoutVerified {
+				builder = q.reg.PoolBuilder(i)
+				break
+			}
+		}
+		selection, err = c.repository.ResolveSnapshot(ctx, loc, builder, cmd.includes)
+	} else {
+		selection, err = c.repository.ResolveSource(ctx, loc)
+	}
 	if err != nil {
 		return err
 	}
+	request := cmd.request
 	request.Source = selection.Source
+	if cmd.capture {
+		request.SourceMode = model.SourceSnapshot
+	}
 	id := c.candidateID()
 	if findStoredJob(snapshot, id) != nil {
 		return fmt.Errorf("%w: %s. Retry the submission to generate a new job ID", ports.ErrJobIDConflict, id)
@@ -25,9 +45,29 @@ func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot,
 		return fmt.Errorf("pin commit %s for %s: %w", request.Source.Commit, id, err)
 	}
 
-	admission, err := q.store.Enqueue(ctx, id, request, c.now())
+	var admission ports.Admission
+	write := func(ctx context.Context) error {
+		var err error
+		admission, err = q.store.Enqueue(ctx, id, request, c.now())
+		return err
+	}
+	var activationErr error
+	upgrade := cmd.capture && !snapshot.HasSnapshots()
+	if upgrade {
+		upgrader, ok := c.worker.(ports.StateUpgrader)
+		if !ok {
+			err = errors.New("worker does not support upgrading queue state for snapshots")
+		} else {
+			activationErr, err = upgrader.UpgradeState(ctx, q.reg, write)
+		}
+	} else {
+		err = write(ctx)
+	}
 	switch {
 	case errors.Is(err, ports.ErrCommitUncertain):
+		if activationErr != nil {
+			fmt.Fprintf(stderr, "Worker activation after the uncertain write failed: %v. Run xq resume with the upgraded binary.\n", activationErr)
+		}
 		if request.RequestID != "" {
 			return fmt.Errorf("admission of %s is uncertain: %w. Repeat the same submission with --request-id %q", id, err, request.RequestID)
 		}
@@ -50,12 +90,17 @@ func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot,
 	reference := model.JobReference(job.Sequence)
 	_, writeErr := fmt.Fprintln(out, reference)
 	fmt.Fprintf(stderr, "Selected commit %s\n", job.Request.Source.Commit)
-	if selection.HasExcluded {
+	if cmd.capture && selection.HasExcluded {
+		fmt.Fprintln(stderr, "Other untracked files were excluded from the snapshot.")
+	} else if selection.HasExcluded {
 		fmt.Fprintln(stderr, "Uncommitted changes were excluded.")
 	}
 	if job.Outcome == "" {
-		if err := c.worker.Activate(ctx, q.reg); err != nil {
-			return fmt.Errorf("job %s was admitted. Worker activation failed: %w. Run xq resume when ready to dispatch", reference, err)
+		if !upgrade {
+			activationErr = c.worker.Activate(ctx, q.reg)
+		}
+		if activationErr != nil {
+			return fmt.Errorf("job %s was admitted. Worker activation failed: %w. Run xq resume when ready to dispatch", reference, activationErr)
 		}
 	}
 	return writeErr

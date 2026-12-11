@@ -15,9 +15,11 @@ import (
 // The on-disk format is versioned independently of the CLI status JSON.
 // Version 1 encodes single-builder queues. Version 2 adds isolated jobs,
 // per-slot identity and ownership, and interrupted pool setup evidence.
+// Version 3 adds snapshot requests in either builder layout.
 const (
-	StateFormat  = "xcodequeue-state"
-	StateVersion = 2
+	StateFormat      = "xcodequeue-state"
+	poolStateVersion = 2
+	StateVersion     = 3
 )
 
 const corruptHint = "The file was left unchanged. Run xq doctor, confirm no build " +
@@ -109,6 +111,7 @@ type jobDoc struct {
 
 type requestDoc struct {
 	Isolated      bool     `json:"isolated,omitempty"`
+	SourceMode    string   `json:"source_mode,omitempty"`
 	RequestID     string   `json:"request_id,omitempty"`
 	Worktree      string   `json:"worktree"`
 	WorkingDir    string   `json:"working_dir"`
@@ -196,7 +199,7 @@ func encodeState(st *state) ([]byte, error) {
 		Jobs:        make([]jobDoc, 0, len(s.Jobs)),
 	}
 	if st.pool {
-		doc.Version = StateVersion
+		doc.Version = poolStateVersion
 		for _, slot := range s.Slots {
 			doc.Slots = append(doc.Slots, slotDoc{
 				Identity: slot.Identity, CheckoutVerified: slot.CheckoutVerified,
@@ -209,10 +212,13 @@ func encodeState(st *state) ([]byte, error) {
 		doc.Active = leaseToDoc(slot.Active)
 		doc.Block = blockToDoc(slot.Block)
 		if hasPoolSetup(doc.Maintenance, doc.Block) {
-			doc.Version = StateVersion
+			doc.Version = poolStateVersion
 		}
 	}
 	for i := range s.Jobs {
+		if s.Jobs[i].Request.SourceMode != "" {
+			doc.Version = StateVersion
+		}
 		doc.Jobs = append(doc.Jobs, jobToDoc(&s.Jobs[i]))
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
@@ -243,7 +249,7 @@ func decodeState(data []byte) (*state, error) {
 		}
 	case *probe.Version < 1:
 		return nil, &StateError{
-			Reason: fmt.Sprintf("state version %d is not supported (supported version %d)", *probe.Version, StateVersion),
+			Reason: fmt.Sprintf("state version %d is not supported (supported versions 1 through %d)", *probe.Version, StateVersion),
 			Hint:   corruptHint,
 		}
 	}
@@ -252,7 +258,7 @@ func decodeState(data []byte) (*state, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&doc); err != nil {
-		return nil, corrupt("the state file does not match version %d (%v)", StateVersion, err)
+		return nil, corrupt("the state file does not match version %d (%v)", *probe.Version, err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, corrupt("the state file has trailing data")
@@ -264,7 +270,8 @@ func decodeState(data []byte) (*state, error) {
 			return nil, corrupt("pool setup requires a checkout lock identity")
 		}
 	}
-	if (doc.Version == StateVersion) != (doc.Slots != nil || poolSetup) {
+	poolOwnership := doc.Slots != nil || poolSetup
+	if (doc.Version == 1 && poolOwnership) || (doc.Version == poolStateVersion && !poolOwnership) {
 		return nil, corrupt("state version disagrees with pool ownership or setup evidence")
 	}
 	st := &state{revision: doc.Revision, nextSequence: doc.NextSequence, pool: doc.Slots != nil}
@@ -303,7 +310,13 @@ func decodeState(data []byte) (*state, error) {
 	}
 	s.Jobs = make([]model.Job, 0, len(doc.Jobs))
 	for i := range doc.Jobs {
+		if doc.Version < StateVersion && doc.Jobs[i].Request.SourceMode != "" {
+			return nil, corrupt("source modes require state version %d", StateVersion)
+		}
 		s.Jobs = append(s.Jobs, jobFromDoc(&doc.Jobs[i]))
+	}
+	if doc.Version == StateVersion && !s.HasSnapshots() {
+		return nil, corrupt("state version %d requires a snapshot request", StateVersion)
 	}
 	if err := validateState(st); err != nil {
 		return nil, err
@@ -316,6 +329,7 @@ func jobToDoc(j *model.Job) jobDoc {
 		ID:       j.ID,
 		Sequence: j.Sequence,
 		Request: requestDoc{
+			SourceMode:    string(j.Request.SourceMode),
 			RequestID:     j.Request.RequestID,
 			Isolated:      j.Request.Isolated,
 			Worktree:      j.Request.Source.Worktree,
@@ -354,8 +368,9 @@ func jobFromDoc(d *jobDoc) model.Job {
 		ID:       d.ID,
 		Sequence: d.Sequence,
 		Request: model.JobRequest{
-			RequestID: d.Request.RequestID,
-			Isolated:  d.Request.Isolated,
+			SourceMode: model.SourceMode(d.Request.SourceMode),
+			RequestID:  d.Request.RequestID,
+			Isolated:   d.Request.Isolated,
 			Source: model.Source{
 				Worktree:   d.Request.Worktree,
 				WorkingDir: d.Request.WorkingDir,

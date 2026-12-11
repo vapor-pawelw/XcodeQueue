@@ -8,11 +8,12 @@ import (
 )
 
 var (
-	ErrBuilderBusy       = errors.New("builder checkout is temporarily busy")
-	ErrCheckoutUnsafe    = errors.New("builder checkout safety could not be verified")
-	ErrAssetsMissing     = errors.New("required LFS objects are missing")
-	ErrWorkerUnavailable = errors.New("queue worker could not be activated")
-	ErrRecoveryUnsafe    = errors.New("queue recovery safety could not be verified")
+	ErrBuilderBusy           = errors.New("builder checkout is temporarily busy")
+	ErrCheckoutUnsafe        = errors.New("builder checkout safety could not be verified")
+	ErrAssetsMissing         = errors.New("required LFS objects are missing")
+	ErrWorkerUnavailable     = errors.New("queue worker could not be activated")
+	ErrRecoveryUnsafe        = errors.New("queue recovery safety could not be verified")
+	ErrSnapshotSourceBuilder = errors.New("snapshot requires a task worktree separate from the registered builder")
 )
 
 // Checkout is owned by internal/checkout (XQ-05). Only the registered Builder
@@ -35,6 +36,23 @@ type Checkout interface {
 	Restore(ctx context.Context, builder model.Builder, commit string, saved model.SavedCheckout) error
 }
 
+// SnapshotCheckout stages raw Git files under the same lease and recovery
+// contract as Checkout. Verification checks the final tree, including
+// required LFS payloads, immediately before launch.
+type SnapshotCheckout interface {
+	PreflightSnapshot(ctx context.Context, builder model.Builder, source model.Source) (model.SavedCheckout, error)
+	StageSnapshot(ctx context.Context, builder model.Builder, source model.Source, saved model.SavedCheckout) error
+	VerifySnapshot(ctx context.Context, builder model.Builder, commit string, payloads map[string]model.LFSPayload) error
+	RestoreSnapshot(ctx context.Context, builder model.Builder, commit string, saved model.SavedCheckout) error
+}
+
+// StateUpgrader serializes a format-changing write with the existing worker
+// lock and hands that same lock to a compatible worker. The two errors keep
+// activation failures distinct from already-committed or uncertain writes.
+type StateUpgrader interface {
+	UpgradeState(ctx context.Context, reg model.Registration, write func(context.Context) error) (activationErr, writeErr error)
+}
+
 // Assets is owned by internal/assets (XQ-06). Materialize checks the staged
 // commit, uses cached LFS objects and verifies payloads. RequiredPaths nil
 // selects all LFS paths. A non-nil list selects the explicit repo-relative paths.
@@ -49,6 +67,9 @@ type AssetRequest struct {
 	Registration  model.Registration
 	Commit        string
 	RequiredPaths []string
+	// If supplied, record the pinned payload for each selected path whose
+	// materialization succeeded. The caller supplies an empty map.
+	Materialized map[string]model.LFSPayload
 }
 
 // Worker is owned by internal/runner (XQ-09). The CLI calls it through this port.

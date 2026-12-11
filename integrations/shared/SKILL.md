@@ -11,6 +11,8 @@ description: Submit builds, tests, project generation, and project launches thro
 2. Run `xq run -- PROGRAM ARG...` from the directory in the task worktree where you would normally run the project command. The worker checks out the pinned commit in the registered builder and runs the command from the equivalent directory there. Moving `HEAD` after submission leaves the queued revision pinned.
 3. Keep the `job-N` reference printed to stdout and the selected commit printed to stderr, along with the repository or its worktree path. Include all three in your reply or an authorized handoff to the submitting agent. Use `xq wait` to get the outcome after admission.
 
+When the task calls for building current edits, run `xq run --snapshot -- PROGRAM ARG...` from a task worktree separate from the registered builder. The snapshot uses working-file bytes for paths in Git's index and omits deletions. Repeat `--include PATH` before `--` for each specific nonignored untracked file or symlink the build needs. Use a literal worktree-root-relative path and review the file before including it. New or changed Git LFS assets require a local commit and the default `xq run` workflow.
+
 Use the repository's normal command and arguments. These examples use illustrative schemes, targets, and wrapper names. Substitute the repository's actual values and invoke its scripts from the directory they expect.
 
 ```sh
@@ -22,7 +24,7 @@ xq run -- ./scripts/launch-app 'iPhone 17'
 
 `xq run` takes individual arguments after `--`. Quote an argument with spaces in the submitting shell. For a build that needs multiple steps in the same job, use an existing repository wrapper that performs those steps. When a project hook redirects a direct command, submit the equivalent argv through the queue.
 
-Use `--wait-timeout` before `--` to limit time queued and `--run-timeout` to limit execution after launch. If you supplied `--request-id ID` and admission is uncertain, repeat the same submission with the same ID to retrieve its original job reference.
+Use `--wait-timeout` before `--` to limit time queued and `--run-timeout` to limit execution after launch. If you supplied `--request-id ID` and admission is uncertain, repeat the same submission with the same ID to retrieve its original job reference. For a snapshot retry, keep `HEAD` and the captured inputs as they were at submission.
 
 ## Get the result
 

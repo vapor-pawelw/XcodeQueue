@@ -95,7 +95,7 @@ type Source struct {
 // SourceSelection includes submission feedback that does not affect a retry's identity.
 type SourceSelection struct {
 	Source      Source
-	HasExcluded bool // Staged, unstaged or untracked changes were excluded.
+	HasExcluded bool // Source selection omitted pending changes or unselected untracked files.
 }
 
 // SavedCheckout is the restore point observed before staging.

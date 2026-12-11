@@ -16,6 +16,7 @@ const (
 	workerLockName   = "worker.lock"
 	workerPIDName    = "worker.pid"
 	recoveryLockName = "recovery.lock"
+	startupLockName  = "worker-startup.lock"
 )
 
 // WorkerPIDPath returns an informational file naming the PID of the worker
@@ -74,12 +75,7 @@ func tryNamedLock(stateDir, name string) (*workerLock, bool, error) {
 		}
 		return nil, false, fmt.Errorf("worker lock %s: %w", path, err)
 	}
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if !errors.Is(err, syscall.EINTR) {
-			break
-		}
-	}
+	err = flockWorker(f)
 	switch {
 	case err == nil:
 		return &workerLock{f: f}, true, nil
@@ -92,13 +88,26 @@ func tryNamedLock(stateDir, name string) (*workerLock, bool, error) {
 	}
 }
 
+func flockWorker(f *os.File) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
+}
+
 // acquireLock retries tryLock for up to wait. It returns false without an
 // error when another process held the lock for the whole period.
 func acquireLock(ctx context.Context, stateDir string, wait time.Duration) (*workerLock, bool, error) {
+	return acquireNamedLock(ctx, stateDir, workerLockName, wait)
+}
+
+func acquireNamedLock(ctx context.Context, stateDir, name string, wait time.Duration) (*workerLock, bool, error) {
 	deadline := time.Now().Add(wait)
 	delay := time.Millisecond
 	for {
-		lock, ok, err := tryLock(stateDir)
+		lock, ok, err := tryNamedLock(stateDir, name)
 		if err != nil || ok {
 			return lock, ok, err
 		}

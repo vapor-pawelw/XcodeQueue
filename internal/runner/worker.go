@@ -34,9 +34,14 @@ func (w *worker) durable(ctx context.Context) (context.Context, context.CancelFu
 // serve recovers orphaned state, then dispatches jobs until the worker should
 // exit. It returns nil for an idle exit or shutdown. An error means queue
 // state could not be read or updated, so nothing further is dispatched.
-func (w *worker) serve(ctx context.Context) error {
+func (w *worker) serve(ctx context.Context, beforeDispatch func() error) error {
 	if err := w.checkRegistration(ctx); err != nil {
 		return err
+	}
+	if beforeDispatch != nil {
+		if err := beforeDispatch(); err != nil {
+			return err
+		}
 	}
 	if err := w.recoverStale(ctx); err != nil {
 		return err
