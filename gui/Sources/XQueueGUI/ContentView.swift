@@ -4,11 +4,16 @@ import XQCore
 struct ContentView: View {
     @Bindable var model: QueueViewModel
     @State private var showingSettings = false
+    @State private var setupPresentation: SetupPresentation?
 
     var body: some View {
         VStack(spacing: 0) {
             if let error = model.connectionError {
-                DiagnosticBanner(error: error, hasStale: model.snapshot != nil) { showingSettings = true }
+                DiagnosticBanner(
+                    error: error, hasStale: model.snapshot != nil,
+                    openSettings: { showingSettings = true },
+                    openSetup: error.isUnregisteredRepository || error == .notConfigured
+                        ? { setupPresentation = SetupPresentation(isFirstRun: false) } : nil)
             }
             if let status = model.status, let safety = model.editSafety {
                 BuilderHeader(status: status, safety: safety)
@@ -32,6 +37,7 @@ struct ContentView: View {
                 } description: {
                     Text("Fix the problem above, then refresh.")
                 } actions: {
+                    Button("Set Up…") { setupPresentation = SetupPresentation(isFirstRun: false) }
                     Button("Settings…") { showingSettings = true }
                 }
             }
@@ -39,7 +45,29 @@ struct ContentView: View {
                 ActionErrorBar(message: message) { model.clearActionError() }
             }
         }
-        .toolbar { ControlsToolbar(model: model, showingSettings: $showingSettings) }
+        .toolbar {
+            ControlsToolbar(model: model, showingSettings: $showingSettings) {
+                setupPresentation = SetupPresentation(isFirstRun: false)
+            }
+        }
+        .task {
+            // Only an unconfigured launch is offered setup. Launches that inject
+            // the CLI or repository, saved settings and running jobs never are.
+            if OnboardingPreference.shouldPresentFirstRun(
+                settings: model.settings, hasActiveJob: model.activeJob != nil) {
+                setupPresentation = SetupPresentation(isFirstRun: true)
+            }
+        }
+        .sheet(item: $setupPresentation) { presentation in
+            SetupSheet(settings: model.settings, isFirstRun: presentation.isFirstRun) { chosen in
+                OnboardingPreference.markDismissed()
+                if let chosen {
+                    chosen.save()
+                    model.updateSettings(chosen)
+                }
+                setupPresentation = nil
+            }
+        }
         .sheet(isPresented: $showingSettings) { SettingsView(model: model) }
         .sheet(isPresented: cleanupSheetBinding) { CleanupSheet(model: model) }
         .confirmationDialog(confirmTitle, isPresented: confirmBinding, titleVisibility: .visible) {
@@ -80,6 +108,7 @@ struct ContentView: View {
 struct ControlsToolbar: ToolbarContent {
     @Bindable var model: QueueViewModel
     @Binding var showingSettings: Bool
+    let openSetup: () -> Void
 
     var body: some ToolbarContent {
         ToolbarItemGroup {
@@ -103,6 +132,7 @@ struct ControlsToolbar: ToolbarContent {
                     Button("Cancel Active Job and Pause…") { model.requestAbortAndPause() }
                         .disabled(!model.canAbortAndPause)
                 }
+                Button("Set Up Queue and Agents…", action: openSetup)
                 Button("Clean Builder…") { Task { await model.previewCleanup() } }
                     .disabled(model.isMainWorktree || model.status == nil)
             } label: { Label("More", systemImage: "ellipsis.circle") }
@@ -117,6 +147,7 @@ struct DiagnosticBanner: View {
     let error: XQError
     let hasStale: Bool
     let openSettings: () -> Void
+    var openSetup: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -129,6 +160,7 @@ struct DiagnosticBanner: View {
                 }
             }
             Spacer()
+            if let openSetup { Button("Set Up…", action: openSetup) }
             Button("Settings…", action: openSettings)
         }
         .padding(10)
@@ -148,4 +180,9 @@ struct ActionErrorBar: View {
         }
         .padding(10).background(.red.opacity(0.12))
     }
+}
+
+struct SetupPresentation: Identifiable {
+    let id = UUID()
+    let isFirstRun: Bool
 }

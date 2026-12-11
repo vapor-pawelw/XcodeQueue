@@ -48,6 +48,35 @@ binary, an unavailable repository folder, a non-zero `xq` exit (stderr is shown)
 unreadable output and an unsupported `schema_version` each show a diagnostic
 banner. The last good state stays visible during a failure.
 
+## Setup and agent integration (XQ-20)
+
+A three-page setup (Locations, Queue, Agents) opens on first launch and from the
+toolbar's More menu, the empty state, and the banner shown when the repository
+has no builder. Move between pages with Back/Continue, the page dots, or a
+horizontal two-finger swipe in either direction. Paging only changes the page.
+A swipe that starts over an editable field or over the sideways-scrolling raw
+`xq` output is left to that control.
+
+- First run appears only for an unconfigured launch: nothing injected through
+  `--xq-path`, `--repo`, `XQ_CLI_PATH` or `XQ_REPOSITORY`, no saved settings,
+  not previously skipped, no active job. Skipping saves one GUI preference and
+  nothing else.
+- Claude Code, Codex CLI and OpenCode are detected by file presence in PATH
+  (absolute entries only) and conventional home, Homebrew and `/usr` locations.
+  Candidates are never executed. Detected clients are pre-selected; every client
+  can be selected manually. Detection does not prove hooks are active.
+- The selected worktree (main or linked, and the root when a subfolder was
+  chosen) is shown before queue setup or installation.
+- Queue setup is its own button (`xq init`, or `xq init --use-main-worktree`
+  after confirmation). Installation is a separate button per client or for the
+  selection and runs one `xq install <claude|codex|opencode>` per client in the
+  repository folder (never `all`). Changed and unchanged files, conflicts with
+  their resolution, trust steps, and the full stdout/stderr (kept on conflict)
+  are shown per client; one client's conflict never blocks the others.
+- Tests: `swift test` uses the fake CLI. Set `XQ_BIN=/path/to/xq` to also drive
+  the real binary in a temporary home and Git worktrees
+  (`go build -o /tmp/xq ./cmd/xq`).
+
 ## Behavior notes
 
 - "Safe to edit" appears only when `ready_to_edit` is true. Stopping, restoring,
