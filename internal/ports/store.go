@@ -18,6 +18,7 @@ var (
 	ErrInvalidTransition = errors.New("invalid queue state transition")
 	ErrMaintenanceDenied = errors.New("builder is unavailable for maintenance")
 	ErrCommitUncertain   = errors.New("queue state mutation may have committed")
+	ErrStateUpgradeBusy  = errors.New("queue state still contains an active lease, a builder block, or maintenance")
 )
 
 // Store is owned by internal/store (XQ-03). Each instance is bound to one
@@ -39,6 +40,8 @@ type Store interface {
 	// ref already exists). Replay returns the original job, with Created false.
 	// A reused request key with different input returns ErrRequestConflict.
 	// A candidate ID collision with a different job returns ErrJobIDConflict.
+	// The caller must hold upgrade ownership when introducing a source mode
+	// that changes the on-disk format.
 	Enqueue(ctx context.Context, candidateID string, request model.JobRequest, now time.Time) (Admission, error)
 
 	// ExpireWaiting finalizes queued jobs whose wait deadline has arrived and

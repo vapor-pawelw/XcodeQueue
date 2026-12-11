@@ -107,10 +107,24 @@ Snapshot submissions require a task worktree separate from the registered
 builder. Snapshot capture refuses sparse index entries, conflicts, populated
 or changed submodules, unsupported checkout conversions, and Git ref
 backends other than the files backend. The worker isolates snapshot checkout
-from external Git filters and verifies raw staged files before LFS preflight.
-An unchanged LFS pointer or matching local payload reuses the committed
-pointer. Commit new or changed LFS inputs and submit with the default
-`xq run` workflow.
+from external Git filters and checks the final tree after LFS preflight.
+It verifies ordinary files and unselected LFS pointers against the Git tree
+and selected materialized assets against their pinned payload digests.
+Commit new or changed LFS inputs and submit with the default `xq run`
+workflow.
+
+On an existing v1 queue, ordinary HEAD submissions keep the format. The
+first snapshot upgrades the queue to v3 while holding the existing worker
+lock and hands the lock to the upgraded worker. If a worker still owns the
+queue, use the upgraded `xq pause`, let active jobs finish or cancel them
+through `xq cancel`, and wait for the worker to exit before retrying the
+snapshot. A paused worker continues enforcing queued wait deadlines. If a
+lease or builder block remains after the worker exits, use the upgraded
+`xq recover` before retrying. Resume with the upgraded `xq resume` when
+ready to dispatch. Older clients reject v3 even for status requests.
+If admission succeeds but worker startup fails, keep the job reference and
+run the upgraded `xq resume`. For an uncertain admission, retry with the
+same request ID and snapshot inputs.
 
 ### Queue controls
 

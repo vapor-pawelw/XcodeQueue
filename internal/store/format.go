@@ -276,6 +276,9 @@ func decodeState(data []byte) (*state, error) {
 		}
 		s.Jobs = append(s.Jobs, jobFromDoc(&doc.Jobs[i]))
 	}
+	if doc.Version == StateVersion && !s.HasSnapshots() {
+		return nil, corrupt("state version %d requires a snapshot request", StateVersion)
+	}
 	if err := validateState(st); err != nil {
 		return nil, err
 	}

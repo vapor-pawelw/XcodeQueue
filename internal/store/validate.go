@@ -140,7 +140,7 @@ func validateRegistration(r model.Registration) error {
 
 func validateRequest(r model.JobRequest) error {
 	switch r.SourceMode {
-	case "", model.SourceHEAD, model.SourceSnapshot:
+	case "", model.SourceSnapshot:
 	default:
 		return fmt.Errorf("unknown source mode %q", r.SourceMode)
 	}

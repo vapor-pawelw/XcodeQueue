@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,36 @@ type ExecSpawner struct {
 }
 
 func (s ExecSpawner) Spawn(ctx context.Context, reg model.Registration) (<-chan error, error) {
+	return s.spawn(ctx, reg, nil)
+}
+
+func (s ExecSpawner) spawnWithLock(ctx context.Context, reg model.Registration, lock *workerLock) error {
+	read, ready, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer read.Close()
+	_, err = s.spawn(ctx, reg, []*os.File{lock.f, ready})
+	ready.Close()
+	if err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := read.SetReadDeadline(deadline); err != nil {
+			return err
+		}
+	}
+	var ack [1]byte
+	if _, err := io.ReadFull(read, ack[:]); err != nil {
+		return fmt.Errorf("compatible worker did not acknowledge startup: %w; see %s", err, WorkerLogPath(reg.Repository.StateDir))
+	}
+	if ack[0] != workerReady {
+		return errors.New("invalid worker startup acknowledgement")
+	}
+	return nil
+}
+
+func (s ExecSpawner) spawn(ctx context.Context, reg model.Registration, inherited []*os.File) (<-chan error, error) {
 	if s.Command == nil {
 		return nil, errors.New("no worker command is configured")
 	}
@@ -65,7 +96,11 @@ func (s ExecSpawner) Spawn(ctx context.Context, reg model.Registration) (<-chan 
 	}
 	defer log.Close()
 
+	if len(inherited) != 0 {
+		args = append(append([]string(nil), args...), InheritWorkerLockFlag)
+	}
 	cmd := exec.Command(path, args...)
+	cmd.ExtraFiles = inherited
 	cmd.Dir = stateDir
 	cmd.Env = s.Env
 	cmd.Stdout, cmd.Stderr = log, log

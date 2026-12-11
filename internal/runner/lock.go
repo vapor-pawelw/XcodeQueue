@@ -69,12 +69,7 @@ func tryLock(stateDir string) (*workerLock, bool, error) {
 		}
 		return nil, false, fmt.Errorf("worker lock %s: %w", path, err)
 	}
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if !errors.Is(err, syscall.EINTR) {
-			break
-		}
-	}
+	err = flockWorker(f)
 	switch {
 	case err == nil:
 		return &workerLock{f: f}, true, nil
@@ -84,6 +79,15 @@ func tryLock(stateDir string) (*workerLock, bool, error) {
 	default:
 		f.Close()
 		return nil, false, fmt.Errorf("lock %s: %w", path, err)
+	}
+}
+
+func flockWorker(f *os.File) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
 	}
 }
 

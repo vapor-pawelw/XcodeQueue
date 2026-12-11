@@ -86,8 +86,10 @@ snapshot. The user index, branch and working files retain their state.
 The submitting worktree must be separate from the builder. For staging and
 restoration the worker uses a private Git common directory to disable
 checkout transformations while keeping the builder's HEAD and index.
-It verifies raw bytes before LFS materialization. The saved source mode
-keeps this behavior across worker restarts and recovery.
+It verifies the final bytes after LFS materialization and before recording
+launch intent. The saved source mode keeps this behavior across worker
+restarts and recovery. The worker lease keeps queue workers serialized.
+An external writer can still race verification and process launch.
 
 ## Queue and locking model
 

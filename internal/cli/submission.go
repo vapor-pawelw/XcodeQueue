@@ -24,7 +24,6 @@ func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot,
 	}
 	request := cmd.request
 	request.Source = selection.Source
-	request.SourceMode = model.SourceHEAD
 	if cmd.capture {
 		request.SourceMode = model.SourceSnapshot
 	}
@@ -36,9 +35,29 @@ func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot,
 		return fmt.Errorf("pin commit %s for %s: %w", request.Source.Commit, id, err)
 	}
 
-	admission, err := q.store.Enqueue(ctx, id, request, c.now())
+	var admission ports.Admission
+	write := func(ctx context.Context) error {
+		var err error
+		admission, err = q.store.Enqueue(ctx, id, request, c.now())
+		return err
+	}
+	var activationErr error
+	upgrade := cmd.capture && !snapshot.HasSnapshots()
+	if upgrade {
+		upgrader, ok := c.worker.(ports.StateUpgrader)
+		if !ok {
+			err = errors.New("worker does not support upgrading queue state for snapshots")
+		} else {
+			activationErr, err = upgrader.UpgradeState(ctx, q.reg, write)
+		}
+	} else {
+		err = write(ctx)
+	}
 	switch {
 	case errors.Is(err, ports.ErrCommitUncertain):
+		if activationErr != nil {
+			fmt.Fprintf(stderr, "Worker activation after the uncertain write failed: %v. Run xq resume with the upgraded binary.\n", activationErr)
+		}
 		if request.RequestID != "" {
 			return fmt.Errorf("admission of %s is uncertain: %w. Repeat the same submission with --request-id %q", id, err, request.RequestID)
 		}
@@ -67,8 +86,11 @@ func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot,
 		fmt.Fprintln(stderr, "Uncommitted changes were excluded.")
 	}
 	if job.Outcome == "" {
-		if err := c.worker.Activate(ctx, q.reg); err != nil {
-			return fmt.Errorf("job %s was admitted. Worker activation failed: %w. Run xq resume when ready to dispatch", reference, err)
+		if !upgrade {
+			activationErr = c.worker.Activate(ctx, q.reg)
+		}
+		if activationErr != nil {
+			return fmt.Errorf("job %s was admitted. Worker activation failed: %w. Run xq resume when ready to dispatch", reference, activationErr)
 		}
 	}
 	return writeErr

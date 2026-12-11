@@ -167,16 +167,33 @@ func (r *Runner) activate(ctx context.Context, reg model.Registration) error {
 // ctx ends. It returns nil when another worker owns the queue. A job active
 // when ctx ends is stopped, restored and finalized before Serve returns.
 func (r *Runner) Serve(ctx context.Context, stateDir string) error {
+	return r.serve(ctx, stateDir, nil, nil)
+}
+
+func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, ready *os.File) error {
 	st, err := r.deps.OpenStore(stateDir)
 	if err != nil {
+		lock.release()
 		return err
 	}
-	lock, ok, err := acquireLock(ctx, stateDir, r.opts.LockRetry)
-	if err != nil || !ok {
-		if err == nil {
-			r.opts.Logf("another worker owns %s", stateDir)
+	var ok bool
+	if lock == nil {
+		lock, ok, err = acquireLock(ctx, stateDir, r.opts.LockRetry)
+		if err != nil || !ok {
+			if err == nil {
+				r.opts.Logf("another worker owns %s", stateDir)
+			}
+			return err
 		}
-		return err
+	}
+	if ready != nil {
+		if _, err := st.Snapshot(ctx); err != nil {
+			lock.release()
+			return err
+		}
+		// If the submitter exited, still serve the admitted work.
+		_, _ = ready.Write([]byte{workerReady})
+		_ = ready.Close()
 	}
 	for {
 		writeWorkerPID(stateDir)

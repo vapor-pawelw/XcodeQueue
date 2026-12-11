@@ -37,14 +37,20 @@ type Checkout interface {
 }
 
 // SnapshotCheckout stages raw Git files under the same lease and recovery
-// contract as Checkout. Its verification runs before LFS materialization.
+// contract as Checkout. Verification checks the final tree, including
+// required LFS payloads, immediately before launch.
 type SnapshotCheckout interface {
-	// IsLegacySnapshot recognizes snapshots queued before source mode was persisted.
-	IsLegacySnapshot(ctx context.Context, builder model.Builder, commit string) (bool, error)
 	PreflightSnapshot(ctx context.Context, builder model.Builder, source model.Source) (model.SavedCheckout, error)
 	StageSnapshot(ctx context.Context, builder model.Builder, source model.Source, saved model.SavedCheckout) error
-	VerifySnapshot(ctx context.Context, builder model.Builder, commit string) error
+	VerifySnapshot(ctx context.Context, builder model.Builder, commit string, payloads map[string]model.LFSPayload) error
 	RestoreSnapshot(ctx context.Context, builder model.Builder, commit string, saved model.SavedCheckout) error
+}
+
+// StateUpgrader serializes a format-changing write with the existing worker
+// lock and hands that same lock to a compatible worker. The two errors keep
+// activation failures distinct from already-committed or uncertain writes.
+type StateUpgrader interface {
+	UpgradeState(ctx context.Context, reg model.Registration, write func(context.Context) error) (activationErr, writeErr error)
 }
 
 // Assets is owned by internal/assets (XQ-06). Materialize checks the staged
@@ -61,6 +67,9 @@ type AssetRequest struct {
 	Registration  model.Registration
 	Commit        string
 	RequiredPaths []string
+	// If supplied, record the pinned payload for each selected path whose
+	// materialization succeeded. The caller supplies an empty map.
+	Materialized map[string]model.LFSPayload
 }
 
 // Worker is owned by internal/runner (XQ-09). The CLI calls it through this port.

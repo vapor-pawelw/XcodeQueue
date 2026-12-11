@@ -54,6 +54,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return printHelp(stdout, stderr, usage)
 	}
 	command, operands := args[0], args[1:]
+	inheritWorkerLock := false
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "xq %s: %v\n", command, err)
 		return 1
@@ -69,6 +70,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return 2
 		}
 	case workerCommand:
+		if len(operands) == 2 && operands[1] == runner.InheritWorkerLockFlag {
+			inheritWorkerLock = true
+			operands = operands[:1]
+		}
 		if len(operands) != 1 || !filepath.IsAbs(operands[0]) {
 			fmt.Fprintln(stderr, "Usage: xq __worker ABSOLUTE_STATE_DIR")
 			return 2
@@ -111,7 +116,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return fail(err)
 	}
 	if command == workerCommand {
-		if err := queueRunner.Serve(ctx, operands[0]); err != nil {
+		serve := queueRunner.Serve
+		if inheritWorkerLock {
+			serve = queueRunner.ServeInherited
+		}
+		if err := serve(ctx, operands[0]); err != nil {
 			return fail(err)
 		}
 		return 0

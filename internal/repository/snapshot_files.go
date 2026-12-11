@@ -18,6 +18,7 @@ import (
 	"syscall"
 
 	"xcodequeue/internal/assets"
+	"xcodequeue/internal/model"
 )
 
 type snapshotCapture struct {
@@ -282,7 +283,9 @@ func (c snapshotCapture) checkSubmodule(name string) error {
 // VerifySnapshotFiles checks worktree bytes and Git modes without invoking
 // clean filters. Nil names selects the entire tree. A non-nil list selects
 // existing entries from that tree, for checking a checkout transition.
-func VerifySnapshotFiles(ctx context.Context, worktree, commit string, names []string) error {
+// Required LFS payloads are verified against their pointer identity. Other
+// paths, including unselected LFS pointers, must match the Git bytes.
+func VerifySnapshotFiles(ctx context.Context, worktree, commit string, names []string, payloads map[string]model.LFSPayload) error {
 	entries, err := headEntries(ctx, worktree, commit)
 	if err != nil {
 		return err
@@ -293,10 +296,20 @@ func VerifySnapshotFiles(ctx context.Context, worktree, commit string, names []s
 	}
 	defer root.Close()
 	capture := snapshotCapture{root: root, oidLength: len(commit)}
+	// Read potentially large payloads first, then verify ordinary source
+	// files as close to launch as possible.
+	for _, name := range slices.Sorted(maps.Keys(payloads)) {
+		if err := capture.verifyPayload(ctx, name, entries[name].mode, payloads[name]); err != nil {
+			return fmt.Errorf("verify required LFS payload %q: %w", name, err)
+		}
+	}
 	if names == nil {
 		names = slices.Sorted(maps.Keys(entries))
 	}
 	for _, name := range names {
+		if _, materialized := payloads[name]; materialized {
+			continue
+		}
 		expected, ok := entries[name]
 		if !ok {
 			continue
@@ -310,4 +323,24 @@ func VerifySnapshotFiles(ctx context.Context, worktree, commit string, names []s
 		}
 	}
 	return nil
+}
+
+func (c snapshotCapture) verifyPayload(ctx context.Context, name, expectedMode string, expected model.LFSPayload) error {
+	verified := false
+	err := c.read(ctx, name, func(mode string, size int64, src io.Reader) error {
+		if (mode != "100644" && mode != "100755") || mode != expectedMode || size != expected.Size {
+			return errors.New("working file differs in mode or size from the pinned payload")
+		}
+		digest := sha256.New()
+		n, err := io.Copy(digest, src)
+		if err != nil {
+			return err
+		}
+		verified = n == expected.Size && hex.EncodeToString(digest.Sum(nil)) == expected.ObjectID
+		return nil
+	})
+	if err == nil && !verified {
+		return errors.New("working bytes do not match the pinned payload")
+	}
+	return err
 }

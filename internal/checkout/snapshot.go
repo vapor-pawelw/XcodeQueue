@@ -1,7 +1,6 @@
 package checkout
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,21 +14,6 @@ import (
 )
 
 var _ ports.SnapshotCheckout = (*Git)(nil)
-
-func (*Git) IsLegacySnapshot(ctx context.Context, builder model.Builder, commit string) (bool, error) {
-	if !validCommit(commit) {
-		return false, errors.New("expected a full source commit ID")
-	}
-	tree := worktree{path: builder.Path}
-	raw, err := tree.run(ctx, "cat-file", "commit", commit)
-	if err != nil {
-		return false, err
-	}
-	headers, message, ok := bytes.Cut(raw, []byte("\n\n"))
-	return ok && string(message) == "XcodeQueue worktree snapshot\n" &&
-		bytes.Contains(headers, []byte("\nauthor XcodeQueue <snapshot@xcodequeue.invalid> ")) &&
-		bytes.Contains(headers, []byte("\ncommitter XcodeQueue <snapshot@xcodequeue.invalid> ")), nil
-}
 
 func (*Git) PreflightSnapshot(ctx context.Context, builder model.Builder, source model.Source) (model.SavedCheckout, error) {
 	if err := separateSnapshotWorktrees(builder, source); err != nil {
@@ -54,7 +38,7 @@ func (*Git) RestoreSnapshot(ctx context.Context, builder model.Builder, commit s
 	return nil
 }
 
-func (*Git) VerifySnapshot(ctx context.Context, builder model.Builder, commit string) error {
+func (*Git) VerifySnapshot(ctx context.Context, builder model.Builder, commit string, payloads map[string]model.LFSPayload) error {
 	tree, err := openWorktree(ctx, builder)
 	if err != nil {
 		return err
@@ -71,7 +55,7 @@ func (*Git) VerifySnapshot(ctx context.Context, builder model.Builder, commit st
 	if err := tree.verifySnapshotIndex(ctx, commit); err != nil {
 		return err
 	}
-	return repository.VerifySnapshotFiles(ctx, builder.Path, commit, nil)
+	return repository.VerifySnapshotFiles(ctx, builder.Path, commit, nil, payloads)
 }
 
 func (tree worktree) verifySnapshotIndex(ctx context.Context, commit string) error {
@@ -204,7 +188,7 @@ func (tree worktree) verifyPathsBeingReplaced(ctx context.Context, from, to stri
 	}
 	// Only verify existing paths the switch could replace. The separate
 	// launch check verifies every target entry once.
-	if err := repository.VerifySnapshotFiles(ctx, tree.path, from, names); err != nil {
+	if err := repository.VerifySnapshotFiles(ctx, tree.path, from, names, nil); err != nil {
 		return fmt.Errorf("%w: builder has non-raw bytes at a path being replaced: %v", errConflict, err)
 	}
 	return nil

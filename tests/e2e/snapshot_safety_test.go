@@ -10,7 +10,7 @@ import (
 )
 
 func TestSnapshotCheckoutIsolatesFilters(t *testing.T) {
-	for _, filter := range []string{"unset", "unspecified", "added-after-admission", "added-after-staging", "legacy-state"} {
+	for _, filter := range []string{"unset", "unspecified", "added-after-admission", "added-after-staging"} {
 		t.Run(filter, func(t *testing.T) {
 			f := newFixture(t)
 			f.initQueue(f.task)
@@ -33,21 +33,6 @@ func TestSnapshotCheckoutIsolatesFilters(t *testing.T) {
 			options := []string{"--snapshot", "--request-id", "snapshot-filter"}
 			argv := fixtureArgv("read=app/VERSION", "record="+evidence)
 			id, _ := f.submit(f.task, options, argv)
-			if filter == "legacy-state" {
-				// Reproduce a pending snapshot admitted by the v1 writer.
-				f.waitWorkerExit()
-				state := filepath.Join(f.stateDir, "state.json")
-				data := readFile(t, state)
-				if !strings.Contains(data, `"source_mode": "snapshot",`) || !strings.Contains(data, `"version": 3,`) {
-					t.Fatal("snapshot mode was not persisted")
-				}
-				data = strings.Replace(data, `"source_mode": "snapshot",`, "", 1)
-				data = strings.Replace(data, `"version": 3,`, `"version": 1,`, 1)
-				writeFile(t, state, data)
-				if replay, _ := f.submit(f.task, options, argv); replay != id {
-					t.Fatalf("legacy replay = %s, want %s", replay, id)
-				}
-			}
 			if !ambiguous {
 				checkpoint := "claimed"
 				if filter == "added-after-staging" {
@@ -187,24 +172,13 @@ func TestQueuePinsSuppressReferenceHooks(t *testing.T) {
 }
 
 func TestSnapshotUsesLocalLFSObjectsDespiteGitOverrides(t *testing.T) {
-	f := newFixture(t)
-	payload := "verified LFS content\n"
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
-	pointer := fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", digest, len(payload))
-	writeFile(t, filepath.Join(f.task, ".gitattributes"), "*.bin filter=lfs -text\n")
-	file := filepath.Join(f.task, "app", "asset.bin")
-	writeFile(t, file, pointer)
-	f.git(f.task, "add", ".gitattributes", "app/asset.bin")
-	f.git(f.task, "commit", "-qm", "LFS pointer")
-	writeFile(t, file, payload)
-	writeFile(t, filepath.Join(f.repo, ".git", "lfs", "objects", digest[:2], digest[2:4], digest), payload)
-	f.initQueue(f.task)
+	f, payload, pointer := snapshotLFSFixture(t)
 	objects := filepath.Join(f.root, "empty-objects")
 	if err := os.Mkdir(objects, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	evidence := f.path("lfs-job.json")
-	args := append([]string{"run", "--snapshot", "--"}, fixtureArgv("read=app/asset.bin", "record="+evidence)...)
+	args := append([]string{"run", "--snapshot", "--"}, fixtureArgv("read=app/asset.bin", "read=app/unselected.bin", "record="+evidence)...)
 	r := f.runEnv(f.task, []string{"GIT_OBJECT_DIRECTORY=" + objects}, args...)
 	if r.code != 0 {
 		t.Fatalf("snapshot with inherited object override:\n%s", r)
@@ -213,8 +187,89 @@ func TestSnapshotUsesLocalLFSObjectsDespiteGitOverrides(t *testing.T) {
 	if job, wait := f.waitDone(id); job.Outcome != "succeeded" {
 		t.Fatalf("LFS snapshot %+v\n%s", job, wait)
 	}
-	if got := f.record(evidence).Reads["app/asset.bin"]; got != payload {
-		t.Fatalf("LFS snapshot read %q", got)
+	if reads := f.record(evidence).Reads; reads["app/asset.bin"] != payload || reads["app/unselected.bin"] != pointer {
+		t.Fatalf("LFS snapshot read the wrong selected or unselected input: %q", reads)
 	}
 	f.waitRefReleased(id)
+}
+
+func snapshotLFSFixture(t *testing.T) (*fixture, string, string) {
+	t.Helper()
+	f := newFixture(t)
+	payload := "verified LFS content\n"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	pointer := fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", digest, len(payload))
+	writeFile(t, filepath.Join(f.task, ".gitattributes"), "*.bin filter=lfs -text\n")
+	file := filepath.Join(f.task, "app", "asset.bin")
+	writeFile(t, file, pointer)
+	writeFile(t, filepath.Join(f.task, "app", "unselected.bin"), pointer)
+	f.git(f.task, "add", ".gitattributes", "app/asset.bin", "app/unselected.bin")
+	f.git(f.task, "commit", "-qm", "LFS pointers")
+	writeFile(t, file, payload)
+	writeFile(t, filepath.Join(f.repo, ".git", "lfs", "objects", digest[:2], digest[2:4], digest), payload)
+	f.initQueue(f.task)
+	writeFile(t, filepath.Join(f.stateDir, "lfs-required-paths"), "app/asset.bin\n")
+	return f, payload, pointer
+}
+
+func TestSnapshotRejectsEditDuringAssetPreflight(t *testing.T) {
+	f, _, _ := snapshotLFSFixture(t)
+	reached, release := f.path("asset-preflight-reached"), f.releasePath("asset-preflight")
+	wrapper := filepath.Join(f.bin, "git")
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+if [ "$#" -ge 5 ] && [ "$1" = '--git-dir=%s' ] &&
+   [ "$3" = rev-parse ] && [ "$5" = --git-common-dir ]; then
+    touch '%s'
+    while [ ! -e '%s' ]; do sleep 0.02; done
+fi
+exec /usr/bin/git "$@"
+`, filepath.Join(f.builder, ".git"), reached, release)
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(f.task, "app", "VERSION"), "captured\n")
+	evidence := f.path("unexpected-launch.json")
+	id, _ := f.submit(f.task, []string{"--snapshot"}, fixtureArgv("record="+evidence))
+	f.awaitFile(reached)
+	edited := filepath.Join(f.builder, "app", "VERSION")
+	content := "edit while LFS preflight is running\n"
+	writeFile(t, edited, content)
+	f.release(release)
+	assertSnapshotVerificationFailure(t, f, id, evidence, edited, content, "app/VERSION")
+}
+
+func TestSnapshotChecksRequiredPayloadAndUnselectedPointerBeforeLaunch(t *testing.T) {
+	for _, file := range []string{"asset.bin", "unselected.bin"} {
+		t.Run(file, func(t *testing.T) {
+			f, payload, pointer := snapshotLFSFixture(t)
+			f.hold("launch")
+			evidence := f.path("unexpected-launch.json")
+			id, _ := f.submit(f.task, []string{"--snapshot"}, fixtureArgv("record="+evidence))
+			f.reached("launch")
+			edited := filepath.Join(f.builder, "app", file)
+			want, replacement := payload, strings.Repeat("x", len(payload))
+			if file == "unselected.bin" {
+				want, replacement = pointer, payload
+			}
+			if readFile(t, edited) != want {
+				t.Fatal("launch checkpoint ran before the selected LFS materialization")
+			}
+			writeFile(t, edited, replacement)
+			f.unhold("launch")
+			assertSnapshotVerificationFailure(t, f, id, evidence, edited, replacement, "app/"+file)
+		})
+	}
+}
+
+func assertSnapshotVerificationFailure(t *testing.T, f *fixture, id, evidence, edited, content, rel string) {
+	t.Helper()
+	job, wait := f.waitDone(id)
+	if job.Outcome != "failed" || job.Diagnostic == nil || job.Diagnostic.Code != "snapshot_verification_failed" ||
+		!strings.Contains(job.Diagnostic.Message, rel) || job.StartedAt != nil || exists(evidence) {
+		t.Fatalf("snapshot launched or did not report the late edit: %+v\n%s", job, wait)
+	}
+	if f.status().Builder.Health != "blocked" || readFile(t, edited) != content || f.jobRef(id) != job.Commit {
+		t.Fatal("verification failure did not preserve the changed file and blocked-job pin")
+	}
 }

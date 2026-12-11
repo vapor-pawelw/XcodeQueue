@@ -72,3 +72,13 @@ type QueueSnapshot struct {
 	Block            *BuilderBlock
 	Jobs             []Job // Ascending admission sequence.
 }
+
+// HasSnapshots reports whether this queue has admitted a snapshot request.
+func (s QueueSnapshot) HasSnapshots() bool {
+	for _, job := range s.Jobs {
+		if job.Request.SourceMode == SourceSnapshot {
+			return true
+		}
+	}
+	return false
+}

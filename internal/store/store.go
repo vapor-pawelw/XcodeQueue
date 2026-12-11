@@ -2,7 +2,7 @@
 //
 // A state directory holds two files:
 //
-//   - state.json: versioned state (format "xcodequeue-state", version 1),
+//   - state.json: versioned state (format "xcodequeue-state"),
 //     replaced atomically on each committed mutation by writing and syncing a
 //     private temporary file, renaming it over the old file and syncing the
 //     directory.
@@ -11,7 +11,7 @@
 //     it; reads take a shared lock. The kernel drops the lock if the holder
 //     dies, so a crash cannot leave a stale lock.
 //
-// The store never resets or repairs a file it cannot read as version 1: it
+// The store never resets or repairs a file it cannot read: it
 // returns a *StateError wrapping ports.ErrInvalidState and leaves the file
 // unchanged. No transaction calls Git or starts a child process.
 package store
@@ -178,6 +178,12 @@ func (s *Store) Enqueue(ctx context.Context, candidateID string, request model.J
 		}
 		if findJob(st, candidateID) != nil {
 			return nil, false, fmt.Errorf("%w: %s", ports.ErrJobIDConflict, candidateID)
+		}
+		if request.SourceMode == model.SourceSnapshot && !st.snap.HasSnapshots() &&
+			(st.snap.Active != nil || st.snap.Block != nil || st.snap.Maintenance != nil) {
+			// Maintenance can acquire its state lease independently of the
+			// worker lock. Recheck under the state lock before the first v3 write.
+			return nil, false, ports.ErrStateUpgradeBusy
 		}
 		job := model.Job{
 			ID:         candidateID,
@@ -589,10 +595,7 @@ func usedToken(s *model.QueueSnapshot, token string) bool {
 }
 
 func sameRequest(a, b model.JobRequest) bool {
-	if a.SourceMode != "" && b.SourceMode != "" && a.SourceMode != b.SourceMode {
-		return false
-	}
-	return a.Source == b.Source && a.WaitTimeout == b.WaitTimeout &&
+	return a.SourceMode == b.SourceMode && a.Source == b.Source && a.WaitTimeout == b.WaitTimeout &&
 		a.RunTimeout == b.RunTimeout && reflect.DeepEqual(a.Argv, b.Argv)
 }
 

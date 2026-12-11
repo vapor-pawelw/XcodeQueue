@@ -230,11 +230,15 @@ func (f *fixture) run(dir string, args ...string) result {
 }
 
 func (f *fixture) runEnv(dir string, extraEnv []string, args ...string) result {
+	return f.runBinary(dir, extraEnv, f.xq, args...)
+}
+
+func (f *fixture) runBinary(dir string, extraEnv []string, binary string, args ...string) result {
 	f.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
-	cmd := f.command(ctx, dir, extraEnv, f.xq, args...)
+	cmd := f.command(ctx, dir, extraEnv, binary, args...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	r := result{args: args, dir: dir, stdout: stdout.String(), stderr: stderr.String()}

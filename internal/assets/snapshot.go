@@ -1,12 +1,13 @@
 package assets
 
-import "context"
+import (
+	"context"
+
+	"xcodequeue/internal/model"
+)
 
 // PointerIdentity is the payload identity recorded by an LFS pointer.
-type PointerIdentity struct {
-	ObjectID string
-	Size     int64
-}
+type PointerIdentity = model.LFSPayload
 
 // TreePointers inspects local Git objects from a commit or tree without
 // requiring a checkout or accessing the LFS cache.

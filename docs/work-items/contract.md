@@ -14,9 +14,10 @@ compose them at the CLI entry point. The numbered work items refine
   child of `HEAD` built from the current worktree bytes of indexed paths and
   exact nonignored untracked files named by `--include`. The real index remains
   untouched. A snapshot must come from outside the registered builder worktree.
-  The worker disables checkout filters for snapshots and verifies the raw staged
-  input before LFS materialization. Local commits need no push. Protect the
-  selected SHA with a queue-owned local ref until the job is finalized.
+  The worker disables checkout filters for snapshots and verifies the staged
+  input and selected payloads after LFS materialization. Local commits need no
+  push. Protect the selected SHA with a queue-owned local ref until the job is
+  finalized.
 - `xq init` creates a dedicated linked worktree at
   `~/.local/share/xcodequeue/builders/<repo-id>`. `xq init --use-main-worktree`
   explicitly registers the repository's main worktree. Setup is idempotent. Changing

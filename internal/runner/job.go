@@ -36,11 +36,12 @@ type run struct {
 
 // end describes how a job finishes after it may have touched the builder.
 type end struct {
-	outcome model.JobOutcome
-	diag    *model.Diagnostic
-	assets  []model.AssetDiagnostic
-	process model.ProcessResult
-	staged  bool // Staging was attempted, so the checkout must be restored.
+	outcome        model.JobOutcome
+	diag           *model.Diagnostic
+	assets         []model.AssetDiagnostic
+	process        model.ProcessResult
+	staged         bool // Staging was attempted, so the checkout must be restored.
+	retainCheckout bool // Verification detected unexpected state. Leave it for recovery.
 }
 
 // runJob executes a claimed job. busy reports a requeue that should wait for
@@ -128,7 +129,7 @@ func (r *run) execute() (bool, error) {
 		return false, r.requeue(r.cancelDiag())
 	}
 	started := time.Now()
-	snapshot, err := w.snapshotCheckout(r.ctx, r.job)
+	snapshot, err := w.snapshotCheckout(r.job)
 	var saved model.SavedCheckout
 	if err == nil {
 		if snapshot != nil {
@@ -193,38 +194,38 @@ func (r *run) execute() (bool, error) {
 		return false, r.finish(r.cancelEnd())
 	}
 
+	var payloads map[string]model.LFSPayload
 	if snapshot != nil {
-		// Check raw bytes once, while LFS paths are still small pointer files.
-		// After this check only the verified LFS materializer changes inputs.
-		r.checkpoint(r.ctx, CheckpointLaunch)
-		if r.cancelled() {
-			return false, r.finish(r.cancelEnd())
-		}
-		if err := snapshot.VerifySnapshot(r.ctx, r.builder(), r.commit()); err != nil {
-			if r.cancelled() {
-				return false, r.finish(r.cancelEnd())
-			}
-			return false, r.finish(end{outcome: model.OutcomeFailed, staged: true, diag: &model.Diagnostic{
-				Code: "snapshot_verification_failed", Message: err.Error(),
-			}})
-		}
+		payloads = make(map[string]model.LFSPayload)
 	}
 	started = time.Now()
-	e, ok := r.materialize()
+	e, ok := r.materialize(payloads)
 	r.assetsTime = time.Since(started)
 	if !ok {
 		return false, r.finish(e)
 	}
-	if snapshot == nil {
-		r.checkpoint(r.ctx, CheckpointLaunch)
-	}
+	r.checkpoint(r.ctx, CheckpointLaunch)
 	if r.cancelled() {
 		return false, r.finish(r.cancelEnd())
+	}
+	if snapshot != nil {
+		started = time.Now()
+		err := snapshot.VerifySnapshot(r.ctx, r.builder(), r.commit(), payloads)
+		r.checkoutTime += time.Since(started)
+		if r.cancelled() {
+			return false, r.finish(r.cancelEnd())
+		}
+		if err != nil {
+			return false, r.finish(end{outcome: model.OutcomeFailed, staged: true, retainCheckout: true, diag: &model.Diagnostic{
+				Code: "snapshot_verification_failed", Message: err.Error(),
+				Hint: "Inspect the builder changes, then run xq recover when the checkout is safe.",
+			}})
+		}
 	}
 	return false, r.finish(r.launch())
 }
 
-func (r *run) materialize() (end, bool) {
+func (r *run) materialize(payloads map[string]model.LFSPayload) (end, bool) {
 	w := r.w
 	var paths []string
 	if f := w.opts().RequiredPaths; f != nil {
@@ -240,7 +241,7 @@ func (r *run) materialize() (end, bool) {
 		}
 	}
 	diags, err := w.deps().Assets.Materialize(r.ctx, ports.AssetRequest{
-		Registration: w.reg, Commit: r.commit(), RequiredPaths: paths,
+		Registration: w.reg, Commit: r.commit(), RequiredPaths: paths, Materialized: payloads,
 	})
 	switch {
 	case err == nil:
@@ -368,6 +369,8 @@ func (r *run) finish(e end) error {
 	switch {
 	case e.process.Activity == model.ActivityLive || e.process.Activity == model.ActivityUnverified:
 		safety = blocked(processDiag(r.job, r.journal.Process, e.process))
+	case e.retainCheckout:
+		safety = blocked(*e.diag)
 	case e.staged:
 		_ = r.record(ports.ActiveUpdate{Phase: model.PhaseRestoring})
 		started := time.Now()
@@ -410,7 +413,7 @@ func (w *worker) restore(ctx context.Context, job model.Job, saved model.SavedCh
 	if f := w.opts().Checkpoint; f != nil {
 		f(ctx, job.ID, CheckpointRestore)
 	}
-	snapshot, err := w.snapshotCheckout(ctx, job)
+	snapshot, err := w.snapshotCheckout(job)
 	if err != nil {
 		return err
 	}
@@ -420,23 +423,13 @@ func (w *worker) restore(ctx context.Context, job model.Job, saved model.SavedCh
 	return w.deps().Checkout.Restore(ctx, w.reg.Builder, job.Request.Source.Commit, saved)
 }
 
-func (w *worker) snapshotCheckout(ctx context.Context, job model.Job) (ports.SnapshotCheckout, error) {
-	if job.Request.SourceMode == model.SourceHEAD {
+func (w *worker) snapshotCheckout(job model.Job) (ports.SnapshotCheckout, error) {
+	if job.Request.SourceMode != model.SourceSnapshot {
 		return nil, nil
 	}
 	checkout, supported := w.deps().Checkout.(ports.SnapshotCheckout)
-	if job.Request.SourceMode == model.SourceSnapshot {
-		if !supported {
-			return nil, errors.New("builder checkout does not support verified snapshots")
-		}
-		return checkout, nil
-	}
 	if !supported {
-		return nil, nil
-	}
-	legacy, err := checkout.IsLegacySnapshot(ctx, w.reg.Builder, job.Request.Source.Commit)
-	if err != nil || !legacy {
-		return nil, err
+		return nil, errors.New("builder checkout does not support verified snapshots")
 	}
 	return checkout, nil
 }
