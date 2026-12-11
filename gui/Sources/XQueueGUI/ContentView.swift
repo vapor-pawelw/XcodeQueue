@@ -4,62 +4,35 @@ import XQCore
 struct ContentView: View {
     @Bindable var model: QueueViewModel
     let terminal: TerminalCommandModel
-    @State private var showingSettings = false
     @State private var setupPresentation: SetupPresentation?
 
     var body: some View {
+        let diagnostic = model.diagnosticError.map(QueueDiagnostic.init(error:))
         VStack(spacing: 0) {
-            // Banners sit directly under the toolbar and content takes the rest.
-            if terminal.needsRestore { TerminalBanner(terminal: terminal) }
-            if let error = model.diagnosticError {
-                DiagnosticBanner(
-                    error: error, hasStale: model.snapshot != nil,
-                    openSettings: { showingSettings = true },
-                    openSetup: error.isUnregisteredRepository || error == .notConfigured
-                        ? { setupPresentation = SetupPresentation(isFirstRun: false) } : nil)
-            }
-            switch model.screen {
-            case .queue:
-                if let status = model.status, let safety = model.editSafety {
-                    BuilderHeader(status: status, safety: safety)
-                        .accessibilityIdentifier(model.settings.cliSource == .bundled && model.connectionError == nil
-                                                 ? "queue-using-bundled-xq" : "queue-builder-status")
-                    Divider()
-                    NavigationSplitView {
-                        JobSidebar(model: model)
-                            .navigationSplitViewColumnWidth(min: 280, ideal: 320)
-                    } detail: {
-                        if let job = model.selectedJob {
-                            JobDetail(model: model, job: job)
-                        } else {
-                            ContentUnavailableView("Select a job", systemImage: "list.bullet.rectangle",
-                                                   description: Text("Choose a job to see its commit, timing and captured output."))
-                        }
-                    }
+            if let snapshot = model.snapshot {
+                configuredQueue(snapshot, diagnostic: diagnostic)
+            } else {
+                notices(diagnostic)
+                switch model.screen {
+                case .reading:
+                    ProgressView("Reading queue…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .needsSetup(let reason):
+                    SetupEmptyState(reason: reason, repository: model.settings.repositoryPath, openSetup: openSetup)
+                case .unavailable, .queue:
+                    Spacer(minLength: 0)
                 }
-            case .reading:
-                ProgressView("Reading queue…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .needsSetup(let reason):
-                SetupEmptyState(reason: reason, repository: model.settings.repositoryPath) {
-                    setupPresentation = SetupPresentation(isFirstRun: false)
-                }
-            case .unavailable:
-                // The diagnostic above has the details and the actions.
-                ContentUnavailableView(
-                    "Queue unavailable", systemImage: "exclamationmark.triangle",
-                    description: Text("Fix the problem above, then refresh."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            if let message = model.actionError {
-                ActionErrorBar(message: message) { model.clearActionError() }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .toolbar {
-            ControlsToolbar(model: model, showingSettings: $showingSettings) {
-                setupPresentation = SetupPresentation(isFirstRun: false)
-            }
+        .background {
+            EditSafetyAnnouncements(safety: model.editSafety,
+                                    disconnected: model.snapshot != nil && diagnostic != nil)
+                .accessibilityHidden(true)
         }
+        .toolbar {
+            ControlsToolbar(model: model, recovery: diagnostic?.repair, openSetup: openSetup)
+        }
+        .focusedSceneValue(\.queueForRefresh, refreshTarget(diagnostic: diagnostic))
         .task {
             terminal.refresh()
             // Only an unconfigured launch is offered setup. Launches that inject
@@ -74,91 +47,210 @@ struct ContentView: View {
                 // A confirmed setup takes effect at once: remember the choices and
                 // read the queue again while the results are still on screen.
                 OnboardingPreference.markDismissed()
-                applied.save()
-                model.updateSettings(applied)
+                applySettings(applied)
                 terminal.refresh()
             } finish: { chosen in
                 OnboardingPreference.markDismissed()
-                if let chosen {
-                    chosen.save()
-                    model.updateSettings(chosen)
-                }
+                if let chosen, chosen != model.settings { applySettings(chosen) }
                 terminal.refresh()
                 setupPresentation = nil
             }
         }
-        .sheet(isPresented: $showingSettings) { SettingsView(model: model, terminal: terminal) }
         .sheet(isPresented: cleanupSheetBinding) { CleanupSheet(model: model) }
-        .confirmationDialog(confirmTitle, isPresented: confirmBinding, titleVisibility: .visible) {
-            switch model.pendingConfirmation {
-            case .abortAndPause?:
-                Button("Cancel Job and Pause", role: .destructive) { Task { await model.confirmAbortAndPause() } }
-            case .cancelActive(let jobID)?:
-                // `jobID` is captured here, while the dialog is presented. The
-                // binding clears pendingConfirmation before this Task runs.
-                Button("Cancel Job", role: .destructive) { Task { await model.confirmCancelActive(jobID: jobID) } }
-            case nil: EmptyView()
+        .sheet(item: confirmBinding) { confirmation in
+            QueueConfirmationSheet(confirmation: confirmation,
+                                   isWorking: model.actionInFlight,
+                                   keepRunning: model.dismissConfirmation) {
+                Task { await model.confirm(confirmation) }
             }
-            Button("Keep Running", role: .cancel) { model.dismissConfirmation() }
-        } message: {
-            Text(confirmMessage)
         }
+    }
+
+    private func configuredQueue(_ snapshot: QueueSnapshot, diagnostic: QueueDiagnostic?) -> some View {
+        NavigationSplitView {
+            JobSidebar(model: model)
+                .navigationSplitViewColumnWidth(min: 280, ideal: 320)
+        } detail: {
+            VStack(spacing: 0) {
+                notices(diagnostic)
+                if let safety = model.editSafety {
+                    BuilderHeader(builder: snapshot.status.builder, safety: safety, paused: snapshot.status.paused)
+                }
+                if let job = model.selectedJob, let output = model.selectedJobOutput {
+                    JobDetail(model: model, job: job, output: output).id(job.id)
+                } else if snapshot.status.jobs.isEmpty {
+                    ContentUnavailableView {
+                        Label("No jobs yet", systemImage: "tray")
+                    } description: {
+                        if model.connectionError == nil && snapshot.status.builder.health == .healthy {
+                            Text("Submit a build through an agent or use `xq run -- <command>` from your worktree.")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("empty-queue")
+                } else {
+                    ContentUnavailableView("Select a job", systemImage: "list.bullet.rectangle")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(model.settings.cliSource == .bundled && diagnostic == nil
+                                     ? "queue-using-bundled-xq" : "queue-builder-status")
+            .navigationTitle(URL(fileURLWithPath: snapshot.worktreePath).lastPathComponent)
+            .navigationSubtitle(model.isMainWorktree ? "Main worktree builder" : "")
+        }
+    }
+
+    private func refreshTarget(diagnostic: QueueDiagnostic?) -> QueueViewModel? {
+        guard setupPresentation == nil, model.cleanup == .idle, model.pendingConfirmation == nil,
+              model.status != nil || diagnostic?.repair == .retry else { return nil }
+        return model
+    }
+
+    @ViewBuilder
+    private func notices(_ diagnostic: QueueDiagnostic?) -> some View {
+        if diagnostic != nil || terminal.needsRestore || model.actionError != nil {
+            VStack(spacing: 6) {
+                if let diagnostic {
+                    DiagnosticBanner(
+                        diagnostic: diagnostic, hasStale: model.snapshot != nil,
+                        isRefreshing: model.isRefreshing, chooseRepository: chooseRepository,
+                        openSetup: openSetup, refresh: { Task { await model.refresh() } })
+                }
+                if terminal.needsRestore { TerminalBanner(terminal: terminal) }
+                if let message = model.actionError {
+                    Notice(.failure, title: "Queue action failed", details: message,
+                           detailsID: "queue-action-details", detailsContext: "queue action failure") {
+                        Button("Dismiss") { model.clearActionError() }
+                            .accessibilityIdentifier("dismiss-queue-action")
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+        }
+    }
+
+    private func openSetup() {
+        setupPresentation = SetupPresentation(isFirstRun: false)
+    }
+
+    private func chooseRepository() {
+        guard let path = RepositoryField.pickDirectory() else { return }
+        var chosen = model.settings
+        chosen.repositoryPath = path
+        applySettings(chosen)
+    }
+
+    private func applySettings(_ chosen: GUISettings) {
+        chosen.save()
+        model.updateSettings(chosen)
     }
 
     private var cleanupSheetBinding: Binding<Bool> {
         Binding(get: { model.cleanup != .idle }, set: { if !$0 { model.dismissCleanup() } })
     }
-    private var confirmBinding: Binding<Bool> {
-        Binding(get: { model.pendingConfirmation != nil }, set: { if !$0 { model.dismissConfirmation() } })
+    private var confirmBinding: Binding<PendingConfirmation?> {
+        Binding(get: { model.pendingConfirmation }, set: { if $0 == nil { model.dismissConfirmation() } })
     }
-    private var confirmTitle: String {
-        model.pendingConfirmation == .abortAndPause ? "Cancel the active job and pause?" : "Cancel the active job?"
-    }
-    private var confirmMessage: String {
-        switch model.pendingConfirmation {
-        case .abortAndPause?:
-            "The build stops and the queue pauses. Queued jobs stay in order. The checkout is safe to edit only after xq reports it restored."
-        default:
-            "xq asks the running build to stop and restores the checkout before the next job."
+}
+
+private struct QueueConfirmationSheet: View {
+    let confirmation: PendingConfirmation
+    let isWorking: Bool
+    let keepRunning: () -> Void
+    let confirm: () -> Void
+
+    private var pauses: Bool { confirmation.action != .cancelActive }
+    private var targetsCurrentJob: Bool { confirmation.action == .abortCurrentAndPause }
+
+    private var explanation: String {
+        switch confirmation.action {
+        case .cancelActive:
+            "xq asks this build to stop and restores the checkout before the next job."
+        case .abortAndPause:
+            "This pauses dispatch and requests cancellation of this build if it is still active. Queued jobs stay in order. Edit the checkout after xq verifies restoration."
+        case .abortCurrentAndPause:
+            "This version of xq pauses dispatch and requests cancellation of whichever build is active when the command runs. Queued jobs stay in order. Edit the checkout after xq verifies restoration."
         }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(pauses ? "Cancel and pause?" : "Cancel the active job?")
+                .font(.headline)
+            Text("Job shown: \(confirmation.jobID)").font(.callout.monospaced())
+            Text(explanation)
+            HStack {
+                Spacer()
+                Button("Keep Running", role: .cancel, action: keepRunning)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("keep-running")
+                Button(targetsCurrentJob ? "Cancel Current Job and Pause" : pauses ? "Cancel Job and Pause" : "Cancel Job",
+                       role: .destructive, action: confirm)
+                    .disabled(isWorking)
+                    .accessibilityIdentifier("confirm-queue-action")
+            }
+            .padding(.top, 6)
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 }
 
 struct ControlsToolbar: ToolbarContent {
-    @Bindable var model: QueueViewModel
-    @Binding var showingSettings: Bool
+    let model: QueueViewModel
+    let recovery: QueueDiagnostic.Repair?
     let openSetup: () -> Void
 
     var body: some ToolbarContent {
         ToolbarItemGroup {
-            if model.canResume {
-                Button { Task { await model.resume() } } label: { Label("Resume", systemImage: "play.fill") }
-                    .help("Resume dispatching queued jobs")
-            } else {
-                Button { Task { await model.pause() } } label: { Label("Pause", systemImage: "pause.fill") }
-                    .disabled(!model.canPause)
-                    .help("Pause before the next job. The active job finishes normally")
-            }
-            if model.isMainWorktree {
-                Button(role: .destructive) { model.requestAbortAndPause() } label: {
-                    Label("Abort and Pause", systemImage: "stop.circle")
+            if let snapshot = model.snapshot {
+                if recovery == nil {
+                    if model.canResume {
+                        Button { Task { await model.resume() } } label: {
+                            Label("Resume", systemImage: "play.fill").labelStyle(.titleAndIcon)
+                        }
+                            .accessibilityIdentifier("queue-resume")
+                            .help("Resume dispatching queued jobs")
+                    } else {
+                        Button { Task { await model.pause() } } label: {
+                            Label("Pause", systemImage: "pause.fill").labelStyle(.titleAndIcon)
+                        }
+                            .accessibilityIdentifier("queue-pause")
+                            .disabled(!model.canPause)
+                            .help("Pause before the next job. The active job finishes normally")
+                    }
+                    if model.isMainWorktree && model.canAbortAndPause {
+                        Button(role: .destructive) { model.requestAbortAndPause() } label: {
+                            Label("Cancel and Pause…", systemImage: "stop.circle").labelStyle(.titleAndIcon)
+                        }
+                        .accessibilityIdentifier("queue-cancel-and-pause")
+                        .help("Cancel the active job and pause so you can edit the main worktree")
+                    }
                 }
-                .disabled(!model.canAbortAndPause)
-                .help("Cancel the active job and pause so you can edit the main worktree")
+                Menu {
+                    if recovery != .setup { Button("Set Up Queue and Agents…", action: openSetup) }
+                    if recovery == nil {
+                        if !model.isMainWorktree && model.canAbortAndPause {
+                            Button("Cancel and Pause…") { model.requestAbortAndPause() }
+                        }
+                        if model.isDedicated {
+                            Button("Clean Builder…") { Task { await model.previewCleanup() } }
+                        }
+                    }
+                    Divider()
+                    Button("Copy Repository Path") { Pasteboard.copy(snapshot.worktreePath) }
+                    if snapshot.status.builder.path != snapshot.worktreePath {
+                        Button("Copy Builder Path") { Pasteboard.copy(snapshot.status.builder.path) }
+                    }
+                } label: { Label("More", systemImage: "ellipsis.circle") }
+                .accessibilityIdentifier("more-menu")
             }
-            Menu {
-                if !model.isMainWorktree {
-                    Button("Cancel Active Job and Pause…") { model.requestAbortAndPause() }
-                        .disabled(!model.canAbortAndPause)
-                }
-                Button("Set Up Queue and Agents…", action: openSetup)
-                Button("Clean Builder…") { Task { await model.previewCleanup() } }
-                    .disabled(model.isMainWorktree || model.status == nil)
-            } label: { Label("More", systemImage: "ellipsis.circle") }
-            .accessibilityIdentifier("more-menu")
-            Button { Task { await model.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                .disabled(model.isRefreshing)
-            Button { showingSettings = true } label: { Label("Settings", systemImage: "gearshape") }
+            if recovery != .settings {
+                SettingsLink { Label("Settings", systemImage: "gearshape") }
+                    .accessibilityIdentifier("open-settings")
+            }
         }
     }
 }
@@ -192,67 +284,43 @@ struct SetupEmptyState: View {
 }
 
 struct DiagnosticBanner: View {
-    let error: XQError
+    let diagnostic: QueueDiagnostic
     let hasStale: Bool
-    let openSettings: () -> Void
-    var openSetup: (() -> Void)?
+    let isRefreshing: Bool
+    let chooseRepository: () -> Void
+    let openSetup: () -> Void
+    let refresh: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(error.errorDescription ?? "Unknown error").textSelection(.enabled)
-                if hasStale {
-                    Text("Showing the last known state. Jobs are unaffected by this window.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+        let explanation = [diagnostic.explanation, hasStale ? "Showing the last known queue. Edit safety is unverified." : nil]
+            .compactMap { $0 }.joined(separator: "\n")
+        Notice(.warning, title: diagnostic.title, message: explanation.isEmpty ? nil : explanation,
+               details: diagnostic.details) {
+            switch diagnostic.repair {
+            case .chooseRepository: Button("Choose Repository…", action: chooseRepository)
+            case .setup: Button("Set Up…", action: openSetup)
+            case .settings: SettingsLink { Text("Open Settings") }
+            case .retry: Button("Retry", action: refresh).disabled(isRefreshing)
             }
-            Spacer()
-            if let openSetup { Button("Set Up…", action: openSetup) }
-            Button("Settings…", action: openSettings)
         }
-        .padding(10)
-        .background(.orange.opacity(0.15))
+        .accessibilityIdentifier("queue-diagnostic")
     }
 }
 
-/// Shown only when XcodeQueue set the Terminal command up earlier and it has
-/// since been deleted, gone stale or lost its PATH entry. The app is unaffected.
+/// Recovery for a Terminal command that XcodeQueue previously set up.
 struct TerminalBanner: View {
     let terminal: TerminalCommandModel
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "terminal").foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(terminal.summary)
-                Text("This app keeps working with its own xq.").font(.caption).foregroundStyle(.secondary)
-                if let outcome = terminal.lastOutcome, !outcome.isSuccess {
-                    Text((outcome.errors + [outcome.conflict].compactMap { $0 }).joined(separator: " "))
-                        .font(.caption).foregroundStyle(.red).textSelection(.enabled)
-                }
-            }
-            Spacer()
+        let failure = terminal.lastOutcome.flatMap { $0.isSuccess ? nil : $0 }
+        let details = failure.map { ($0.errors + [$0.conflict].compactMap { $0 }).joined(separator: "\n") }
+        Notice(failure == nil ? .warning : .failure, title: terminal.summary,
+               details: details?.isEmpty == false ? details : nil,
+               detailsID: "terminal-repair-details", detailsContext: "Terminal repair") {
             Button(terminal.actionTitle) { Task { await terminal.install() } }
                 .disabled(terminal.isWorking)
                 .accessibilityIdentifier("terminal-restore")
         }
-        .padding(10)
-        .background(.orange.opacity(0.15))
-    }
-}
-
-struct ActionErrorBar: View {
-    let message: String
-    let dismiss: () -> Void
-    var body: some View {
-        HStack {
-            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
-            Text(message).textSelection(.enabled)
-            Spacer()
-            Button("Dismiss", action: dismiss)
-        }
-        .padding(10).background(.red.opacity(0.12))
     }
 }
 

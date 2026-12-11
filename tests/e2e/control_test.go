@@ -76,9 +76,14 @@ func TestPauseAtHandoff(t *testing.T) {
 }
 
 // TestAbortWithJobWaiting aborts the running job A while job B waits. The
-// abort applies to the job active when the pause commits, so the test
-// establishes that A is running and B queued before it pauses.
+// test exercises both queue-wide and guarded abort.
 func TestAbortWithJobWaiting(t *testing.T) {
+	t.Run("current active", func(t *testing.T) { abortWithJobWaiting(t, false) })
+	t.Run("confirmed job", func(t *testing.T) { abortWithJobWaiting(t, true) })
+}
+
+func abortWithJobWaiting(t *testing.T, guarded bool) {
+	t.Helper()
 	f := newFixture(t)
 	f.initQueue(f.task)
 	builderBefore := f.checkoutState(f.builder)
@@ -94,7 +99,15 @@ func TestAbortWithJobWaiting(t *testing.T) {
 		t.Fatalf("phases before abort: %+v", q)
 	}
 
-	p := f.ok(f.task, "pause", "--abort")
+	args := []string{"pause", "--abort"}
+	if guarded {
+		refused := f.run(f.task, "pause", "--abort", "--if-active", b)
+		if refused.code != 1 || !strings.Contains(refused.stderr, "active job changed") || f.status().Paused {
+			t.Fatalf("guarded abort for a waiting job: %s", refused)
+		}
+		args = append(args, "--if-active", a)
+	}
+	p := f.ok(f.task, args...)
 	if strings.TrimSpace(p.stdout) != "Queue paused. Cancellation requested for "+a+"." {
 		t.Fatalf("pause --abort:\n%s", p)
 	}

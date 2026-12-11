@@ -157,6 +157,42 @@ func TestPauseAbortReportsJobAdmittedDuringCommand(t *testing.T) {
 	}
 }
 
+func TestGuardedAbortRejectsHandoffBeforeStoreMutation(t *testing.T) {
+	f := newFixture(t)
+	f.mustRun(t, "init", "--use-main-worktree")
+	active := strings.TrimSpace(f.mustRun(t, "run", "--", "build"))
+	waiting := strings.TrimSpace(f.mustRun(t, "run", "--", "test"))
+	now := time.Now()
+	claim, err := f.state.Claim(t.Context(), "lease-a", now)
+	if err != nil || claim.Job == nil || model.JobReference(claim.Job.Sequence) != active {
+		t.Fatalf("claim A: %+v, %v", claim, err)
+	}
+
+	// Move the lease after the CLI has looked up the requested job in its
+	// snapshot and before the store's pause transaction starts.
+	f.cli.now = func() time.Time {
+		_, err := f.state.Finalize(t.Context(), "lease-a", ports.Completion{
+			Outcome: model.OutcomeFailed, FinishedAt: now,
+			Safety: ports.SafetyResult{CheckoutVerified: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claim, err := f.state.Claim(t.Context(), "lease-b", now)
+		if err != nil || claim.Job == nil || model.JobReference(claim.Job.Sequence) != waiting {
+			t.Fatalf("claim B: %+v, %v", claim, err)
+		}
+		return now
+	}
+	out := invoke(t.Context(), f.cli, f.cwd, "pause", "--abort", "--if-active", active)
+	snap, err := f.state.Snapshot(t.Context())
+	if out.code != 1 || out.stdout != "" || !strings.Contains(out.stderr, "active job changed") ||
+		err != nil || snap.Paused || model.ActiveJobReference(snap) != waiting ||
+		snap.Jobs[0].CancelRequestedAt != nil || snap.Jobs[1].CancelRequestedAt != nil {
+		t.Fatalf("guarded pause: %+v, snapshot %+v, error %v", out, snap, err)
+	}
+}
+
 func TestWaitTimeoutReportsNumberForLegacyID(t *testing.T) {
 	const id = "opaque-waiting-job"
 	snapshot := model.QueueSnapshot{Jobs: []model.Job{{ID: id, Sequence: 5, Phase: model.PhaseQueued}}}
@@ -177,6 +213,7 @@ func TestInvalidUsage(t *testing.T) {
 		{"run", "--run-timeout=-1s", "--", "build"}, {"status", "a", "b"},
 		{"wait", "a", "--timeout", "0s"}, {"wait"}, {"logs", "a", "--tail", "0"},
 		{"cancel"}, {"pause", "a"}, {"resume", "--abort"}, {"doctor", "a"}, {"recover", "a"},
+		{"pause", "--if-active", "job-1"}, {"pause", "--abort", "--if-active="},
 	} {
 		got := invoke(t.Context(), cli, ".", args...)
 		if got.code != 2 || got.stdout != "" || got.stderr == "" {

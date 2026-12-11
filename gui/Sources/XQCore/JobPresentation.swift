@@ -34,6 +34,16 @@ extension Job {
 }
 
 extension Display {
+    public static func sidebarTiming(for job: Job, fetchedAt: Date, now: Date) -> String {
+        if let run = runSeconds(of: job, fetchedAt: fetchedAt, now: now) { return duration(run) }
+        return queueTiming(for: job, fetchedAt: fetchedAt, now: now)
+    }
+
+    public static func queueTiming(for job: Job, fetchedAt: Date, now: Date) -> String {
+        let wait = duration(queueSeconds(of: job, fetchedAt: fetchedAt, now: now))
+        return job.phase == .queued ? "Waiting \(wait)" : "Waited \(wait)"
+    }
+
     /// Spoken summary of a job row: reference and state first, then what it is.
     public static func accessibilityLabel(for job: Job, timing: String) -> String {
         let number = job.showsSequence ? ", queue number \(job.sequence)" : ""

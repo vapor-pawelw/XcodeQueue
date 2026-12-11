@@ -1,56 +1,87 @@
+import AppKit
 import SwiftUI
 import XQCore
 
 struct JobSidebar: View {
     @Bindable var model: QueueViewModel
+    @FocusState private var hasFocus: Bool
 
     var body: some View {
         List(selection: $model.selectedJobID) {
             if !model.runningJobs.isEmpty {
-                Section("Active") { ForEach(model.runningJobs) { JobRow(model: model, job: $0).tag($0.id) } }
+                Section {
+                    ForEach(model.runningJobs, content: row)
+                } header: {
+                    sectionHeader("Active")
+                }
             }
-            Section("Queued (\(model.queuedJobs.count))") {
-                if model.queuedJobs.isEmpty { Text("None").foregroundStyle(.secondary) }
-                ForEach(model.queuedJobs) { JobRow(model: model, job: $0).tag($0.id) }
+            if !model.queuedJobs.isEmpty {
+                Section {
+                    ForEach(model.queuedJobs, content: row)
+                } header: {
+                    sectionHeader("Queued (\(model.queuedJobs.count))")
+                }
             }
-            Section("History") {
-                if model.historyJobs.isEmpty { Text("No completed jobs").foregroundStyle(.secondary) }
-                ForEach(model.historyJobs) { JobRow(model: model, job: $0).tag($0.id) }
+            if !model.historyJobs.isEmpty {
+                Section {
+                    ForEach(model.historyJobs, content: row)
+                } header: {
+                    sectionHeader("History")
+                }
             }
         }
-        // Edit > Copy (Command-C) on the selected row copies its job-N reference.
+        .focused($hasFocus)
+        // The sidebar can arrive after the initial window focus pass.
+        .task { hasFocus = true }
+        // Edit > Copy (Command-C) on the selected row copies the exact CLI reference.
         .copyable(model.selectedJob.map { [$0.reference] } ?? [])
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title).font(.callout.weight(.semibold))
+            .foregroundStyle(Color(nsColor: .labelColor))
+    }
+
+    private func row(_ job: Job) -> some View {
+        JobRow(model: model, job: job, sidebarHasFocus: hasFocus).tag(job.id)
     }
 }
 
 struct JobRow: View {
     let model: QueueViewModel
     let job: Job
+    let sidebarHasFocus: Bool
+    @Environment(\.appearsActive) private var appearsActive
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let timing = timing(now: context.date)
+            let fetchedAt = model.snapshot?.fetchedAt ?? context.date
+            let now = model.connectionError == nil ? context.date : fetchedAt
+            let timing = Display.sidebarTiming(for: job, fetchedAt: fetchedAt, now: now)
+            let selected = model.selectedJobID == job.id
+            let emphasized = selected && sidebarHasFocus && appearsActive
+            let foreground = emphasized ? selectedForeground : .primary
+            let metadata = selected ? foreground : .secondary
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(job.title.headline).bold().lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(foreground)
                     Spacer(minLength: 8)
-                    Text(timing).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(timing).font(.caption.monospacedDigit()).foregroundStyle(metadata)
                 }
                 HStack(spacing: 6) {
-                    StateBadge(job: job)
+                    if job.phase != .queued && job.phase != .running {
+                        StateBadge(job: job, foreground: foreground, plain: emphasized)
+                    }
                     Text(job.reference).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
                     if job.showsSequence, let number = job.sequenceLabel {
-                        Text(number).font(.caption2).foregroundStyle(.tertiary)
+                        Text(number).font(.caption2)
                     }
-                    if let note = job.completionNote ?? job.title.detail {
+                    if let note = rowNote {
                         Text(note).font(.caption).lineLimit(1).truncationMode(.tail)
                     }
-                }.foregroundStyle(.secondary)
-                BranchCommit(job: job, font: .caption)
-                if case .stale(let age) = Display.freshness(of: job, now: context.date) {
-                    Label("No output for \(Display.duration(age))", systemImage: "clock.badge.exclamationmark")
-                        .font(.caption).foregroundStyle(.orange)
-                }
+                }.foregroundStyle(metadata)
+                BranchCommit(job: job, foreground: foreground, metadata: metadata)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Display.accessibilityLabel(for: job, timing: timing))
@@ -66,10 +97,27 @@ struct JobRow: View {
         .padding(.vertical, 2)
     }
 
-    private func timing(now: Date) -> String {
-        let fetched = model.snapshot?.fetchedAt ?? now
-        if let run = Display.runSeconds(of: job, fetchedAt: fetched, now: now) { return Display.duration(run) }
-        return "queued " + Display.duration(Display.queueSeconds(of: job, fetchedAt: fetched, now: now))
+    private var selectedForeground: Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            var foreground = NSColor.alternateSelectedControlTextColor
+            appearance.performAsCurrentDrawingAppearance {
+                guard let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) else { return }
+                // The native sidebar highlights with the accent, rather than the text selection color.
+                func linear(_ component: CGFloat) -> CGFloat {
+                    component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+                }
+                let luminance = 0.2126 * linear(accent.redComponent)
+                    + 0.7152 * linear(accent.greenComponent)
+                    + 0.0722 * linear(accent.blueComponent)
+                foreground = luminance > 0.179 ? .black : .white
+            }
+            return foreground
+        })
+    }
+
+    private var rowNote: String? {
+        if model.selectedJobID != job.id, let completion = job.completionNote { return completion }
+        return job.title.detail
     }
 }
 
@@ -77,17 +125,18 @@ struct JobRow: View {
 /// the commit never does, so the pair stays recognizable in a narrow sidebar.
 struct BranchCommit: View {
     let job: Job
-    var font: Font = .body
+    let foreground: Color
+    let metadata: Color
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
             Text(job.branchLabel).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(job.hasBranch ? .primary : .secondary)
-            Text(job.shortCommit).font(font.monospaced()).fixedSize().foregroundStyle(.secondary)
+                .foregroundStyle(job.hasBranch ? foreground : metadata)
+            Text(job.shortCommit).font(.caption.monospaced()).fixedSize()
         }
-        .font(font)
-        .foregroundStyle(.secondary)
+        .font(.caption)
+        .foregroundStyle(metadata)
     }
 }
 
@@ -107,20 +156,26 @@ struct CopyReferenceButton: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .help("Copy \(reference) to give to the agent that submitted it")
+        .accessibilityIdentifier("copy-job-reference")
     }
 }
 
 struct StateBadge: View {
     let job: Job
+    var foreground: Color = .primary
+    var plain = false
     var body: some View {
-        Text(Display.label(for: job.state)).font(.caption2.weight(.semibold)).textCase(.uppercase)
+        let label = Display.label(for: job.state)
+        Text(label.prefix(1).uppercased() + label.dropFirst())
+            .font(.caption.weight(.medium)).foregroundStyle(foreground)
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(tint.opacity(0.2), in: RoundedRectangle(cornerRadius: 4))
+            .background(tint.opacity(plain ? 0 : 0.2), in: RoundedRectangle(cornerRadius: 4))
     }
     private var tint: Color {
         switch job.state {
         case .outcome(.succeeded): .green
-        case .outcome(.failed), .outcome(.timedOut): .red
+        case .outcome(.failed): .red
+        case .outcome(.timedOut): .orange
         case .outcome(.cancelled): .gray
         case .outcome: .secondary
         case .phase(.running): .blue
@@ -131,146 +186,222 @@ struct StateBadge: View {
 }
 
 struct JobDetail: View {
-    @Bindable var model: QueueViewModel
+    let model: QueueViewModel
     let job: Job
+    let output: JobOutput
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let fetched = model.snapshot?.fetchedAt ?? context.date
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(job.title.headline).font(.title3.bold()).textSelection(.enabled)
-                        Spacer()
-                        if model.canCancel(job) {
-                            Button("Cancel Job", role: .destructive) { Task { await model.cancel(job) } }
-                                .disabled(model.actionInFlight)
-                        }
-                    }
-                    if let detail = job.title.detail { Text(detail).foregroundStyle(.secondary) }
-                    HStack(spacing: 8) {
-                        StateBadge(job: job)
-                        Text(job.reference).font(.body.monospaced()).textSelection(.enabled)
-                        CopyReferenceButton(reference: job.reference).id(job.reference)
-                        if job.showsSequence, let number = job.sequenceLabel {
-                            Text("queue \(number)").font(.caption).foregroundStyle(.secondary)
-                                .help("Position in admission order. Use \(job.reference), not \(number), with xq.")
-                        }
-                        BranchCommit(job: job).padding(.leading, 4)
-                    }
-                }
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
-                    GridRow(alignment: .firstTextBaseline) {
-                        Text("Command").foregroundStyle(.secondary).gridColumnAlignment(.trailing)
-                        CommandText(command: Display.commandLine(job.argv)).id(job.id)
-                    }
-                    row("Branch", job.branchLabel)
-                    row("Commit", job.commit, monospaced: true)
-                    row("Source", job.sourcePath)
-                    row("Queued for", Display.duration(Display.queueSeconds(of: job, fetchedAt: fetched, now: context.date)))
-                    if let run = Display.runSeconds(of: job, fetchedAt: fetched, now: context.date) {
-                        row("Run time", Display.duration(run))
-                    }
-                    if let code = job.exitCode { row("Exit code", String(code)) }
-                    row("Last output", outputLine(now: context.date))
-                }
-                if let d = job.diagnostic {
-                    DiagnosticView(title: d.code, message: d.message, hint: d.hint)
-                }
-                ForEach(job.assetDiagnostics ?? [], id: \.path) {
-                    DiagnosticView(title: $0.path, message: $0.message, hint: $0.hint)
-                }
+            let now = model.connectionError == nil ? context.date : model.snapshot?.fetchedAt ?? context.date
+            VStack(alignment: .leading, spacing: 10) {
+                summary(now: now)
+                diagnostics
+                JobDetails(job: job)
                 Divider()
-                Text("Captured output").font(.headline)
-                // Keyed by job so a newly selected job opens at its latest lines.
-                LogView(text: model.logText, error: model.logError).frame(minHeight: 120).id(job.id)
+                LogView(output: output, freshness: Display.freshness(of: job, now: now))
+                    .frame(minHeight: 120)
             }
-            .padding()
+            .padding(14)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("job-detail")
+    }
+
+    private func summary(now: Date) -> some View {
+        let title = job.title
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title.headline).font(.title3.bold())
+                    .lineLimit(2).truncationMode(.middle).help(title.headline)
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
+                if model.canCancel(job) {
+                    Button("Cancel Job", role: .destructive) { Task { await model.cancel(job) } }
+                        .disabled(model.actionInFlight)
+                        .accessibilityIdentifier("cancel-job")
+                }
+            }
+            if let detail = title.detail {
+                Text(detail).font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(1).help(detail)
+            }
+            HStack(spacing: 7) {
+                StateBadge(job: job)
+                Text(verbatim: job.reference).font(.callout.monospaced())
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    .help(job.reference)
+                    .accessibilityIdentifier("selected-job-reference")
+                CopyReferenceButton(reference: job.reference)
+                if job.showsSequence, let number = job.sequenceLabel {
+                    Text("Queue \(number)").font(.caption).foregroundStyle(.secondary)
+                        .help("Admission order. Use \(job.reference) with xq.")
+                }
+                Spacer(minLength: 0)
+                Text(timing(now: now)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
         }
     }
 
-    private func row(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
+    private func timing(now: Date) -> String {
+        let fetched = model.snapshot?.fetchedAt ?? now
+        let wait = Display.queueTiming(for: job, fetchedAt: fetched, now: now)
+        let run = Display.runSeconds(of: job, fetchedAt: fetched, now: now).map { "Ran \(Display.duration($0))" }
+        let exit = job.exitCode.flatMap { $0 == 0 ? nil : "Exit \($0)" }
+        return [wait, run, exit]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var diagnostics: some View {
+        let assets = job.assetDiagnostics ?? []
+        if let message = job.diagnostic?.message ?? assets.first?.message {
+            let primary = job.diagnostic?.detailText
+            let assetDetails = assets.map { asset in
+                [asset.path, asset.objectId, asset.code, asset.message, asset.hint].compactMap { $0 }.joined(separator: "\n")
+            }
+            let details = ([primary].compactMap { $0 } + assetDetails).joined(separator: "\n\n")
+            Notice(diagnosticLevel, title: message, details: details, detailsID: "job-diagnostic-details",
+                   detailsContext: "\(job.reference) diagnostic")
+                .accessibilityIdentifier("job-diagnostics")
+        }
+    }
+
+    private var diagnosticLevel: NoticeLevel {
+        switch job.state {
+        case .outcome(.failed): .failure
+        case .outcome(.timedOut), .phase(.queued), .phase(.stopping), .phase(.restoring): .warning
+        default: .information
+        }
+    }
+}
+
+private struct JobDetails: View {
+    let job: Job
+
+    var body: some View {
+        DisclosureGroup {
+            ScrollView {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                    field("Command", Display.commandLine(job.argv), monospaced: true)
+                    field("Branch", job.branchLabel)
+                    field("Commit", job.commit, monospaced: true)
+                    field("Source", job.sourcePath)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 6)
+            }
+            .frame(maxHeight: 112)
+            .accessibilityIdentifier("job-details-fields")
+        } label: {
+            Text("Job Details").font(.headline).accessibilityIdentifier("job-details")
+        }
+    }
+
+    private func field(_ name: String, _ value: String, monospaced: Bool = false) -> some View {
         GridRow(alignment: .firstTextBaseline) {
-            Text(label).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
-            // The full value is kept: argv, commit and paths are never truncated.
-            Text(value).font(monospaced ? .body.monospaced() : .body)
+            Text(name).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+            Text(verbatim: value).font(monospaced ? .callout.monospaced() : .callout)
                 .textSelection(.enabled)
         }
     }
-
-    private func outputLine(now: Date) -> String {
-        switch Display.freshness(of: job, now: now) {
-        case .waitingForFirstOutput: "Waiting for first output"
-        case .fresh(let age): "\(Display.duration(age)) ago"
-        case .stale(let age): "Stale: no output for \(Display.duration(age)). The job is not cancelled automatically"
-        case .notApplicable:
-            job.lastOutputAt.map { $0.formatted(date: .abbreviated, time: .standard) } ?? "None captured"
-        }
-    }
 }
 
-/// The full argv, shown in full for ordinary commands. A very long command is
-/// folded to three lines so the output below keeps its space. Show more reveals
-/// every argument in a bounded, scrollable area so diagnostics and the log stay
-/// usable in a small window; the text stays selectable either way.
-struct CommandText: View {
-    let command: String
-    @State private var expanded = false
-    private var isLong: Bool { command.count > 180 }
+private struct LogView: View {
+    let output: JobOutput
+    let freshness: OutputFreshness
+    @State private var viewport: Viewport?
+    @Environment(\.colorScheme) private var colorScheme
+
+    private struct Viewport: Equatable, Sendable {
+        var size: CGSize
+        var atLatest: Bool
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if expanded && isLong {
-                ScrollView {
-                    Text(command).font(.body.monospaced()).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        ScrollViewReader { reader in
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text(outputTitle).font(.headline)
+                        .padding(.leading, 12)
+                        .help(refreshIssue ?? "")
+                    Spacer(minLength: 0)
+                    if case .captured(_, let issue) = output {
+                        if issue == nil, case .stale(let age) = freshness {
+                            Label("No new output for \(Display.duration(age))", systemImage: "clock")
+                                .font(.caption).foregroundStyle(NoticeLevel.warning.tint(in: colorScheme))
+                        }
+                        if viewport?.atLatest == false {
+                            Button("Jump to Latest") { reader.scrollTo("latest", anchor: .bottom) }
+                                .controlSize(.small)
+                                .accessibilityIdentifier("jump-to-latest")
+                        }
+                    }
                 }
-                .frame(maxHeight: 140)
-            } else {
-                Text(command).font(.body.monospaced()).textSelection(.enabled)
-                    .lineLimit(isLong ? 3 : nil)
-            }
-            if isLong {
-                Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
-                    .buttonStyle(.link).font(.caption)
+                switch output {
+                case .captured(let text, _):
+                    captured(text, reader: reader)
+                case .loading:
+                    ProgressView("Loading output…").controlSize(.small)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("job-output-loading")
+                case .waitingToStart: message("Output appears after the job starts.")
+                case .waitingForOutput: message("Waiting for first output…")
+                case .empty: message("No captured output to show.")
+                case .unavailable(let issue): message(issue, unavailable: true)
+                }
             }
         }
-        .contextMenu { Button("Copy Command") { Pasteboard.copy(command) } }
     }
-}
 
-struct DiagnosticView: View {
-    let title: String, message: String, hint: String?
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption.monospaced()).foregroundStyle(.secondary)
-            Text(message)
-            if let hint { Text(hint).foregroundStyle(.secondary) }
-        }
-        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+    private var refreshIssue: String? {
+        if case .captured(_, let issue) = output { return issue }
+        return nil
     }
-}
 
-struct LogView: View {
-    let text: String?
-    let error: String?
-    var body: some View {
-        ScrollView {
-            if let error {
-                Text(error).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
-            } else if let text {
-                Text(text.isEmpty ? "No output captured yet." : text)
-                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                ProgressView().frame(maxWidth: .infinity)
+    private var outputTitle: String {
+        refreshIssue == nil ? "Captured output" : "Last captured output"
+    }
+
+    private func captured(_ text: String, reader: ScrollViewProxy) -> some View {
+        GeometryReader { available in
+            let size = available.size
+            ScrollView {
+                VStack(spacing: 0) {
+                    Text(verbatim: text).font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                    Color.clear.frame(height: 1)
+                        .id("latest")
+                        .onGeometryChange(for: Viewport.self) { geometry in
+                            Viewport(size: size, atLatest: geometry.frame(in: .named("job-output")).maxY <= size.height + 2)
+                        } action: { current in
+                            let wasFollowing = viewport?.atLatest ?? true
+                            let resized = viewport?.size != current.size
+                            viewport = current
+                            // Keep following across a resize or disclosure change.
+                            // Measurements at the same size leave scrollback alone.
+                            if resized, wasFollowing {
+                                Task { reader.scrollTo("latest", anchor: .bottom) }
+                            }
+                        }
+                        .accessibilityHidden(true)
+                }
             }
+            .coordinateSpace(name: "job-output")
+            .defaultScrollAnchor(.bottom)
+            .accessibilityIdentifier("job-output")
         }
-        // Open at the newest lines and keep following them as output grows.
-        // Scrolling up leaves the anchor, so intentional scrollback is kept.
-        .defaultScrollAnchor(.bottom)
-        .padding(8)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func message(_ text: String, unavailable: Bool = false) -> some View {
+        ScrollView {
+            Text(text).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+        }
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityIdentifier(unavailable ? "job-output-unavailable" : "job-output-placeholder")
     }
 }

@@ -123,6 +123,17 @@ import Testing
         #expect(legacy.hasPrefix("job-aB3xyz, queue number 42, running, xcodebuild test Team App"))
     }
 
+    @Test(arguments: ["failed", "cancelled", "timed_out"])
+    func completedJobsWithoutARunTimeShowHowLongTheyWaited(outcome: String) throws {
+        let completed = try job({
+            $0.removeValue(forKey: "phase")
+            $0["outcome"] = outcome
+        }, index: 1)
+        let now = Date()
+        #expect(Display.sidebarTiming(for: completed, fetchedAt: now, now: now) == "Waited 10s")
+        #expect(Display.accessibilityLabel(for: completed, timing: "").contains(Display.label(for: completed.state)))
+    }
+
     @Test func completionNotePrefersDiagnosticThenExitCode() throws {
         let failed = try job(fixture: "job", index: 0)
         #expect(failed.completionNote == failed.diagnostic?.message.split(whereSeparator: \.isNewline).first.map(String.init))
@@ -163,7 +174,7 @@ import Testing
         #expect(cli.calls().contains(["logs", "job-1", "--tail", "200"]))
         let active = try #require(model.activeJob)
         await model.cancel(active)
-        await model.confirmCancelActive(jobID: active.id)
+        await model.confirm(try #require(model.pendingConfirmation))
         await model.cancel(try #require(model.queuedJobs.first))
         #expect(mutations(cli) == [["cancel", "job-1"], ["cancel", "job-2"]])
         #expect(model.runningJobs.map(\.reference) == ["job-1"])
@@ -182,7 +193,7 @@ import Testing
 
         let active = try #require(model.activeJob)
         await model.cancel(active)
-        await model.confirmCancelActive(jobID: active.id)
+        await model.confirm(try #require(model.pendingConfirmation))
         await model.cancel(try #require(model.queuedJobs.first))
         #expect(mutations(cli) == [["cancel", "job-LEGACYa1"], ["cancel", "job-LEGACYb2"]])
         #expect(!cli.calls().flatMap { $0 }.contains { $0 == "job-7" || $0 == "job-8" },
@@ -215,7 +226,7 @@ import Testing
         model.selectedJobID = "job-1"
         await model.refresh()
         await model.cancel(try #require(model.activeJob))
-        await model.confirmCancelActive(jobID: "job-1")
+        await model.confirm(try #require(model.pendingConfirmation))
         #expect(model.selectedJobID == "job-1", "selection survives the move into history")
         let done = try #require(model.historyJobs.first)
         #expect(done.completionNote == "Cancelled by user.")

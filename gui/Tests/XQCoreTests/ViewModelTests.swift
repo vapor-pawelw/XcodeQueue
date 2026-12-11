@@ -2,6 +2,43 @@ import Foundation
 import Testing
 @testable import XQCore
 
+private actor RepositorySwitchRunner: CommandRunning {
+    let oldPath: String
+    let oldStatus: Data
+    let newStatus: Data
+    private var started: CheckedContinuation<Void, Never>?
+    private var finish: CheckedContinuation<Void, Never>?
+
+    init(oldPath: String, oldStatus: Data, newStatus: Data) {
+        self.oldPath = oldPath
+        self.oldStatus = oldStatus
+        self.newStatus = newStatus
+    }
+
+    func run(executable: URL, arguments: [String], workingDirectory: URL, timeout: TimeInterval) async throws -> CommandResult {
+        let isOld = workingDirectory.path == oldPath
+        if isOld {
+            await withCheckedContinuation { continuation in
+                finish = continuation
+                started?.resume()
+                started = nil
+            }
+        }
+        return CommandResult(exitCode: 0, stdout: isOld ? oldStatus : newStatus, stderr: Data(),
+                             truncated: false, timedOut: false)
+    }
+
+    func waitForOldRead() async {
+        if finish != nil { return }
+        await withCheckedContinuation { started = $0 }
+    }
+
+    func finishOldRead() {
+        finish?.resume()
+        finish = nil
+    }
+}
+
 @MainActor
 @Suite struct ViewModelTests {
     func mutations(_ cli: FakeCLI) -> [[String]] {
@@ -98,36 +135,149 @@ import Testing
 
     // MARK: Main-worktree abort
 
-    func mainActive(_ cli: FakeCLI) throws {
+    func mainActive(_ cli: FakeCLI, guarded: Bool = false) throws {
         try cli.setStatus("active") { object in
             var builder = object["builder"] as! [String: Any]
             builder["mode"] = "main_worktree"; builder["path"] = "/repo"
             object["builder"] = builder
+            if guarded { object["guarded_abort"] = true }
         }
         try cli.setStatus("stopping", as: "after-pause-abort.json")
     }
 
-    @Test func mainModeAbortNeedsConfirmationThenShowsStopping() async throws {
+    @Test(arguments: [true, false])
+    func mainModeAbortNeedsConfirmationThenShowsStopping(guarded: Bool) async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
-        try mainActive(cli)
+        try mainActive(cli, guarded: guarded)
         let model = cli.viewModel()
         await model.refresh()
         #expect(model.isMainWorktree && model.canAbortAndPause)
 
         model.requestAbortAndPause()
-        #expect(model.pendingConfirmation == .abortAndPause)
+        let dismissed = try #require(model.pendingConfirmation)
+        #expect(dismissed.action == (guarded ? .abortAndPause : .abortCurrentAndPause) && dismissed.jobID == "job-1")
         #expect(mutations(cli).isEmpty, "nothing is sent before the user confirms")
 
         model.dismissConfirmation()
+        await model.confirm(dismissed)
         #expect(mutations(cli).isEmpty)
 
         model.requestAbortAndPause()
-        await model.confirmAbortAndPause()
-        #expect(mutations(cli) == [["pause", "--abort"]])
+        let confirmation = try #require(model.pendingConfirmation)
+        await model.confirm(dismissed)
+        #expect(model.pendingConfirmation == confirmation)
+        async let first: Void = model.confirm(confirmation)
+        async let second: Void = model.confirm(confirmation)
+        _ = await (first, second)
+        let expected = ["pause", "--abort"] + (guarded ? ["--if-active", "job-1"] : [])
+        #expect(mutations(cli) == [expected])
         #expect(model.pendingConfirmation == nil)
         #expect(model.editSafety == .stopping(jobID: "job-1"))
         #expect(model.editSafety?.isSafeToEdit == false)
         #expect(model.status?.paused == true && model.queuedJobs.count == 1)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func confirmationRejectsHandoffsDuringPollingAndAtConfirmation(pollBeforeConfirm: Bool, pause: Bool) async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try mainActive(cli)
+        let model = cli.viewModel()
+        await model.refresh()
+        if pause { model.requestAbortAndPause() }
+        else { await model.cancel(try #require(model.activeJob)) }
+        let displayed = try #require(model.pendingConfirmation)
+
+        try cli.setStatus("active") { status in
+            var jobs = status["jobs"] as! [[String: Any]]
+            jobs[0]["phase"] = "queued"
+            jobs[1]["phase"] = "running"
+            status["jobs"] = jobs
+            status["active_job_id"] = "job-2"
+        }
+        if pollBeforeConfirm {
+            await model.refresh()
+            #expect(model.pendingConfirmation == nil)
+        }
+        await model.confirm(displayed)
+        #expect(model.pendingConfirmation == nil)
+        #expect(model.activeJob?.id == "job-2")
+        #expect(model.canAbortAndPause)
+        #expect(mutations(cli).isEmpty)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func confirmationExpiresOnAChangedRepositoryOrExecutable(changeRepository: Bool, pause: Bool) async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let replacement = try FakeCLI(); defer { replacement.cleanUp() }
+        try mainActive(cli)
+        try mainActive(replacement)
+        let model = cli.viewModel()
+        await model.refresh()
+        if pause { model.requestAbortAndPause() }
+        else { await model.cancel(try #require(model.activeJob)) }
+        let original = try #require(model.pendingConfirmation)
+
+        var newSettings = cli.settings
+        if changeRepository { newSettings.repositoryPath = replacement.repository.path }
+        else { newSettings.cliPath = replacement.executable.path }
+        model.updateSettings(newSettings)
+        #expect(model.pendingConfirmation == nil)
+        await model.refresh()
+        #expect(model.activeJob?.id == original.jobID)
+        if pause { model.requestAbortAndPause() }
+        else { await model.cancel(try #require(model.activeJob)) }
+        let current = try #require(model.pendingConfirmation)
+        await model.confirm(original)
+        #expect(model.pendingConfirmation == current)
+        #expect(mutations(cli).isEmpty && mutations(replacement).isEmpty)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func confirmationStaysExpiredAfterConnectionReturns(pollBeforeConfirm: Bool, pause: Bool) async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try mainActive(cli)
+        let model = cli.viewModel()
+        await model.refresh()
+        if pause { model.requestAbortAndPause() }
+        else { await model.cancel(try #require(model.activeJob)) }
+        let original = try #require(model.pendingConfirmation)
+
+        try cli.write("queue state is temporarily unavailable\n", as: "fail-status")
+        if pollBeforeConfirm { await model.refresh() }
+        await model.confirm(original)
+        #expect(model.pendingConfirmation == nil)
+        #expect(model.connectionError != nil)
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
+        await model.refresh()
+        #expect(model.canAbortAndPause)
+        await model.confirm(original)
+        #expect(mutations(cli).isEmpty)
+    }
+
+    @Test func guardedAbortRefusalDoesNotFallBackToUnguardedAbort() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try mainActive(cli, guarded: true)
+        try cli.write("the active job changed", as: "fail-pause-abort")
+        let model = cli.viewModel()
+        await model.refresh()
+        model.requestAbortAndPause()
+        await model.confirm(try #require(model.pendingConfirmation))
+        #expect(mutations(cli) == [["pause", "--abort", "--if-active", "job-1"]])
+        #expect(model.actionError?.contains("the active job changed") == true)
+    }
+
+    @Test(arguments: [true, false])
+    func changedAbortCapabilityRequiresNewConfirmation(initiallyGuarded: Bool) async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try mainActive(cli, guarded: initiallyGuarded)
+        let model = cli.viewModel()
+        await model.refresh()
+        model.requestAbortAndPause()
+        let confirmation = try #require(model.pendingConfirmation)
+        try mainActive(cli, guarded: !initiallyGuarded)
+        await model.confirm(confirmation)
+        #expect(model.pendingConfirmation == nil)
+        #expect(mutations(cli).isEmpty)
     }
 
     @Test func restoringIsDistinctFromSafe() async throws {
@@ -169,35 +319,28 @@ import Testing
         let queued = try #require(model.queuedJobs.first)
 
         await model.cancel(active)
-        #expect(model.pendingConfirmation == .cancelActive(jobID: "job-1"))
+        let confirmation = try #require(model.pendingConfirmation)
+        #expect(confirmation.action == .cancelActive && confirmation.jobID == "job-1")
         #expect(mutations(cli).isEmpty)
-        await model.confirmCancelActive(jobID: "job-1")
+        await model.confirm(confirmation)
         #expect(mutations(cli) == [["cancel", "job-1"]])
 
         await model.cancel(queued)
         #expect(mutations(cli) == [["cancel", "job-1"], ["cancel", "job-2"]])
     }
 
-    /// SwiftUI's confirmationDialog sets its binding to false (here:
-    /// dismissConfirmation) as soon as a button is pressed, before the button's
-    /// Task runs. The action must use the job ID the dialog captured.
-    @Test func confirmedCancelSurvivesDialogDismissingFirst() async throws {
+    @Test func aDismissedCancelCannotExecuteFromItsOldButton() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         try cli.setStatus("active")
         let model = cli.viewModel()
         await model.refresh()
         await model.cancel(try #require(model.activeJob))
 
-        // What the dialog content captures while it is presented.
-        guard case .cancelActive(let captured)? = model.pendingConfirmation else {
-            Issue.record("no confirmation was requested"); return
-        }
-        // Button press: binding setter first, action Task afterwards.
+        let captured = try #require(model.pendingConfirmation)
         model.dismissConfirmation()
         #expect(model.pendingConfirmation == nil)
+        await model.confirm(captured)
         #expect(mutations(cli).isEmpty)
-        await model.confirmCancelActive(jobID: captured)
-        #expect(mutations(cli) == [["cancel", "job-1"]])
     }
 
     @Test func dismissedConfirmationSendsNothing() async throws {
@@ -217,16 +360,18 @@ import Testing
         let model = cli.viewModel()
         await model.refresh()
         await model.cancel(try #require(model.activeJob))
-        model.dismissConfirmation()
+        let confirmation = try #require(model.pendingConfirmation)
+        await model.cancel(try #require(model.activeJob))
+        #expect(model.pendingConfirmation == confirmation)
+        #expect(mutations(cli).isEmpty)
 
         // Two button Tasks racing: only one cancel reaches the CLI.
-        async let first: Void = model.confirmCancelActive(jobID: "job-1")
-        async let second: Void = model.confirmCancelActive(jobID: "job-1")
+        async let first: Void = model.confirm(confirmation)
+        async let second: Void = model.confirm(confirmation)
         _ = await (first, second)
         #expect(mutations(cli) == [["cancel", "job-1"]])
 
-        // A job that no longer exists or is finished is never cancelled.
-        await model.confirmCancelActive(jobID: "job-gone")
+        await model.confirm(confirmation)
         #expect(mutations(cli) == [["cancel", "job-1"]])
     }
 
@@ -401,6 +546,69 @@ import Testing
         #expect(model.connectionError == nil)
     }
 
+    @Test func aStaleCheckoutLosesEditClearanceUntilTheNextSuccessfulRead() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("paused")
+        let marker = cli.repository.appendingPathComponent(".git")
+        let subfolder = cli.repository.appendingPathComponent("Sources")
+        try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: false)
+        var settings = cli.settings
+        settings.repositoryPath = subfolder.path
+        let model = QueueViewModel(settings: settings)
+        await model.refresh()
+        #expect(model.editSafety == .safeToEdit)
+        #expect(model.snapshot?.worktreePath == cli.repository.path)
+
+        try FileManager.default.removeItem(at: marker)
+        try cli.write("database is locked\n", as: "fail-status")
+        await model.refresh()
+        let queued = try #require(model.queuedJobs.first)
+        #expect(model.editSafety == nil)
+        #expect(model.snapshot?.worktreePath == cli.repository.path)
+        await model.cancel(queued)
+        #expect(mutations(cli).isEmpty)
+
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
+        await model.refresh()
+        #expect(model.editSafety == .safeToEdit)
+        #expect(model.canCancel(queued))
+    }
+
+    @Test func queueDiagnosticsOfferRepairAndKeepOriginalDetails() {
+        let invalid = "xq status: not a Git worktree: /tmp/plain folder. Run this command from a Git working directory"
+        let diagnostic = QueueDiagnostic(error: .commandFailed(command: "status", exitCode: 1, stderr: invalid))
+        #expect(diagnostic.repair == .chooseRepository)
+        #expect(diagnostic.details.contains(invalid))
+        #expect(QueueDiagnostic(error: .repositoryUnavailable(path: "/missing")).repair == .chooseRepository)
+        #expect(QueueDiagnostic(error: .executableUnavailable(path: "/xq")).repair == .settings)
+
+        let stateError = "xq status: state is missing. Run xq init only after recovery"
+        let other = QueueDiagnostic(error: .commandFailed(command: "status", exitCode: 1, stderr: stateError))
+        #expect(other.repair == .retry)
+        #expect(other.details.contains(stateError))
+    }
+
+    @Test func switchingRepositoryDiscardsTheOldQueueReadAndSelection() async throws {
+        let old = try FakeCLI(); defer { old.cleanUp() }
+        let new = try FakeCLI(); defer { new.cleanUp() }
+        let runner = RepositorySwitchRunner(
+            oldPath: old.repository.path, oldStatus: try old.fixture("active"), newStatus: try new.fixture("paused"))
+        let model = QueueViewModel(settings: old.settings, runner: { runner })
+        model.selectedJobID = "job-1"
+        let oldRead = Task { await model.refresh() }
+        await runner.waitForOldRead()
+
+        model.updateSettings(new.settings)
+        #expect(model.selectedJobID == nil)
+        await runner.finishOldRead()
+        await oldRead.value
+        #expect(model.snapshot?.worktreePath != old.repository.path)
+        for _ in 0..<100 where model.snapshot == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.snapshot?.worktreePath == new.repository.path)
+        #expect(model.editSafety == .safeToEdit)
+    }
+
     /// Closing and reopening the GUI mid-job: a fresh view model with nothing
     /// but the settings reads the same state and sends no control command.
     @Test func reopenedGUIReattachesWithoutTouchingTheJob() async throws {
@@ -424,13 +632,85 @@ import Testing
         #expect(cli.calls().allSatisfy { readOnly.contains($0.first ?? "") })
     }
 
-    @Test func selectionClearsWhenJobDisappears() async throws {
+    @Test func selectionFallsBackToTheActiveJobWhenTheSelectedJobDisappears() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         try cli.setStatus("active")
         let model = cli.viewModel()
         model.selectedJobID = "job-gone"
         await model.refresh()
+        #expect(model.selectedJobID == "job-1")
+        #expect(cli.calls().filter { $0.first == "logs" } == [["logs", "job-1", "--tail", "200"]])
+    }
+
+    @Test func selectsTheActiveJobAsItAppearsAndKeepsAManualSelection() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("idle") { $0["jobs"] = [] }
+        let model = cli.viewModel()
+        await model.refresh()
         #expect(model.selectedJobID == nil)
+
+        try cli.setStatus("active")
+        await model.refresh()
+        #expect(model.selectedJobID == "job-1")
+        model.selectedJobID = "job-2"
+        await model.refresh()
+        #expect(model.selectedJobID == "job-2")
+
+        try cli.setStatus("paused") { $0["active_job_id"] = "missing" }
+        await model.refresh()
+        #expect(model.selectedJobID == "job-2")
+        model.selectedJobID = nil
+        await model.refresh()
+        #expect(model.selectedJobID == nil)
+        #expect(cli.calls().allSatisfy { !$0.contains("missing") })
+    }
+
+    @Test func outputDistinguishesMissingLogsAndDisconnectionFromLoading() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active") { object in
+            var jobs = object["jobs"] as! [[String: Any]]
+            jobs[0].removeValue(forKey: "last_output_at")
+            object["jobs"] = jobs
+        }
+        let missing = "xq logs: job log is unavailable. Check xq status job-1 for the job phase and diagnostics\n"
+        try cli.write(missing, as: "fail-logs")
+        let model = cli.viewModel()
+        await model.refresh()
+        #expect(model.selectedJobOutput == .waitingForOutput)
+        model.selectedJobID = "job-2"
+        #expect(model.selectedJobOutput == .loading)
+        await model.refresh()
+        #expect(model.selectedJobOutput == .waitingToStart)
+
+        model.selectedJobID = "job-1"
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-logs"))
+        try cli.write("first line\n", as: "logs.txt")
+        await model.refresh()
+        #expect(model.selectedJobOutput == .captured("first line\n", refreshIssue: nil))
+        try cli.write("cannot read log file\n", as: "fail-logs")
+        await model.refresh()
+        guard case .captured("first line\n", .some(let logIssue)) = model.selectedJobOutput else {
+            Issue.record("Existing output should remain when a log read fails"); return
+        }
+        #expect(logIssue.contains("cannot read log file"))
+
+        try cli.write("database is locked\n", as: "fail-status")
+        await model.refresh()
+        guard case .captured("first line\n", .some(_)) = model.selectedJobOutput else {
+            Issue.record("Existing output should remain when the queue disconnects"); return
+        }
+        model.selectedJobID = "job-2"
+        guard case .unavailable = model.selectedJobOutput else {
+            Issue.record("A different disconnected job should immediately show output as unavailable"); return
+        }
+
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-logs"))
+        try cli.setStatus("idle")
+        try cli.write("", as: "logs.txt")
+        model.selectedJobID = "job-1"
+        await model.refresh()
+        #expect(model.selectedJobOutput == .empty)
     }
 
     @Test func pollingRefreshesUntilStopped() async throws {

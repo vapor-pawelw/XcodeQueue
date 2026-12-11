@@ -3,7 +3,7 @@
 // on it through the Accessibility API directly.
 //
 // usage: ax-helper PID IDENTIFIER ACTION
-//   ACTION: click | exists | enabled | value | set:TEXT | menu:ITEM
+//   ACTION: click | exists | enabled | value | set:TEXT | menu:ITEM | vscroll | vscroll:POSITION
 //   ax-helper PID - size:WIDTH,HEIGHT        resizes the first window
 // Prints ok, yes, notfound, nowindow, or the attribute value.
 import ApplicationServices
@@ -53,7 +53,19 @@ case "click": print(press(element) ? "ok" : "error")
 case "enabled": print((attribute(element, "AXEnabled") as? Bool) == false ? "false" : "true")
 case "value": print(attribute(element, "AXValue").map { "\($0)" } ?? "")
 default:
-    if action.hasPrefix("set:") {
+    if action == "vscroll" || action.hasPrefix("vscroll:") {
+        guard let scrollbar = find(element, where: {
+            attribute($0, "AXRole") as? String == "AXScrollBar"
+                && attribute($0, "AXOrientation") as? String == "AXVerticalOrientation"
+        }) else { print("notfound"); exit(0) }
+        if action == "vscroll" {
+            print(attribute(scrollbar, "AXValue").map { "\($0)" } ?? "")
+        } else {
+            guard let position = Double(action.dropFirst(8)), (0...1).contains(position) else { print("error"); exit(2) }
+            let result = AXUIElementSetAttributeValue(scrollbar, "AXValue" as CFString, NSNumber(value: position))
+            print(result == .success ? "ok" : "error")
+        }
+    } else if action.hasPrefix("set:") {
         let ok = AXUIElementSetAttributeValue(element, "AXValue" as CFString, String(action.dropFirst(4)) as CFString) == .success
         print(ok ? "ok" : "error")
     } else if action.hasPrefix("menu:") {

@@ -2,63 +2,76 @@ import SwiftUI
 import XQCore
 
 struct BuilderHeader: View {
-    let status: QueueStatus
+    let builder: BuilderStatus
     let safety: EditSafety
+    let paused: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(alignment: .top, spacing: 16) {
-            HStack(spacing: 10) {
-                Image(systemName: icon).font(.title2).foregroundStyle(tint)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(safety.headline).font(.headline)
-                    if let detail = safety.detail { Text(detail).font(.callout).foregroundStyle(.secondary) }
-                }
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-                HStack(spacing: 6) {
-                    Badge(text: status.builder.mode == .mainWorktree ? "Main worktree" : "Dedicated", tint: .secondary)
-                    Badge(text: status.paused ? "Paused" : "Running", tint: status.paused ? .orange : .green)
-                    Badge(text: status.builder.health == .healthy ? "Healthy" : "Blocked",
-                          tint: status.builder.health == .healthy ? .green : .red)
-                }
-                Text(status.builder.path).font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-            }
+        if case .blocked(let diagnostic) = safety {
+            Notice(.failure, title: "Builder blocked. Do not edit the checkout.",
+                   details: diagnostic?.detailText, detailsID: "builder-diagnostic-details",
+                   detailsContext: "builder diagnostic")
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+        } else {
+            statusLine
         }
-        .padding(12)
-        .background(tint.opacity(0.10))
-        .accessibilityElement(children: .combine)
     }
 
-    private var icon: String {
+    private var statusLine: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(headline(safety)).font(.callout.weight(.medium))
+                if let detail = detail(safety) {
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } icon: {
+            Image(systemName: icon(safety)).foregroundStyle(tint(safety))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func headline(_ safety: EditSafety) -> String {
+        switch safety {
+        case .notPaused: "Ready for jobs"
+        case .busy where paused: "Build in progress · Queue paused"
+        case .stopping where paused, .restoring where paused: "\(safety.headline) · Queue paused"
+        default: safety.headline
+        }
+    }
+
+    private func detail(_ safety: EditSafety) -> String? {
+        switch safety {
+        case .notPaused:
+            builder.mode == .mainWorktree ? "Pause before editing the main worktree." : nil
+        case .busy(_, .running), .safeToEdit: nil
+        default: safety.detail
+        }
+    }
+
+    private func icon(_ safety: EditSafety) -> String {
         switch safety {
         case .blocked: "exclamationmark.octagon.fill"
         case .stopping: "stop.circle.fill"
         case .restoring: "arrow.triangle.2.circlepath"
-        case .busy: "hammer.fill"
-        case .notPaused: "tray.full"
+        case .busy: "hammer"
+        case .notPaused: "tray"
         case .awaitingVerification: "questionmark.circle"
         case .safeToEdit: "checkmark.seal.fill"
         }
     }
-    private var tint: Color {
-        switch safety {
-        case .blocked: .red
-        case .stopping, .restoring, .awaitingVerification: .orange
-        case .busy: .blue
-        case .notPaused: .secondary
-        case .safeToEdit: .green
-        }
-    }
-}
 
-struct Badge: View {
-    let text: String
-    let tint: Color
-    var body: some View {
-        Text(text).font(.caption.weight(.medium))
-            .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(tint.opacity(0.18), in: Capsule())
+    private func tint(_ safety: EditSafety) -> Color {
+        switch safety {
+        case .stopping, .restoring, .awaitingVerification: NoticeLevel.warning.tint(in: colorScheme)
+        case .safeToEdit: .green
+        default: .secondary
+        }
     }
 }

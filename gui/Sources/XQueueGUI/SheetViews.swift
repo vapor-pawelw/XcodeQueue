@@ -15,6 +15,28 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            form
+            Divider()
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    draft.save()
+                    model.updateSettings(draft)
+                    dismiss()
+                }.keyboardShortcut(.defaultAction)
+            }
+            .padding()
+        }
+        .frame(width: 560, height: 440)
+        .onAppear {
+            draft = model.settings
+            terminal.refresh()
+        }
+    }
+
+    private var form: some View {
         Form {
             if let notice = draft.cliNotice {
                 Section {
@@ -30,13 +52,15 @@ struct SettingsView: View {
                 }
             }
             Section {
-                PathField(title: "Repository", path: $draft.repositoryPath, chooseFiles: false)
+                RepositoryField(path: $draft.repositoryPath)
+            } header: {
+                Text("Repository or worktree")
             } footer: {
-                Text("xq runs inside the repository folder with an argument array and no shell. This app only reads status and sends cancel, pause and resume through it.")
-                    .foregroundStyle(.secondary)
+                Text("Save to switch the queue this app displays.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                Text(terminal.summary).font(.callout).foregroundStyle(.secondary)
+                TerminalStatusLine(status: terminal.status, text: terminal.summary)
                 if terminal.status.canRepair {
                     Button(terminal.actionTitle) {
                         Task { await terminal.install() }
@@ -52,7 +76,8 @@ struct SettingsView: View {
             } header: {
                 Text("Terminal command")
             } footer: {
-                Text("Installs xq for new Terminal windows and agent hooks. The app keeps using its own xq either way.")
+                Text("Installing or repairing xq for Terminal applies when clicked. XcodeQueue uses its own copy.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 DisclosureGroup("Advanced") {
@@ -63,18 +88,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 560)
-        .padding(.bottom, 8)
-        .onAppear { terminal.refresh() }
-        HStack {
-            Spacer()
-            Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-            Button("Save") {
-                draft.save()
-                model.updateSettings(draft)
-                dismiss()
-            }.keyboardShortcut(.defaultAction)
-        }.padding([.horizontal, .bottom])
     }
 }
 
@@ -121,24 +134,30 @@ struct ExecutableChooser: View {
     }
 }
 
-struct PathField: View {
-    let title: String
+struct RepositoryField: View {
     @Binding var path: String
-    let chooseFiles: Bool
-    var identifier = ""
+    var identifier = "settings-repository"
 
     var body: some View {
         HStack {
-            TextField(title, text: $path).textFieldStyle(.roundedBorder)
+            TextField("Repository path", text: $path, prompt: Text("Paste a folder path"))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier(identifier)
-            Button("Choose…") {
-                let panel = NSOpenPanel()
-                panel.canChooseFiles = chooseFiles
-                panel.canChooseDirectories = !chooseFiles
-                panel.allowsMultipleSelection = false
-                if panel.runModal() == .OK, let url = panel.url { path = url.path }
+            Button("Choose Folder…") {
+                if let chosen = Self.pickDirectory() { path = chosen }
             }
+            .accessibilityLabel("Choose Repository Folder")
+            .accessibilityIdentifier("\(identifier)-picker")
         }
+    }
+
+    static func pickDirectory() -> String? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        return panel.runModal() == .OK ? panel.url?.path : nil
     }
 }
 

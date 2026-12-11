@@ -40,7 +40,7 @@ struct SetupSheet: View {
             Divider()
             footer
         }
-        .frame(width: 600, height: 560)
+        .frame(width: 580, height: 460)
         .background(SwipeCatcher(setup: setup))
         .animation(.easeInOut(duration: 0.2), value: setup.page)
         .interactiveDismissDisabled(setup.isBusy)
@@ -54,11 +54,13 @@ struct SetupSheet: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(isFirstRun ? "Welcome to XcodeQueue" : "Set up XcodeQueue").font(.title2.bold())
-            Text(setup.page == .choose
-                 ? "Pick a repository and what to connect. Nothing changes until you confirm."
-                 : "Check the changes, then confirm once. Swiping between pages changes nothing.")
-                .font(.callout).foregroundStyle(.secondary)
+            if setup.page == .choose {
+                Text(isFirstRun ? "Welcome to XcodeQueue" : "Set up XcodeQueue").font(.title2.bold())
+                Text("Choose a repository for your build queue.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text(setup.hasRun ? "Setup results" : "Review setup").font(.title2.bold())
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
@@ -68,18 +70,23 @@ struct SetupSheet: View {
         HStack {
             Button(isFirstRun && !setup.hasRun ? "Skip for Now" : "Close") { finish(nil) }
                 .disabled(setup.isBusy)
+                .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("setup-close")
-                .help(isFirstRun ? "Leaves everything unchanged. Reopen setup later from the toolbar." : "Close without saving")
             Spacer()
             Button("Back") { setup.goBack() }
                 .disabled(!setup.canGoBack || setup.isBusy)
-            HStack(spacing: 6) {
+            HStack(spacing: 0) {
                 ForEach(SetupPage.allCases) { page in
-                    Circle().fill(page == setup.page ? Color.accentColor : Color.secondary.opacity(0.35))
-                        .frame(width: 7, height: 7)
-                        .onTapGesture { setup.go(to: page) }
-                        .accessibilityLabel("Go to \(page.title)")
-                        .accessibilityAddTraits(.isButton)
+                    Button { setup.go(to: page) } label: {
+                        Circle().fill(page == setup.page ? Color.accentColor : Color.secondary.opacity(0.45))
+                            .frame(width: 7, height: 7)
+                            .frame(width: 22, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(setup.isConfirming)
+                    .accessibilityLabel("Go to \(page.title)")
+                    .accessibilityAddTraits(page == setup.page ? .isSelected : [])
                 }
             }
             if !setup.isLastPage {
@@ -110,86 +117,105 @@ private struct ChoosePage: View {
 
     var body: some View {
         @Bindable var setup = setup
-        Form {
-            Section("Repository or worktree") {
-                PathField(title: "Repository or worktree", path: $setup.repositoryPath, chooseFiles: false, identifier: "setup-repository")
-                ScopeSummary(scope: setup.scope, path: setup.repositoryPath, compact: true)
-            }
-            Section {
-                ForEach(AgentClient.allCases) { client in
-                    Toggle(isOn: Binding(
-                        get: { setup.selectedClients.contains(client) },
-                        set: { if $0 { setup.selectedClients.insert(client) } else { setup.selectedClients.remove(client) } }
-                    )) {
-                        HStack {
-                            Text(client.displayName)
-                            if let detection = setup.detection(for: client) {
-                                Text("Detected").font(.caption).foregroundStyle(.secondary)
-                                    .help("Found at \(detection.path)")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                GroupBox("Repository or worktree") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        RepositoryField(path: $setup.repositoryPath, identifier: "setup-repository")
+                            .buttonStyle(.borderedProminent)
+                        ScopeSummary(scope: setup.scope, path: setup.repositoryPath, compact: true)
+                    }
+                    .padding(4)
+                }
+                GroupBox("Agent integrations") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(AgentClient.allCases) { client in
+                            Toggle(isOn: Binding(
+                                get: { setup.selectedClients.contains(client) },
+                                set: { if $0 { setup.selectedClients.insert(client) } else { setup.selectedClients.remove(client) } }
+                            )) {
+                                HStack(spacing: 6) {
+                                    Text(client.displayName)
+                                    if let detection = setup.detection(for: client) {
+                                        Text("Detected").font(.caption).foregroundStyle(.secondary)
+                                            .help("Found at \(detection.path)")
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
+                            .accessibilityIdentifier("setup-client-\(client.rawValue)")
                         }
-                    }
-                    .accessibilityIdentifier("setup-client-\(client.rawValue)")
-                }
-            } header: {
-                Text("Agents")
-            } footer: {
-                Text("Added inside this worktree only. Detected is a suggestion, not proof hooks are active.")
-            }
-            Section("Terminal") {
-                if setup.terminalStatus.isChoice {
-                    Toggle(isOn: $setup.installTerminalCommand) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Use xq in Terminal")
-                            TerminalStatusLine(status: setup.terminalStatus, selected: setup.installTerminalCommand)
-                        }
-                    }
-                    .accessibilityIdentifier("setup-terminal")
-                    .help("Lets you and your agents run xq from new Terminal windows. The app always uses its own copy.")
-                } else {
-                    // Nothing to choose: installed, or something else is in the way.
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Use xq in Terminal")
-                        TerminalStatusLine(status: setup.terminalStatus, selected: false)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("setup-terminal-status")
-                }
-            }
-            Section {
-                DisclosureGroup("Advanced") {
-                    ExecutableChooser(
-                        path: setup.cliPath, source: setup.cliSource, notice: setup.cliNotice,
-                        choose: { setup.useCustomCLI($0) }, useBundled: { setup.useBundledCLI() })
-                    Toggle("Register the main worktree instead of a dedicated builder", isOn: $setup.useMainWorktree)
-                    if setup.useMainWorktree {
-                        Text("Jobs switch the branch of the main checkout, so edit it only when the queue says it is safe.")
+                        Text(setup.detected.isEmpty
+                             ? "Installs into the selected worktree."
+                             : "Installs into this worktree. Detected agents may still require trust approval.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    .padding(4)
+                }
+                GroupBox("Terminal command") {
+                    if setup.terminalStatus.isChoice {
+                        Toggle(isOn: $setup.installTerminalCommand) { terminalLabel }
+                            .accessibilityIdentifier("setup-terminal")
+                            .help("Lets you and your agents run xq from new Terminal windows.")
+                    } else {
+                        terminalLabel
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("setup-terminal-status")
+                    }
+                }
+                DisclosureGroup("Advanced") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ExecutableChooser(
+                            path: setup.cliPath, source: setup.cliSource, notice: setup.cliNotice,
+                            choose: { setup.useCustomCLI($0) }, useBundled: { setup.useBundledCLI() })
+                        Toggle("Register the main worktree instead of a dedicated builder", isOn: $setup.useMainWorktree)
+                        if setup.useMainWorktree {
+                            Text("Jobs switch the branch of the main checkout. Edit it only when the queue confirms it’s safe.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 6)
                 }
             }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .padding()
         }
-        .formStyle(.grouped)
+    }
+
+    private var terminalLabel: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Use xq in Terminal")
+            TerminalStatusLine(status: setup.terminalStatus,
+                               text: setup.terminalStatus.choiceDetail(selected: setup.installTerminalCommand))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(4)
     }
 }
 
-private struct TerminalStatusLine: View {
+struct TerminalStatusLine: View {
     let status: TerminalCommandStatus
-    let selected: Bool
+    let text: String
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let detail = status.choiceDetail(selected: selected)
         switch status.command {
-        case .conflict:
-            Label(detail, systemImage: "exclamationmark.triangle.fill")
-                .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
-        case .current:
-            Label(detail, systemImage: status.isCurrent ? "checkmark.circle.fill" : "exclamationmark.circle")
-                .font(.caption).foregroundStyle(status.isCurrent ? .green : .orange)
-        default:
-            // A normal first install is a plain, optional step. No warning colour.
-            Text(detail).font(.caption).foregroundStyle(.secondary)
+        case .current where status.isCurrent:
+            label("checkmark.circle.fill", tint: .green)
+        case .conflict, .current:
+            label(NoticeLevel.warning.symbol, tint: NoticeLevel.warning.tint(in: colorScheme))
+        default: Text(text).font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    private func label(_ icon: String, tint: Color) -> some View {
+        Label {
+            Text(verbatim: text).textSelection(.enabled)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(tint).accessibilityHidden(true)
+        }
+        .font(.caption).foregroundStyle(.secondary)
     }
 }
 
@@ -216,7 +242,7 @@ private struct ScopeSummary: View {
         } else if !path.isEmpty {
             Label("No Git worktree found at this folder. xq will refuse to set it up.", systemImage: "exclamationmark.triangle")
                 .font(.caption).foregroundStyle(.orange)
-        } else {
+        } else if !compact {
             Text("Choose the repository, or the task worktree you want agents to use.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -252,9 +278,8 @@ private struct ReviewPage: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                } else if !setup.hasRun {
-                    Text(setup.registration == .checking || setup.registration == .unknown
-                         ? "Reading the queue…" : "Everything chosen is already set up.")
+                } else if !setup.hasRun, case .registered = setup.registration {
+                    Text("Everything chosen is already set up.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(setup.plannedNotes, id: \.self) { note in
@@ -295,12 +320,12 @@ private struct QueueLine: View {
         HStack {
             switch setup.registration {
             case .unknown: Label("Queue not read yet", systemImage: "questionmark.circle").foregroundStyle(.secondary)
-            case .checking: ProgressView().controlSize(.small)
+            case .checking: ProgressView("Reading queue…").controlSize(.small)
             case .registered(let mode):
                 Label(mode == .mainWorktree ? "Queue ready (main worktree)" : "Queue ready (dedicated builder)",
                       systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             case .unregistered:
-                Label("This repository has no builder yet", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                Label("No builder registered", systemImage: "tray").foregroundStyle(.secondary)
             case .unavailable(let message):
                 Label(message, systemImage: "xmark.octagon").foregroundStyle(.red).textSelection(.enabled)
             }

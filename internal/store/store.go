@@ -437,9 +437,31 @@ func (s *Store) Cancel(ctx context.Context, jobID string, now time.Time) (model.
 
 // Pause implements ports.Store.
 func (s *Store) Pause(ctx context.Context, abort bool, now time.Time) (string, error) {
+	return s.pause(ctx, abort, "", now)
+}
+
+// PauseIfActive implements ports.Store.
+func (s *Store) PauseIfActive(ctx context.Context, jobID string, now time.Time) (string, error) {
+	if jobID == "" {
+		return "", fmt.Errorf("%w: expected job ID is empty", ports.ErrInvalidTransition)
+	}
+	return s.pause(ctx, true, jobID, now)
+}
+
+func (s *Store) pause(ctx context.Context, abort bool, expectedJobID string, now time.Time) (string, error) {
 	now = now.UTC()
 	var aborted string
 	err := s.mutate(ctx, "pause", false, func(st *state) (*state, bool, error) {
+		if expectedJobID != "" {
+			if st.snap.Active == nil || st.snap.Active.JobID != expectedJobID {
+				return st, false, fmt.Errorf("%w: the active job changed. Check xq status and try again", ports.ErrInvalidTransition)
+			}
+			switch findJob(st, expectedJobID).Phase {
+			case model.PhaseStaging, model.PhaseCheckingAssets, model.PhaseRunning:
+			default:
+				return st, false, fmt.Errorf("%w: the active job can no longer be cancelled. Check xq status and try again", ports.ErrInvalidTransition)
+			}
+		}
 		changed := !st.snap.Paused
 		st.snap.Paused = true
 		if abort && st.snap.Active != nil {

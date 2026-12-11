@@ -269,7 +269,7 @@ public final class SetupViewModel {
         let result: QueueRegistration
         do {
             result = .registered(try await client().queueStatus().builder.mode)
-        } catch XQError.commandFailed(_, _, let stderr) where stderr.contains("xq init") {
+        } catch let error as XQError where error.isUnregisteredRepository {
             result = .unregistered
         } catch {
             result = .unavailable((error as? XQError)?.errorDescription ?? error.localizedDescription)

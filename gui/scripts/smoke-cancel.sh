@@ -3,7 +3,7 @@
 # GUI against a temporary repository and HOME, drives the GUI through the macOS
 # Accessibility API (like a user), and checks that:
 #   - Keep Running sends no `xq cancel`,
-#   - the log opens at its latest lines and keeps scrollback,
+#   - the active job opens at the latest output, keeps scrollback and can jump to the latest lines,
 #   - Copy puts the job's reference on a private test pasteboard (the user's
 #     clipboard is never read or written),
 #   - Cancel Job + confirm runs `xq cancel JOB` and the job ends `cancelled`.
@@ -57,9 +57,11 @@ if [ -z "$xq_bin" ]; then
 fi
 gui_bin=${GUI_BIN:-}
 if [ -z "$gui_bin" ]; then
-  (cd "$here" && scripts/build-app.sh debug >/dev/null)
+  (cd "$here" && BUNDLE_ID="dev.xcodequeue.gui.cancel.$$" scripts/build-app.sh debug >/dev/null)
   gui_bin=$here/build/XcodeQueue.app/Contents/MacOS/XQueueGUI
 fi
+ax_tool="$work/ax-helper"
+swiftc -O "$here/scripts/ax-helper.swift" -o "$ax_tool"
 
 # The GUI is pointed at a wrapper that records each invocation, then runs the
 # real binary, so "xq cancel ran" is observed rather than inferred.
@@ -97,11 +99,10 @@ done
 XQ_TEST_PASTEBOARD=$board XQ_CLI_PATH=$work/xq-wrapper XQ_REPOSITORY=$work/repo "$gui_bin" >"$work/gui.log" 2>&1 &
 gui_pid=$!
 
-# AppleScript helper. Buttons are matched by their accessibility description.
+# Use identifiers so the test is independent of the detail and sheet layout.
 ax() { osascript -e "$1" 2>&1; }
-# Match our process by PID so a user's already open window is untouched.
+control() { "$ax_tool" "$gui_pid" "$1" "$2"; }
 app_process="(first application process whose unix id is $gui_pid)"
-DETAIL="group 2 of splitter group 1 of group 1 of window 1 of $app_process"
 
 n=0
 until [ "$(ax "tell application \"System Events\" to count of windows of $app_process")" = 1 ]; do
@@ -109,18 +110,14 @@ until [ "$(ax "tell application \"System Events\" to count of windows of $app_pr
 done
 ax "tell application \"System Events\" to set frontmost of $app_process to true" >/dev/null
 
-# Select the running job: sidebar row 2 (row 1 is the Running heading).
-out=$(ax "tell application \"System Events\" to select row 2 of outline 1 of scroll area 1 of group 1 of splitter group 1 of group 1 of window 1 of $app_process") \
-  || true
-case $out in *"not allowed"*|*"not authorized"*|*assistive*|*-25211*|*-1719*) fail "Accessibility access is required: $out";; esac
 n=0
-# The detail header holds two buttons: Cancel Job (button 1), then Copy job-N.
-until [ "$(ax "tell application \"System Events\" to count of buttons of $DETAIL")" = 2 ]; do
-  n=$((n+1)); [ $n -gt 20 ] && fail "job detail did not appear: $out"; sleep 0.5
+until [ "$(control copy-job-reference exists)" = yes ]; do
+  n=$((n+1)); [ $n -gt 20 ] && fail "active job detail did not open"; sleep 0.5
 done
+echo "ok: the active job opened on launch"
 
 # Copy puts the job's reference on the private test pasteboard, resolvable by xq.
-ax "tell application \"System Events\" to click button 2 of $DETAIL" >/dev/null
+[ "$(control copy-job-reference click)" = ok ] || fail "could not copy the job reference"
 sleep 1
 copied=$(board_text)
 [ "$copied" = "$job" ] || fail "Copy put '$copied' on the test pasteboard instead of $job"
@@ -129,47 +126,40 @@ echo "ok: copied $job resolves through xq (private pasteboard, user clipboard un
 
 # Log follows the newest lines on open (scroll bar value 1.0 means bottom).
 at_bottom() {
-  ax "tell application \"System Events\" to return (value of scroll bar 1 of scroll area 1 of $DETAIL) > 0.98"
+  control job-output vscroll | awk '$0 ~ /^[0-9.]+$/ && $0 > 0.98 { bottom = 1 } END { exit !bottom }'
 }
 sleep 3
-[ "$(at_bottom)" = true ] || fail "log did not open at its latest lines"
+at_bottom || fail "log did not open at its latest lines"
 echo "ok: log opens scrolled to the latest lines"
 
-click_sheet() { # $1 = button description in the confirmation dialog
-  ax "tell application \"System Events\"
-    set s to sheet 1 of window 1 of $app_process
-    repeat with b in (buttons of s)
-      if (description of b) is \"$1\" then
-        click b
-        exit repeat
-      end if
-    end repeat
-  end tell"
-}
 open_dialog() {
-  ax "tell application \"System Events\" to click button 1 of $DETAIL" >/dev/null
+  [ "$(control cancel-job click)" = ok ] || fail "could not open cancellation confirmation"
   n=0
-  until [ "$(ax "tell application \"System Events\" to count of sheets of window 1 of $app_process")" = 1 ]; do
+  until [ "$(control confirm-queue-action exists)" = yes ]; do
     n=$((n+1)); [ $n -gt 20 ] && fail "confirmation dialog did not appear"; sleep 0.25
   done
 }
 
 # 1. Cancel Job, then Keep Running: nothing may be sent.
 open_dialog
-click_sheet "Keep Running" >/dev/null
+[ "$(control keep-running click)" = ok ] || fail "could not dismiss cancellation confirmation"
 sleep 3
 grep -q '^cancel' "$work/xq-calls.log" && fail "xq cancel ran after Keep Running"
 echo "ok: Keep Running sends no cancel"
 
 # 2. Intentional scrollback survives refreshes (log polls every 2 s).
-ax "tell application \"System Events\" to set value of scroll bar 1 of scroll area 1 of $DETAIL to 0.2" >/dev/null
+[ "$(control job-output vscroll:0.2)" = ok ] || fail "could not scroll back in the log"
 sleep 5
-[ "$(at_bottom)" = false ] || fail "scrollback was reset to the bottom by a refresh"
+if at_bottom; then fail "scrollback was reset to the bottom by a refresh"; fi
 echo "ok: scrolling up is preserved while output grows"
+[ "$(control jump-to-latest click)" = ok ] || fail "Jump to Latest did not appear for scrollback"
+sleep 0.5
+at_bottom || fail "Jump to Latest did not go to the log's latest lines"
+echo "ok: Jump to Latest returns to live output"
 
 # 3. Cancel Job and confirm.
 open_dialog
-click_sheet "Cancel Job" >/dev/null
+[ "$(control confirm-queue-action click)" = ok ] || fail "could not confirm cancellation"
 n=0
 until grep -q "^cancel $job\$" "$work/xq-calls.log" 2>/dev/null; do
   n=$((n+1)); [ $n -gt 20 ] && fail "confirming Cancel Job never ran 'xq cancel $job'"; sleep 0.5

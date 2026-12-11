@@ -153,7 +153,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 	case "cancel":
 		return c.cancel(ctx, q, job, stdout, stderr)
 	case "pause":
-		return c.pause(ctx, q, snapshot, cmd.abort, stdout)
+		return c.pause(ctx, q, snapshot, cmd.abort, cmd.ifActive, stdout)
 	case "resume":
 		if err := q.store.Resume(ctx); err != nil {
 			return err

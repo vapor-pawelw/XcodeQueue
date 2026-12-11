@@ -8,6 +8,7 @@ public enum XQCommand: Equatable, Sendable {
     case logs(String, tail: Int)
     case cancel(String)
     case pause(abort: Bool)
+    case pauseIfActive(String)
     case resume
     case cleanPreview
     case cleanApply
@@ -20,6 +21,7 @@ public enum XQCommand: Equatable, Sendable {
         case .logs(let id, let tail): ["logs", id, "--tail", String(tail)]
         case .cancel(let id): ["cancel", id]
         case .pause(let abort): abort ? ["pause", "--abort"] : ["pause"]
+        case .pauseIfActive(let id): ["pause", "--abort", "--if-active", id]
         case .resume: ["resume"]
         case .cleanPreview: ["clean", "--json"]
         case .cleanApply: ["clean", "--apply", "--json"]
@@ -28,7 +30,7 @@ public enum XQCommand: Equatable, Sendable {
 
     var jobID: String? {
         switch self {
-        case .jobStatus(let id), .logs(let id, _), .cancel(let id): id
+        case .jobStatus(let id), .logs(let id, _), .cancel(let id), .pauseIfActive(let id): id
         default: nil
         }
     }
@@ -47,6 +49,13 @@ public enum XQError: Error, Equatable, Sendable, LocalizedError {
     case unsupportedSchema(found: Int)
     case malformedOutput(command: String, detail: String)
     case invalidJobID(String)
+
+    /// xq emits this specific result before a job has created a log file.
+    var isMissingJobLog: Bool {
+        guard case .commandFailed(let command, 1, let stderr) = self, command.hasPrefix("logs ") else { return false }
+        return stderr.hasPrefix("xq logs: job log is unavailable. Check xq status ")
+            && stderr.hasSuffix(" for the job phase and diagnostics")
+    }
 
     public var errorDescription: String? {
         switch self {
@@ -104,6 +113,7 @@ public struct XQClient: Sendable {
 
     public func cancel(_ id: String) async throws { _ = try await execute(.cancel(id)) }
     public func pause(abort: Bool = false) async throws { _ = try await execute(.pause(abort: abort)) }
+    public func pauseIfActive(_ id: String) async throws { _ = try await execute(.pauseIfActive(id)) }
     public func resume() async throws { _ = try await execute(.resume) }
 
     public func cleanPreview() async throws -> CleanReport {
