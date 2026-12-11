@@ -39,6 +39,13 @@ and 03 land, even if runner dependencies are still in flight. 16 is independent
 of the CLI release gate. Once 17 lands, smoke-test the GUI against the real binary
 in parallel with 18 if its build target and test Mac are available.
 
+## Follow-up work
+
+Start [20](20-gui-onboarding.md) and [21](21-numbered-job-references.md) in
+parallel from the integrated release. Start [22](22-job-presentation.md) after
+21 is accepted and merged. Exercise GUI onboarding and job presentation
+against the composed binary after integration.
+
 ## Assignment and integration protocol
 
 1. If this directory is still documentation-only, establish a versioned integration
