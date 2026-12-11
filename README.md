@@ -89,6 +89,8 @@ rejects nested submissions when `XQ_JOB_ID` is nonempty.
 `xq status` shows the queue. `xq cancel JOB` requests job cancellation.
 `xq pause` holds the next dispatch and `xq pause --abort` also requests
 cancellation of the current job. `xq resume` enables dispatch again.
+Use `xq pause --abort --if-active JOB` to apply both changes only if that job
+is still active and cancellable.
 If the builder becomes blocked, inspect `xq doctor` and use `xq recover`
 once the checkout and process state can be verified safe.
 

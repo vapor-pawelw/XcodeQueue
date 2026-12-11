@@ -161,22 +161,33 @@ private struct QueueConfirmationSheet: View {
     let keepRunning: () -> Void
     let confirm: () -> Void
 
-    private var pauses: Bool { confirmation.action == .abortAndPause }
+    private var pauses: Bool { confirmation.action != .cancelActive }
+    private var targetsCurrentJob: Bool { confirmation.action == .abortCurrentAndPause }
+
+    private var explanation: String {
+        switch confirmation.action {
+        case .cancelActive:
+            "xq asks this build to stop and restores the checkout before the next job."
+        case .abortAndPause:
+            "This pauses dispatch and requests cancellation of this build if it is still active. Queued jobs stay in order. Edit the checkout after xq verifies restoration."
+        case .abortCurrentAndPause:
+            "This version of xq pauses dispatch and requests cancellation of whichever build is active when the command runs. Queued jobs stay in order. Edit the checkout after xq verifies restoration."
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(pauses ? "Cancel the active job and pause?" : "Cancel the active job?")
+            Text(pauses ? "Cancel and pause?" : "Cancel the active job?")
                 .font(.headline)
             Text("Job shown: \(confirmation.jobID)").font(.callout.monospaced())
-            Text(pauses
-                 ? "This pauses dispatch and requests cancellation of the build active when the command runs. Queued jobs stay in order. Edit the checkout after xq verifies restoration."
-                 : "xq asks this build to stop and restores the checkout before the next job.")
+            Text(explanation)
             HStack {
                 Spacer()
                 Button("Keep Running", role: .cancel, action: keepRunning)
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("keep-running")
-                Button(pauses ? "Cancel Job and Pause" : "Cancel Job", role: .destructive, action: confirm)
+                Button(targetsCurrentJob ? "Cancel Current Job and Pause" : pauses ? "Cancel Job and Pause" : "Cancel Job",
+                       role: .destructive, action: confirm)
                     .disabled(isWorking)
                     .accessibilityIdentifier("confirm-queue-action")
             }

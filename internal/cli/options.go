@@ -18,7 +18,7 @@ const usage = `Usage:
   xq logs JOB [--tail N]
   xq wait JOB [--timeout DURATION]
   xq cancel JOB
-  xq pause [--abort]
+  xq pause [--abort [--if-active JOB]]
   xq resume
   xq doctor [--json]
   xq recover
@@ -27,14 +27,15 @@ Use a job reference such as job-1. Wait defaults to five minutes.
 Log tail defaults to the last 100 lines.`
 
 type command struct {
-	name    string
-	jobRef  string
-	main    bool
-	json    bool
-	abort   bool
-	tail    int
-	timeout time.Duration
-	request model.JobRequest
+	name     string
+	jobRef   string
+	main     bool
+	json     bool
+	abort    bool
+	ifActive string
+	tail     int
+	timeout  time.Duration
+	request  model.JobRequest
 }
 
 func parse(args []string) (command, error) {
@@ -66,6 +67,13 @@ func parse(args []string) (command, error) {
 		flags.DurationVar(&cmd.timeout, "timeout", 5*time.Minute, "")
 	case "pause":
 		flags.BoolVar(&cmd.abort, "abort", false, "")
+		flags.Func("if-active", "", func(ref string) error {
+			if ref == "" {
+				return errors.New("job reference is empty")
+			}
+			cmd.ifActive = ref
+			return nil
+		})
 	case "cancel", "resume", "recover":
 	default:
 		return command{}, fmt.Errorf("unknown command %q. Run xq --help", cmd.name)
@@ -96,6 +104,8 @@ func parse(args []string) (command, error) {
 		return command{}, fmt.Errorf("xq %s: unexpected argument %q", cmd.name, rest[0])
 	}
 	switch {
+	case cmd.ifActive != "" && !cmd.abort:
+		return command{}, errors.New("xq pause: --if-active requires --abort")
 	case cmd.request.WaitTimeout < 0 || cmd.request.RunTimeout < 0:
 		return command{}, errors.New("xq run: timeouts must be non-negative")
 	case cmd.name == "wait" && cmd.timeout <= 0:

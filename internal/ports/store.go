@@ -77,6 +77,10 @@ type Store interface {
 	// same transaction. The ID is empty when there is no active job to abort.
 	Pause(ctx context.Context, abort bool, now time.Time) (abortedJobID string, err error)
 
+	// PauseIfActive pauses dispatch and requests cancellation only if jobID
+	// still owns the active lease and can be cancelled. A mismatch changes nothing.
+	PauseIfActive(ctx context.Context, jobID string, now time.Time) (abortedJobID string, err error)
+
 	// Resume clears pause without clearing any builder block or lease.
 	Resume(ctx context.Context) error
 

@@ -35,6 +35,7 @@ compose them at the CLI entry point. The numbered work items refine
 | `xq wait JOB [--timeout DURATION]` | Return the terminal outcome. A client timeout leaves the job queued or running. |
 | `xq cancel JOB` | Cancel a queued job or request cancellation of the active job. |
 | `xq pause [--abort]` / `xq resume` | Pause the next dispatch. With `--abort`, also request cancellation of the job active at that instant. |
+| `xq pause --abort --if-active JOB` | Pause and request cancellation only if JOB is still active and cancellable when the transaction runs. A refusal leaves pause and the jobs unchanged. |
 | `xq doctor [--json]` / `xq recover` | Read-only diagnostics. Explicit recovery clears a blocked state only after verifying the checkout and process state are safe. |
 | `xq install <claude\|codex\|opencode\|all>` | Install the repo-local skill and hook integration. |
 | `xq clean [--apply] [--json]` | Preview dedicated builder cleanup by default. Apply only on explicit request. |
@@ -64,7 +65,8 @@ compose them at the CLI entry point. The numbered work items refine
   durable state. The same mutation that claims a job checks pause and builder health.
   Abort-and-pause sets pause and records cancellation for the active job atomically.
   Later jobs remain queued. `ready_to_edit` requires a paused, idle, healthy builder
-  with verified restoration and no maintenance lease.
+  with verified restoration and no maintenance lease. Queue status advertises
+  support for `--if-active` with the optional `guarded_abort: true` field.
 - The worker survives submitter exit. A wedged or crashed worker with unverified child
   activity or checkout blocks dispatch. Clearing a stale PID alone cannot release a
   lease. Cancellation and timeout keep the job and its logs in history.

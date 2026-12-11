@@ -127,8 +127,18 @@ func (c *CLI) cancel(ctx context.Context, q queue, selected *model.Job, out, std
 	return err
 }
 
-func (c *CLI) pause(ctx context.Context, q queue, snapshot model.QueueSnapshot, abort bool, out io.Writer) error {
-	id, err := q.store.Pause(ctx, abort, c.now())
+func (c *CLI) pause(ctx context.Context, q queue, snapshot model.QueueSnapshot, abort bool, ifActive string, out io.Writer) error {
+	var id string
+	var err error
+	if ifActive != "" {
+		job := resolveJob(snapshot, ifActive)
+		if job == nil {
+			return missingJob(ifActive)
+		}
+		id, err = q.store.PauseIfActive(ctx, job.ID, c.now())
+	} else {
+		id, err = q.store.Pause(ctx, abort, c.now())
+	}
 	if err != nil {
 		return err
 	}

@@ -101,6 +101,9 @@ func TestStatusJSONContracts(t *testing.T) {
 			if err := json.Unmarshal([]byte(got.stdout), &gotJSON); err != nil {
 				t.Fatal(err)
 			}
+			if test.fixture != "job" {
+				wantJSON.(map[string]any)["guarded_abort"] = true
+			}
 			if !reflect.DeepEqual(gotJSON, wantJSON) {
 				t.Fatalf("status differs from %s.json:\n%s", test.fixture, got.stdout)
 			}

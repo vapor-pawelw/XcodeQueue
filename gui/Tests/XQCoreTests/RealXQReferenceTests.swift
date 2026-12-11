@@ -158,5 +158,21 @@ private struct RealQueue {
         #expect(Set(model.historyJobs.map(\.reference)) == [done, live, waiting])
         model.selectedJobID = done
         try await until("history output") { await model.refresh(); return model.logText?.contains("done-output") == true }
+
+        let next = try queue.xq("run", "--", "sh", "-c", "echo next-output; sleep 60")
+        try await until("next job running") {
+            await model.refresh()
+            return model.activeJob?.id == next && model.activeJob?.phase == .running
+        }
+        model.requestAbortAndPause()
+        let pause = try #require(model.pendingConfirmation)
+        #expect(pause.action == (expectNumbered ? .abortAndPause : .abortCurrentAndPause))
+        await model.confirm(pause)
+        try await until("next job cancelled and queue paused") {
+            await model.refresh()
+            return model.status?.paused == true && model.historyJobs.contains { $0.id == next && $0.outcome == .cancelled }
+        }
+        let expectedPause = expectNumbered ? "pause --abort --if-active \(next)" : "pause --abort"
+        #expect(queue.recordedCalls().filter { $0.hasPrefix("pause ") } == [expectedPause])
     }
 }

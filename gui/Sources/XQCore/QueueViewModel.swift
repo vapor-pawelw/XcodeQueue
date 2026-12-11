@@ -19,7 +19,9 @@ public enum CleanupState: Equatable, Sendable {
 
 /// Pending destructive or hard-to-undo action that needs an explicit confirm.
 public struct PendingConfirmation: Identifiable, Equatable, Sendable {
-    public enum Action: Equatable, Sendable { case cancelActive, abortAndPause }
+    public enum Action: Equatable, Sendable {
+        case cancelActive, abortAndPause, abortCurrentAndPause
+    }
 
     public let id = UUID()
     public let action: Action
@@ -125,7 +127,7 @@ public final class QueueViewModel {
     public var canPause: Bool { status.map { !$0.paused } ?? false }
     public var canResume: Bool { status?.paused ?? false }
     public var canAbortAndPause: Bool {
-        guard let job = activeJob else { return false }
+        guard let job = activeJob, job.phase != .queued else { return false }
         return canCancel(job)
     }
 
@@ -187,7 +189,7 @@ public final class QueueViewModel {
             snapshot = QueueSnapshot(status: status, fetchedAt: now(), worktreePath: worktree)
             lastSuccessfulRefresh = now()
             connectionError = nil
-            if let pendingConfirmation, !canConfirm(pendingConfirmation) { dismissConfirmation() }
+            if let pendingConfirmation, !canConfirm(pendingConfirmation, status: status) { dismissConfirmation() }
             if selectedJob == nil { selectedJobID = status.activeJob?.id }
             await refreshLogs(client: client)
         } catch {
@@ -231,22 +233,18 @@ public final class QueueViewModel {
     public func resume() async { await perform { try await $0.resume() } }
 
     public func requestAbortAndPause() {
-        guard let job = activeJob, canCancel(job), pendingConfirmation == nil, !actionInFlight else { return }
-        pendingConfirmation = PendingConfirmation(action: .abortAndPause, jobID: job.reference, settings: settings)
+        guard let job = activeJob, let status, canAbortAndPause,
+              pendingConfirmation == nil, !actionInFlight else { return }
+        let action: PendingConfirmation.Action = status.guardedAbort == true ? .abortAndPause : .abortCurrentAndPause
+        pendingConfirmation = PendingConfirmation(action: action, jobID: job.reference, settings: settings)
     }
 
     public func confirm(_ confirmation: PendingConfirmation) async {
-        guard pendingConfirmation == confirmation, !actionInFlight, canConfirm(confirmation) else { return }
-        switch confirmation.action {
-        case .abortAndPause:
-            await perform { try await self.checkAndAbort(confirmation, client: $0) }
-        case .cancelActive:
-            pendingConfirmation = nil
-            await perform { try await $0.cancel(confirmation.jobID) }
-        }
+        guard pendingConfirmation == confirmation, !actionInFlight, canConfirm(confirmation, status: status) else { return }
+        await perform { try await self.confirm(confirmation, client: $0) }
     }
 
-    private func checkAndAbort(_ confirmation: PendingConfirmation, client: XQClient) async throws {
+    private func confirm(_ confirmation: PendingConfirmation, client: XQClient) async throws {
         let latest: QueueStatus
         do {
             latest = try await client.queueStatus()
@@ -257,17 +255,23 @@ public final class QueueViewModel {
         }
         guard pendingConfirmation == confirmation else { return }
         dismissConfirmation()
-        guard canConfirm(confirmation), let job = latest.activeJob,
-              job.reference == confirmation.jobID, canCancel(job) else { return }
-        // This read narrows the handoff window. The atomic CLI operation
-        // still targets the build active when the command executes.
-        try await client.pause(abort: true)
+        guard canConfirm(confirmation, status: latest) else { return }
+        switch confirmation.action {
+        case .cancelActive: try await client.cancel(confirmation.jobID)
+        case .abortAndPause: try await client.pauseIfActive(confirmation.jobID)
+        case .abortCurrentAndPause: try await client.pause(abort: true)
+        }
     }
 
-    private func canConfirm(_ confirmation: PendingConfirmation) -> Bool {
+    private func canConfirm(_ confirmation: PendingConfirmation, status: QueueStatus?) -> Bool {
         guard confirmation.settings == settings,
-              let job = status?.jobs.first(where: { $0.id == confirmation.jobID }), canCancel(job) else { return false }
-        return confirmation.action == .cancelActive || activeJob?.id == confirmation.jobID
+              let status, let job = status.activeJob, job.reference == confirmation.jobID,
+              job.phase != .queued, canCancel(job) else { return false }
+        switch confirmation.action {
+        case .cancelActive: return true
+        case .abortAndPause: return status.guardedAbort == true
+        case .abortCurrentAndPause: return status.guardedAbort != true
+        }
     }
 
     public func dismissConfirmation() { pendingConfirmation = nil }
