@@ -1,25 +1,47 @@
 # XcodeQueue
 
-XcodeQueue runs builds, tests, project generation, and launches from a single
-registered builder per Git repository. Task worktrees submit their local
-commits to a FIFO queue. A detached worker manages the builder checkout,
-captures output, and restores the original branch or detached commit.
+XcodeQueue is a local build queue for macOS. It lets multiple Git worktrees
+share a single builder for builds, tests, project generation, and launches.
+Each job runs against a pinned local commit. A detached worker runs one job
+at a time in submission order, captures output, and restores the builder's
+original branch or detached commit.
 
-## Build and set up
+Use the native macOS app to set up a repository and manage its queue, or run
+the `xq` CLI directly. XcodeQueue includes project-local integrations for
+Claude Code, Codex CLI, and OpenCode.
 
-Use macOS, Git, and Go 1.26 or later. From the XcodeQueue source checkout,
-build the binary and put it on the PATH used by your shell and agent clients.
+## Get started
+
+Clone the repository on macOS. Building from source requires Git and Go 1.26
+or later. The app also requires macOS 14 or later and Xcode with Swift 6.
+
+```sh
+git clone https://github.com/vapor-pawelw/XcodeQueue.git
+cd XcodeQueue
+```
+
+### macOS app
+
+```sh
+./gui/scripts/build-app.sh release
+open gui/build/XcodeQueue.app
+```
+
+Choose your project repository or worktree and review the setup. The app
+uses its bundled `xq` and can install a copy for new Terminal windows and
+install the integrations for the agents you select.
+[App build and setup details](gui/README.md)
+
+### Command line
+
+From the XcodeQueue source checkout, build the binary and put it on the PATH
+used by your shell and agent clients.
 
 ```sh
 mkdir -p "$HOME/.local/bin"
 go build -o "$HOME/.local/bin/xq" ./cmd/xq
 export PATH="$HOME/.local/bin:$PATH"
 ```
-
-The macOS app (`gui/`) packages this same `xq` and can set it up for you: it adds
-`xq` to new Terminal windows, creates the builder and installs the agent
-integrations from one confirmation. The built app needs no Go toolchain or
-manual PATH change. See the [app build instructions](gui/README.md).
 
 In the project repository, commit the source you want to build and choose a
 builder mode.
@@ -111,7 +133,13 @@ a maintenance lease and rechecks the inventory before deleting its current
 outputs.
 [Cleanup inventory](internal/cleanup/README.md)
 
-## XQ-18 fixture controls
+## Development
+
+Run the Go test suite with `go test ./...` on macOS. It includes the
+[end-to-end suite](tests/e2e/README.md) against temporary Git repositories.
+For Swift tests and native smoke tests, see the [GUI guide](gui/README.md).
+
+### Acceptance test controls
 
 Run acceptance fixtures with a disposable `HOME`, Git repository, and build
 cache. Set the following variables before starting a fresh worker. The
@@ -129,3 +157,7 @@ Timing overrides accept positive Go durations such as `50ms`. With a race
 build, set `GORACE=atexit_sleep_ms=0` to avoid its default exit delay. The
 [runner handoff](internal/runner/README.md) describes worker death and ref
 release checks.
+
+## License
+
+XcodeQueue is licensed under the [MIT License](LICENSE).
