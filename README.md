@@ -1,0 +1,117 @@
+# XcodeQueue
+
+XcodeQueue runs builds, tests, project generation, and launches from a single
+registered builder per Git repository. Task worktrees submit their local
+commits to a FIFO queue. A detached worker manages the builder checkout,
+captures output, and restores the original branch or detached commit.
+
+## Build and set up
+
+Use macOS, Git, and Go 1.26 or later. From the XcodeQueue source checkout,
+build the binary and put it on the PATH used by your shell and agent clients.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+go build -o "$HOME/.local/bin/xq" ./cmd/xq
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+In the project repository, commit the source you want to build and choose a
+builder mode.
+
+- `xq init` creates a dedicated linked worktree at
+  `~/.local/share/xcodequeue/builders/<repo-id>`.
+- `xq init --use-main-worktree` registers the main worktree as the builder.
+  Keep that worktree clean while the worker is dispatching jobs. Pause the
+  queue and wait for `ready_to_edit` in `xq status --json` before editing there.
+  Resume the queue when the worktree is clean and available again.
+
+Run the same setup command again to check an existing registration. The
+chosen mode applies to all linked worktrees of that repository.
+
+## Submit and inspect a job
+
+Submit from the task worktree directory where you normally run the project
+command. XcodeQueue pins the current local `HEAD` and runs the command from
+the equivalent directory in the builder. Staged, unstaged, and untracked
+changes are excluded. The commit can be local.
+
+```sh
+job=$(xq run --wait-timeout 10m --run-timeout 30m -- xcodebuild -scheme 'App Tests' test)
+xq status "$job" --json
+xq wait "$job" --timeout 2m
+xq logs "$job" --tail 80
+```
+
+Replace the example scheme and command with your project's normal argv.
+`xq run` prints the admitted job ID to stdout and the selected commit to
+stderr. Admission returns before the job finishes. Repeat an uncertain
+submission with the same `--request-id ID` and the same inputs to retrieve
+its job ID. A client timeout from `xq wait` leaves the job with the queue.
+Inside a queued wrapper, invoke the needed program directly. `xq run`
+rejects nested submissions when `XQ_JOB_ID` is present.
+
+`xq status` shows the queue. `xq cancel JOB` requests job cancellation.
+`xq pause` holds the next dispatch and `xq pause --abort` also requests
+cancellation of the current job. `xq resume` enables dispatch again.
+If the builder becomes blocked, inspect `xq doctor` and use `xq recover`
+once the checkout and process state can be verified safe.
+
+## Install agent integrations
+
+From the worktree where the client starts, run
+`xq install <claude|codex|opencode|all>`. Setup can happen before
+`xq init`. Registration enables command classification for the repository,
+including its linked worktrees. Install or check out the integration files in
+each worktree where you start a client. The binary includes the shared skill,
+hook adapters, and an optional template for your repository instructions.
+
+| Client | Hook coverage and setup |
+| --- | --- |
+| [Claude Code](integrations/claude/README.md) | Bash `PreToolUse`, targeting 2.1.330. Review and trust project hooks. The adapter needs `jq` or macOS `plutil`. |
+| [Codex CLI](integrations/codex/README.md) | Local shell `PreToolUse`, targeting 0.171.0. Use `/hooks` to review and trust the hook. The adapter needs Git and Python 3. |
+| [OpenCode](integrations/opencode/README.md) | V1 Bash on 1.18.29 or later V1, and the documented V2 shell hook. Review the project plugin and restart OpenCode. |
+
+Supported direct build, test, generation, and launch commands get an
+`xq run` hint. See the [classifier coverage](internal/classifier/README.md)
+for supported tools, repository script rules, and shell syntax. Live agent
+interception and trust checks are tracked in [target Mac validation](docs/work-items/19-target-mac.md).
+
+## State, logs, and cleanup
+
+Each queue's state lives in `~/.local/state/xcodequeue/<repo-id>`.
+`xq init` prints the path. It contains registration and job state, the
+detached worker's `worker.log`, and bounded job output in
+`logs/<job-id>.log` and its rotated segment. Build output can contain
+sensitive data.
+
+By default the worker checks all Git LFS paths in the submitted commit
+against the local object store. To select a subset, put one repo-relative
+path per line in the queue state's `lfs-required-paths` file. Blank lines
+and lines starting with `#` are ignored. An existing list with zero paths
+skips the LFS check.
+
+Run `xq pause` and wait for an idle, verified dedicated builder before running
+`xq clean --json` to preview queue-owned outputs. With `--apply`, cleanup takes
+a maintenance lease and rechecks the inventory before deleting its current
+outputs.
+[Cleanup inventory](internal/cleanup/README.md)
+
+## XQ-18 fixture controls
+
+Run acceptance fixtures with a disposable `HOME`, Git repository, and build
+cache. Set the following variables before starting a fresh worker. The
+detached worker inherits its activator's settings and reads them at startup.
+
+| Variable | Worker behavior |
+| --- | --- |
+| `XQ_TEST_BARRIER_DIR` | Absolute path to a fixture directory. Create `hold-claimed`, `hold-staged`, `hold-launch`, or `hold-restore` before the job reaches that checkpoint. The worker writes `reached-<checkpoint>-<job-id>` and waits for the hold file to disappear. Cancellation releases a hold except during restore. |
+| `XQ_TEST_POLL_INTERVAL` | Override the idle queue poll interval. Default 1s. |
+| `XQ_TEST_CANCEL_POLL_INTERVAL` | Override the cancellation and output poll interval. Default 200ms. |
+| `XQ_TEST_RECHECK_INTERVAL` | Override the busy builder recheck interval. Default 5s. |
+| `XQ_TEST_IDLE_TIMEOUT` | Override the idle worker linger time. Default 30s. |
+
+Timing overrides accept positive Go durations such as `50ms`. With a race
+build, set `GORACE=atexit_sleep_ms=0` to avoid its default exit delay. The
+[runner handoff](internal/runner/README.md) describes worker death and ref
+release checks.
