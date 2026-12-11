@@ -171,11 +171,63 @@ import Testing
         await model.cancel(active)
         #expect(model.pendingConfirmation == .cancelActive(jobID: "job-01"))
         #expect(mutations(cli).isEmpty)
-        await model.confirmCancelActive()
+        await model.confirmCancelActive(jobID: "job-01")
         #expect(mutations(cli) == [["cancel", "job-01"]])
 
         await model.cancel(queued)
         #expect(mutations(cli) == [["cancel", "job-01"], ["cancel", "job-02"]])
+    }
+
+    /// SwiftUI's confirmationDialog sets its binding to false (here:
+    /// dismissConfirmation) as soon as a button is pressed, before the button's
+    /// Task runs. The action must use the job ID the dialog captured.
+    @Test func confirmedCancelSurvivesDialogDismissingFirst() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        let model = cli.viewModel()
+        await model.refresh()
+        await model.cancel(try #require(model.activeJob))
+
+        // What the dialog content captures while it is presented.
+        guard case .cancelActive(let captured)? = model.pendingConfirmation else {
+            Issue.record("no confirmation was requested"); return
+        }
+        // Button press: binding setter first, action Task afterwards.
+        model.dismissConfirmation()
+        #expect(model.pendingConfirmation == nil)
+        #expect(mutations(cli).isEmpty)
+        await model.confirmCancelActive(jobID: captured)
+        #expect(mutations(cli) == [["cancel", "job-01"]])
+    }
+
+    @Test func dismissedConfirmationSendsNothing() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        let model = cli.viewModel()
+        await model.refresh()
+        await model.cancel(try #require(model.activeJob))
+        model.dismissConfirmation() // Keep Running / Escape: no confirm call follows
+        await model.refresh()
+        #expect(mutations(cli).isEmpty)
+    }
+
+    @Test func confirmedCancelIgnoresStaleJobAndDuplicateTaps() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        let model = cli.viewModel()
+        await model.refresh()
+        await model.cancel(try #require(model.activeJob))
+        model.dismissConfirmation()
+
+        // Two button Tasks racing: only one cancel reaches the CLI.
+        async let first: Void = model.confirmCancelActive(jobID: "job-01")
+        async let second: Void = model.confirmCancelActive(jobID: "job-01")
+        _ = await (first, second)
+        #expect(mutations(cli) == [["cancel", "job-01"]])
+
+        // A job that no longer exists or is finished is never cancelled.
+        await model.confirmCancelActive(jobID: "job-gone")
+        #expect(mutations(cli) == [["cancel", "job-01"]])
     }
 
     @Test func finishedAndRestoringJobsCannotBeCancelled() async throws {
@@ -379,8 +431,11 @@ import Testing
         let model = cli.viewModel()
         model.pollInterval = .milliseconds(50)
         model.startPolling()
-        try await Task.sleep(for: .milliseconds(400))
+        // Poll for the expectation instead of a fixed sleep: the first
+        // process launch can take longer than the interval on a busy machine.
+        for _ in 0..<100 where cli.calls().count < 2 { try await Task.sleep(for: .milliseconds(50)) }
         model.stopPolling()
+        try await Task.sleep(for: .milliseconds(150)) // let an in-flight refresh settle
         let count = cli.calls().count
         #expect(count >= 2)
         try await Task.sleep(for: .milliseconds(200))

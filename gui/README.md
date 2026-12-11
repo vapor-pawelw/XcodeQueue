@@ -22,6 +22,15 @@ swift test                 # fake-CLI tests, no real xq needed
 scripts/build-app.sh       # gui/build/XcodeQueue.app, ad-hoc signed
 ```
 
+Live smoke with the real `xq` and a temporary repository, driven through macOS
+Accessibility (needs Accessibility permission for the terminal). It checks that
+Keep Running sends nothing, the log opens at its latest lines and keeps
+scrollback, and that Cancel Job + confirm runs `xq cancel` and ends `cancelled`:
+
+```sh
+scripts/smoke-cancel.sh    # XQ_BIN / GUI_BIN override the built binaries
+```
+
 ## Run
 
 Configure the `xq` executable and repository in Settings (gear), or inject them.

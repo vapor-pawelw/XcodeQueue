@@ -182,10 +182,16 @@ public final class QueueViewModel {
         await perform { try await $0.pause(abort: true) }
     }
 
-    public func confirmCancelActive() async {
-        guard case .cancelActive(let id)? = pendingConfirmation else { return }
+    /// Runs the cancellation the user just confirmed. The job ID is the one the
+    /// confirmation dialog captured when it was presented: SwiftUI clears
+    /// `pendingConfirmation` (through the dialog binding) when a button is
+    /// pressed, before the button's asynchronous action runs, so it cannot be
+    /// read back from mutable state here. A job that is gone or already past
+    /// cancellation is ignored, and `perform` drops a concurrent duplicate.
+    public func confirmCancelActive(jobID: String) async {
         pendingConfirmation = nil
-        await perform { try await $0.cancel(id) }
+        guard let job = status?.jobs.first(where: { $0.id == jobID }), canCancel(job) else { return }
+        await perform { try await $0.cancel(jobID) }
     }
 
     public func dismissConfirmation() { pendingConfirmation = nil }
