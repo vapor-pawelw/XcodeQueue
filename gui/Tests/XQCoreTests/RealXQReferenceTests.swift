@@ -5,7 +5,10 @@ import Testing
 /// Drives the real `xq` binary: jobs submitted like an agent would, read and
 /// controlled by the GUI model, then addressed by the same `job-N` text the GUI
 /// offers to copy. Set `XQ_BIN` to a built binary (`go build -o /tmp/xq ./cmd/xq`).
+/// Set `XQ_OLD_BIN` to a binary built before durable numbering (commit 3c5475f)
+/// to prove the same flow with the opaque ids an older xq returns.
 private let realXQ: String? = ProcessInfo.processInfo.environment["XQ_BIN"]
+private let oldXQ: String? = ProcessInfo.processInfo.environment["XQ_OLD_BIN"]
 
 private struct RealQueue {
     let root: URL
@@ -59,7 +62,7 @@ private struct RealQueue {
 }
 
 @MainActor
-@Suite(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary")) struct RealXQReferenceTests {
+@Suite struct RealXQReferenceTests {
     private func until(_ what: String, timeout: Double = 40, _ condition: () async -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -70,68 +73,89 @@ private struct RealQueue {
         throw CancellationError()
     }
 
-    @Test func guiPassesNumberedReferencesAndCopiedReferencesResolve() async throws {
-        let queue = try RealQueue(xq: realXQ!); defer { queue.cleanUp() }
+    @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
+    func currentXQNumberedReferencesResolve() async throws {
+        try await scenario(xq: realXQ!, expectNumbered: true)
+    }
+
+    @Test(.enabled(if: oldXQ != nil, "set XQ_OLD_BIN to an xq built from 3c5475f"))
+    func olderXQOpaqueIDsStillResolve() async throws {
+        try await scenario(xq: oldXQ!, expectNumbered: false)
+    }
+
+    /// Submit three jobs like an agent, then drive the GUI model with whatever
+    /// ids that xq returned. Every command and copied text must be those ids.
+    private func scenario(xq: String, expectNumbered: Bool) async throws {
+        let queue = try RealQueue(xq: xq); defer { queue.cleanUp() }
         try queue.xq("init")
         let done = try queue.xq("run", "--", "sh", "-c", "echo done-output")
-        #expect(done == "job-1")
         try queue.xq("wait", done, "--timeout", "30s")
         let live = try queue.xq("run", "--", "sh", "-c", "echo live-output; sleep 60")
         let waiting = try queue.xq("run", "--", "bazel", "test", "//app:tests")
-        #expect([live, waiting] == ["job-2", "job-3"])
+        if expectNumbered {
+            #expect([done, live, waiting] == ["job-1", "job-2", "job-3"])
+        } else {
+            #expect(Set([done, live, waiting]).count == 3 && ![done, live, waiting].contains { $0 == "job-1" || $0 == "job-2" },
+                    "the older xq returns opaque ids: \([done, live, waiting])")
+        }
 
         let model = QueueViewModel(settings: GUISettings(cliPath: queue.wrapper.path, repositoryPath: queue.repo.path))
-        try await until("job-2 running") {
+        try await until("live job running") {
             await model.refresh()
-            return model.runningJobs.map(\.reference) == ["job-2"]
+            return model.runningJobs.map(\.reference) == [live]
         }
-        #expect(model.queuedJobs.map(\.reference) == ["job-3"])
-        #expect(model.historyJobs.map(\.reference) == ["job-1"])
+        #expect(model.queuedJobs.map(\.reference) == [waiting])
+        #expect(model.historyJobs.map(\.reference) == [done])
         #expect(model.queuedJobs.first?.title.headline == "bazel test //app:tests")
         #expect(model.runningJobs.first?.title.headline == "sh -c · echo live-output; sleep 60")
         #expect(model.queuedJobs.first?.branchLabel == "feature/refs")
         #expect(model.queuedJobs.first?.shortCommit.count == 8)
-        // The CLI's own identifier is already the public reference.
+        // The reference is the CLI's own identifier, whichever form it takes.
         #expect(model.status?.jobs.allSatisfy { $0.id == $0.reference } == true)
+        #expect(model.status?.jobs.map(\.sequence) == [1, 2, 3])
+        #expect(expectNumbered == (model.status?.jobs.allSatisfy { !$0.showsSequence } == true))
 
         // Log following reads the running job through its reference.
-        model.selectedJobID = "job-2"
+        model.selectedJobID = live
         try await until("live output") { await model.refresh(); return model.logText?.contains("live-output") == true }
 
         // What an agent does with the copied text.
         let agentView = try queue.xq("status", model.selectedJob!.reference, "--json")
-        #expect(agentView.contains("\"id\":\"job-2\"") || agentView.contains("\"id\": \"job-2\""))
-        #expect(try queue.xq("logs", "job-2", "--tail", "5").contains("live-output"))
+        #expect(agentView.contains("\"id\":\"\(live)\"") || agentView.contains("\"id\": \"\(live)\""))
+        #expect(try queue.xq("logs", live, "--tail", "5").contains("live-output"))
 
         // Controls: the queued job, then the active job after confirmation.
         await model.cancel(try #require(model.queuedJobs.first))
-        try await until("job-3 cancelled") {
+        try await until("waiting job cancelled") {
             await model.refresh()
-            return model.historyJobs.contains { $0.reference == "job-3" && $0.outcome == .cancelled }
+            return model.historyJobs.contains { $0.reference == waiting && $0.outcome == .cancelled }
         }
         let active = try #require(model.activeJob)
         await model.cancel(active)
         #expect(model.pendingConfirmation == .cancelActive(jobID: active.id))
         await model.confirmCancelActive(jobID: active.id)
-        try await until("job-2 cancelled") {
+        try await until("live job cancelled") {
             await model.refresh()
-            return model.historyJobs.contains { $0.reference == "job-2" && $0.outcome == .cancelled }
+            return model.historyJobs.contains { $0.reference == live && $0.outcome == .cancelled }
         }
 
         let calls = queue.recordedCalls()
-        #expect(calls.contains("logs job-2 --tail 200"))
-        #expect(calls.contains("cancel job-3"))
-        #expect(calls.contains("cancel job-2"))
+        #expect(calls.contains("logs \(live) --tail 200"))
+        #expect(calls.contains("cancel \(waiting)"))
+        #expect(calls.contains("cancel \(live)"))
         let targets = calls.compactMap { call -> String? in
             let words = call.split(separator: " ").map(String.init)
             return ["logs", "cancel"].contains(words.first ?? "") ? words.dropFirst().first : nil
         }
-        #expect(!targets.isEmpty && targets.allSatisfy { $0.range(of: #"^job-[1-9][0-9]*$"#, options: .regularExpression) != nil },
-                "only numbered references reach logs and cancel: \(targets)")
+        #expect(!targets.isEmpty && targets.allSatisfy { [done, live, waiting].contains($0) },
+                "only ids the CLI returned reach logs and cancel: \(targets)")
+        if expectNumbered {
+            #expect(targets.allSatisfy { $0.range(of: #"^job-[1-9][0-9]*$"#, options: .regularExpression) != nil })
+        }
 
         // History keeps every completed job, and its captured output.
-        #expect(Set(model.historyJobs.map(\.reference)) == ["job-1", "job-2", "job-3"])
-        model.selectedJobID = "job-1"
+        #expect(Set(model.historyJobs.map(\.reference)) == [done, live, waiting])
+        model.selectedJobID = done
         try await until("history output") { await model.refresh(); return model.logText?.contains("done-output") == true }
     }
 }

@@ -4,7 +4,8 @@
 # Accessibility API (like a user), and checks that:
 #   - Keep Running sends no `xq cancel`,
 #   - the log opens at its latest lines and keeps scrollback,
-#   - Copy puts the job-N reference on the clipboard (replaces its contents),
+#   - Copy puts the job's reference on a private test pasteboard (the user's
+#     clipboard is never read or written),
 #   - Cancel Job + confirm runs `xq cancel JOB` and the job ends `cancelled`.
 #
 # Needs: macOS, Go, Git, Xcode toolchain, and Accessibility permission for the
@@ -12,6 +13,8 @@
 # Usage: scripts/smoke-cancel.sh        (builds xq and the app if not given)
 #   XQ_BIN=/path/to/xq    use an existing binary
 #   GUI_BIN=/path/to/XQueueGUI   use an existing GUI executable
+# The GUI is launched with XQ_TEST_PASTEBOARD set to a unique pasteboard name,
+# so Copy writes there and NSPasteboard.general is left alone.
 # The temporary directory is left in place and printed for inspection.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -23,7 +26,17 @@ echo "work dir: $work"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 gui_pid=""
 job=""
+board="xq-gui-smoke.$$.$(date +%s)"
+# Read or release the private pasteboard (JavaScript for Automation, no clipboard use).
+board_text() {
+  osascript -l JavaScript -e 'ObjC.import("AppKit");
+    function run(argv) {
+      var s = $.NSPasteboard.pasteboardWithName(argv[0]).stringForType($.NSPasteboardTypeString);
+      return s ? ObjC.unwrap(s) : "";
+    }' "$board" 2>/dev/null || true
+}
 cleanup() {
+  osascript -l JavaScript -e 'ObjC.import("AppKit"); function run(argv) { $.NSPasteboard.pasteboardWithName(argv[0]).releaseGlobally; }' "$board" >/dev/null 2>&1 || true
   if [ -n "$gui_pid" ]; then
     kill "$gui_pid" 2>/dev/null || true
     wait "$gui_pid" 2>/dev/null || true
@@ -81,7 +94,7 @@ while [ "$(outcome)" != running ]; do
   n=$((n+1)); [ $n -gt 60 ] && fail "job never reached running (got '$(outcome)')"; sleep 0.5
 done
 
-XQ_CLI_PATH=$work/xq-wrapper XQ_REPOSITORY=$work/repo "$gui_bin" >"$work/gui.log" 2>&1 &
+XQ_TEST_PASTEBOARD=$board XQ_CLI_PATH=$work/xq-wrapper XQ_REPOSITORY=$work/repo "$gui_bin" >"$work/gui.log" 2>&1 &
 gui_pid=$!
 
 # AppleScript helper. Buttons are matched by their accessibility description.
@@ -106,12 +119,13 @@ until [ "$(ax "tell application \"System Events\" to count of buttons of $DETAIL
   n=$((n+1)); [ $n -gt 20 ] && fail "job detail did not appear: $out"; sleep 0.5
 done
 
-# Copy puts the public reference on the clipboard, resolvable by the real xq.
+# Copy puts the job's reference on the private test pasteboard, resolvable by xq.
 ax "tell application \"System Events\" to click button 2 of $DETAIL" >/dev/null
 sleep 1
-[ "$(pbpaste)" = "$job" ] || fail "Copy put '$(pbpaste)' on the clipboard instead of $job"
-"$xq_bin" status "$(pbpaste)" --json | grep -q "\"id\":\"$job\"" || fail "copied reference does not resolve"
-echo "ok: copied $job resolves through xq"
+copied=$(board_text)
+[ "$copied" = "$job" ] || fail "Copy put '$copied' on the test pasteboard instead of $job"
+"$xq_bin" status "$copied" --json | grep -q "\"id\":\"$job\"" || fail "copied reference does not resolve"
+echo "ok: copied $job resolves through xq (private pasteboard, user clipboard untouched)"
 
 # Log follows the newest lines on open (scroll bar value 1.0 means bottom).
 at_bottom() {

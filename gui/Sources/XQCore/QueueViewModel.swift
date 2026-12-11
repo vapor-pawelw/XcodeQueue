@@ -150,9 +150,8 @@ public final class QueueViewModel {
     private func refreshLogs(client: XQClient) async {
         guard let id = selectedJobID else { return }
         do {
-            // Pass the public reference, the same text an agent is given.
-            let reference = selectedJob?.reference ?? id
-            let text = try await client.logs(reference, tail: logTail)
+            // The id the CLI returned, the same text an agent is given.
+            let text = try await client.logs(selectedJob?.reference ?? id, tail: logTail)
             if selectedJobID == id { logText = text; logError = nil }
         } catch {
             if selectedJobID == id { logError = (error as? XQError)?.errorDescription ?? error.localizedDescription }

@@ -38,7 +38,10 @@ struct JobRow: View {
                 }
                 HStack(spacing: 6) {
                     StateBadge(job: job)
-                    Text(job.reference).font(.caption.monospaced())
+                    Text(job.reference).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                    if job.showsSequence, let number = job.sequenceLabel {
+                        Text(number).font(.caption2).foregroundStyle(.tertiary)
+                    }
                     if let note = job.completionNote ?? job.title.detail {
                         Text(note).font(.caption).lineLimit(1).truncationMode(.tail)
                     }
@@ -149,6 +152,10 @@ struct JobDetail: View {
                         StateBadge(job: job)
                         Text(job.reference).font(.body.monospaced()).textSelection(.enabled)
                         CopyReferenceButton(reference: job.reference).id(job.reference)
+                        if job.showsSequence, let number = job.sequenceLabel {
+                            Text("queue \(number)").font(.caption).foregroundStyle(.secondary)
+                                .help("Position in admission order. Use \(job.reference), not \(number), with xq.")
+                        }
                         BranchCommit(job: job).padding(.leading, 4)
                     }
                 }
@@ -203,8 +210,9 @@ struct JobDetail: View {
 }
 
 /// The full argv, shown in full for ordinary commands. A very long command is
-/// folded to three lines so the output below keeps its space; Show more
-/// reveals every argument and the text stays selectable either way.
+/// folded to three lines so the output below keeps its space. Show more reveals
+/// every argument in a bounded, scrollable area so diagnostics and the log stay
+/// usable in a small window; the text stays selectable either way.
 struct CommandText: View {
     let command: String
     @State private var expanded = false
@@ -212,8 +220,16 @@ struct CommandText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(command).font(.body.monospaced()).textSelection(.enabled)
-                .lineLimit(expanded || !isLong ? nil : 3)
+            if expanded && isLong {
+                ScrollView {
+                    Text(command).font(.body.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 140)
+            } else {
+                Text(command).font(.body.monospaced()).textSelection(.enabled)
+                    .lineLimit(isLong ? 3 : nil)
+            }
             if isLong {
                 Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
                     .buttonStyle(.link).font(.caption)

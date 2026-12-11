@@ -1,10 +1,19 @@
 import Foundation
 
 extension Job {
-    /// The public `job-N` reference agents and the CLI use. Derived from the
-    /// durable admission sequence, so it is the same everywhere. A sequence of
-    /// zero (never produced by xq) falls back to the CLI's own identifier.
-    public var reference: String { sequence > 0 ? "job-\(sequence)" : id }
+    /// The text agents and the CLI address this job by: exactly the `id` the
+    /// active `xq` returned. Current xq returns `job-N`; an older or custom xq
+    /// may return an opaque id. It is what logs, cancel, and copy use, so it is
+    /// never rebuilt from `sequence`.
+    public var reference: String { id }
+
+    /// The admission order as a human number (`#7`), for display only and never
+    /// a command argument. Nil when xq reported no sequence.
+    public var sequenceLabel: String? { sequence > 0 ? "#\(sequence)" : nil }
+
+    /// True when the reference is not `job-<sequence>` (an older xq), so the
+    /// human sequence adds information and is shown beside it.
+    public var showsSequence: Bool { sequence > 0 && id != "job-\(sequence)" }
 
     public var title: JobTitle { JobTitle(argv: argv) }
 
@@ -27,7 +36,9 @@ extension Job {
 extension Display {
     /// Spoken summary of a job row: reference and state first, then what it is.
     public static func accessibilityLabel(for job: Job, timing: String) -> String {
-        var parts = ["\(job.reference), \(label(for: job.state))", job.title.headline]
+        let number = job.showsSequence ? ", queue number \(job.sequence)" : ""
+        let head = "\(job.reference)\(number), \(label(for: job.state))"
+        var parts = [head, job.title.headline]
         if let detail = job.title.detail { parts.append(detail) }
         parts.append(job.hasBranch ? "branch \(job.branch)" : "detached HEAD")
         parts.append("commit \(job.shortCommit)")

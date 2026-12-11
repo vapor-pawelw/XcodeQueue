@@ -93,12 +93,17 @@ import Testing
         return try XQDecoding.decoder().decode(QueueStatus.self, from: data).jobs[index]
     }
 
-    @Test func referenceIsTheDurableSequenceNotTheStoredIdentifier() throws {
-        #expect(try job().reference == "job-1")
+    @Test func referenceIsAlwaysTheIdentifierTheCLIReturned() throws {
+        let current = try job()
+        #expect(current.reference == "job-1" && current.sequenceLabel == "#1")
+        #expect(!current.showsSequence, "job-N matching its sequence needs no extra number")
         let legacy = try job { $0["id"] = "job-aB3xyz"; $0["sequence"] = 42 }
-        #expect(legacy.reference == "job-42")
+        #expect(legacy.reference == "job-aB3xyz", "an older xq's opaque id is never rewritten to job-42")
+        #expect(legacy.sequenceLabel == "#42" && legacy.showsSequence, "the human number is shown separately")
+        let mismatch = try job { $0["id"] = "job-5"; $0["sequence"] = 9 }
+        #expect(mismatch.reference == "job-5" && mismatch.showsSequence)
         let none = try job { $0["id"] = "odd"; $0["sequence"] = 0 }
-        #expect(none.reference == "odd", "never produces job-0")
+        #expect(none.reference == "odd" && none.sequenceLabel == nil && !none.showsSequence)
     }
 
     @Test func branchAndCommitLabels() throws {
@@ -114,6 +119,8 @@ import Testing
         #expect(label == "job-1, running, xcodebuild test Team App, branch feature/queue, commit 01234567, 15s")
         let queued = Display.accessibilityLabel(for: try job(index: 1), timing: "queued 10s")
         #expect(queued == "job-2, queued, bazel test //app:tests, detached HEAD, commit abcdef01, queued 10s")
+        let legacy = Display.accessibilityLabel(for: try job { $0["id"] = "job-aB3xyz"; $0["sequence"] = 42 }, timing: "")
+        #expect(legacy.hasPrefix("job-aB3xyz, queue number 42, running, xcodebuild test Team App"))
     }
 
     @Test func completionNotePrefersDiagnosticThenExitCode() throws {
@@ -134,9 +141,10 @@ import Testing
         cli.calls().filter { ["cancel", "pause", "resume"].contains($0.first ?? "") }
     }
 
-    /// Jobs recorded by an older xq carry an opaque id; the GUI still hands the
-    /// numbered reference to every command so it matches what an agent is given.
-    private func legacyActive(_ cli: FakeCLI) throws {
+    /// An older or custom xq returns opaque ids. The GUI uses exactly what it
+    /// was given, even though a `sequence` is present, so logs, cancel and copy
+    /// still resolve for that CLI.
+    private func opaqueActive(_ cli: FakeCLI) throws {
         try cli.setStatus("active") { object in
             var jobs = object["jobs"] as! [[String: Any]]
             jobs[0]["id"] = "job-LEGACYa1"; jobs[0]["sequence"] = 7
@@ -146,20 +154,39 @@ import Testing
         }
     }
 
-    @Test func logsAndCancelUseNumberedReferences() async throws {
+    @Test func logsAndCancelUseNumberedIDsFromCurrentXQ() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
-        try legacyActive(cli)
+        try cli.setStatus("active")
+        let model = cli.viewModel()
+        model.selectedJobID = "job-1"
+        await model.refresh()
+        #expect(cli.calls().contains(["logs", "job-1", "--tail", "200"]))
+        let active = try #require(model.activeJob)
+        await model.cancel(active)
+        await model.confirmCancelActive(jobID: active.id)
+        await model.cancel(try #require(model.queuedJobs.first))
+        #expect(mutations(cli) == [["cancel", "job-1"], ["cancel", "job-2"]])
+        #expect(model.runningJobs.map(\.reference) == ["job-1"])
+        #expect(model.queuedJobs.map(\.reference) == ["job-2"])
+    }
+
+    @Test func logsAndCancelUseOpaqueIDsFromOlderXQ() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try opaqueActive(cli)
         let model = cli.viewModel()
         model.selectedJobID = "job-LEGACYa1"
         await model.refresh()
-        #expect(cli.calls().contains(["logs", "job-7", "--tail", "200"]))
+        #expect(cli.calls().contains(["logs", "job-LEGACYa1", "--tail", "200"]))
+        #expect(model.selectedJob?.reference == "job-LEGACYa1", "the copied text is the operational id")
+        #expect(model.selectedJob?.sequenceLabel == "#7")
 
         let active = try #require(model.activeJob)
         await model.cancel(active)
         await model.confirmCancelActive(jobID: active.id)
         await model.cancel(try #require(model.queuedJobs.first))
-        #expect(mutations(cli) == [["cancel", "job-7"], ["cancel", "job-8"]])
-        #expect(!cli.calls().flatMap { $0 }.contains { $0.contains("LEGACY") }, "raw identifiers are never sent")
+        #expect(mutations(cli) == [["cancel", "job-LEGACYa1"], ["cancel", "job-LEGACYb2"]])
+        #expect(!cli.calls().flatMap { $0 }.contains { $0 == "job-7" || $0 == "job-8" },
+                "a number rebuilt from the sequence is never sent")
     }
 
     @Test func historyKeepsCompletedJobsWithDiagnosticsAndLogs() async throws {
