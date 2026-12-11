@@ -139,6 +139,11 @@ func validateRegistration(r model.Registration) error {
 }
 
 func validateRequest(r model.JobRequest) error {
+	switch r.SourceMode {
+	case "", model.SourceHEAD, model.SourceSnapshot:
+	default:
+		return fmt.Errorf("unknown source mode %q", r.SourceMode)
+	}
 	if len(r.Argv) == 0 || r.Argv[0] == "" {
 		return fmt.Errorf("argv must name a program")
 	}

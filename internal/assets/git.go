@@ -18,6 +18,14 @@ func git(ctx context.Context, builder string, args ...string) *exec.Cmd {
 	prefix := []string{"--git-dir=" + filepath.Join(builder, ".git"), "--work-tree=" + builder}
 	cmd := exec.CommandContext(ctx, "git", append(prefix, args...)...)
 	cmd.Dir = builder
+	for _, entry := range cmd.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		switch key {
+		case "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE":
+			continue
+		}
+		cmd.Env = append(cmd.Env, entry)
+	}
 	// In a partial clone, reading a Git blob can otherwise contact a promisor remote.
 	cmd.Env = append(cmd.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_NO_REPLACE_OBJECTS=1")
 	return cmd

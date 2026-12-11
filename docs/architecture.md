@@ -83,6 +83,11 @@ before admission. The synthetic commit has the submitting `HEAD` as parent
 and a stable identity for the same parent and tree, so request-ID replay uses
 the same admission contract. Edits can continue after the queue pins the
 snapshot. The user index, branch and working files retain their state.
+The submitting worktree must be separate from the builder. For staging and
+restoration the worker uses a private Git common directory to disable
+checkout transformations while keeping the builder's HEAD and index.
+It verifies raw bytes before LFS materialization. The saved source mode
+keeps this behavior across worker restarts and recovery.
 
 ## Queue and locking model
 

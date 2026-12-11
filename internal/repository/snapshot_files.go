@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -275,4 +277,37 @@ func (c snapshotCapture) checkSubmodule(name string) error {
 		return err
 	}
 	return fmt.Errorf("cannot snapshot populated submodule %q; the builder does not check out submodule contents", name)
+}
+
+// VerifySnapshotFiles checks worktree bytes and Git modes without invoking
+// clean filters. Nil names selects the entire tree. A non-nil list selects
+// existing entries from that tree, for checking a checkout transition.
+func VerifySnapshotFiles(ctx context.Context, worktree, commit string, names []string) error {
+	entries, err := headEntries(ctx, worktree, commit)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(worktree)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	capture := snapshotCapture{root: root, oidLength: len(commit)}
+	if names == nil {
+		names = slices.Sorted(maps.Keys(entries))
+	}
+	for _, name := range names {
+		expected, ok := entries[name]
+		if !ok {
+			continue
+		}
+		actual, err := capture.verify(ctx, name, expected)
+		if err != nil {
+			return fmt.Errorf("verify %q: %w", name, err)
+		}
+		if actual != expected {
+			return fmt.Errorf("working file %q differs from pinned Git bytes or mode", name)
+		}
+	}
+	return nil
 }

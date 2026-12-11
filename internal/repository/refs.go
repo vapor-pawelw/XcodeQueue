@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"xcodequeue/internal/model"
@@ -70,7 +71,7 @@ func updatePin(ctx context.Context, commonDir, ref, before, after string) error 
 	if after != "" {
 		args = []string{"update-ref", "--no-deref", ref, after, strings.Repeat("0", len(after))}
 	}
-	_, err = git(ctx, commonDir, commonDir, args...)
+	_, err = git(ctx, commonDir, commonDir, append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)...)
 	if err == nil {
 		return nil
 	}

@@ -589,6 +589,9 @@ func usedToken(s *model.QueueSnapshot, token string) bool {
 }
 
 func sameRequest(a, b model.JobRequest) bool {
+	if a.SourceMode != "" && b.SourceMode != "" && a.SourceMode != b.SourceMode {
+		return false
+	}
 	return a.Source == b.Source && a.WaitTimeout == b.WaitTimeout &&
 		a.RunTimeout == b.RunTimeout && reflect.DeepEqual(a.Argv, b.Argv)
 }

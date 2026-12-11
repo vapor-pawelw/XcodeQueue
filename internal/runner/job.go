@@ -123,11 +123,24 @@ func (r *run) execute() (bool, error) {
 	if r.stopped() {
 		return false, r.requeue(r.cancelDiag())
 	}
-	saved, err := w.deps().Checkout.Preflight(r.ctx, r.builder(), r.commit())
+	snapshot, err := w.snapshotCheckout(r.ctx, r.job)
+	var saved model.SavedCheckout
+	if err == nil {
+		if snapshot != nil {
+			saved, err = snapshot.PreflightSnapshot(r.ctx, r.builder(), r.job.Request.Source)
+		} else {
+			saved, err = w.deps().Checkout.Preflight(r.ctx, r.builder(), r.commit())
+		}
+	}
 	if r.cancelled() {
 		return false, r.requeue(r.cancelDiag())
 	}
 	if err != nil {
+		if errors.Is(err, ports.ErrSnapshotSourceBuilder) {
+			return false, r.finish(end{outcome: model.OutcomeFailed, diag: &model.Diagnostic{
+				Code: "snapshot_source_is_builder", Message: err.Error(),
+			}})
+		}
 		diag := model.Diagnostic{
 			Code: "builder_busy",
 			Message: fmt.Sprintf("The builder at %s has changes that prevent staging: %v.",
@@ -154,7 +167,13 @@ func (r *run) execute() (bool, error) {
 		return false, r.finish(end{outcome: model.OutcomeFailed, staged: true, diag: stateDiag(err)})
 	}
 	// Staging is not interrupted part way; cancellation is honored after it.
-	if err := w.deps().Checkout.Stage(context.WithoutCancel(r.ctx), r.builder(), r.commit(), saved); err != nil {
+	stageCtx := context.WithoutCancel(r.ctx)
+	if snapshot != nil {
+		err = snapshot.StageSnapshot(stageCtx, r.builder(), r.job.Request.Source, saved)
+	} else {
+		err = w.deps().Checkout.Stage(stageCtx, r.builder(), r.commit(), saved)
+	}
+	if err != nil {
 		return false, r.finish(end{outcome: model.OutcomeFailed, staged: true, diag: &model.Diagnostic{
 			Code:    "stage_failed",
 			Message: fmt.Sprintf("Could not check out %s in the builder: %v.", r.commit(), err),
@@ -166,10 +185,28 @@ func (r *run) execute() (bool, error) {
 		return false, r.finish(r.cancelEnd())
 	}
 
+	if snapshot != nil {
+		// Check raw bytes once, while LFS paths are still small pointer files.
+		// After this check only the verified LFS materializer changes inputs.
+		r.checkpoint(r.ctx, CheckpointLaunch)
+		if r.cancelled() {
+			return false, r.finish(r.cancelEnd())
+		}
+		if err := snapshot.VerifySnapshot(r.ctx, r.builder(), r.commit()); err != nil {
+			if r.cancelled() {
+				return false, r.finish(r.cancelEnd())
+			}
+			return false, r.finish(end{outcome: model.OutcomeFailed, staged: true, diag: &model.Diagnostic{
+				Code: "snapshot_verification_failed", Message: err.Error(),
+			}})
+		}
+	}
 	if e, ok := r.materialize(); !ok {
 		return false, r.finish(e)
 	}
-	r.checkpoint(r.ctx, CheckpointLaunch)
+	if snapshot == nil {
+		r.checkpoint(r.ctx, CheckpointLaunch)
+	}
 	if r.cancelled() {
 		return false, r.finish(r.cancelEnd())
 	}
@@ -354,7 +391,35 @@ func (w *worker) restore(ctx context.Context, job model.Job, saved model.SavedCh
 	if f := w.opts().Checkpoint; f != nil {
 		f(ctx, job.ID, CheckpointRestore)
 	}
+	snapshot, err := w.snapshotCheckout(ctx, job)
+	if err != nil {
+		return err
+	}
+	if snapshot != nil {
+		return snapshot.RestoreSnapshot(ctx, w.reg.Builder, job.Request.Source.Commit, saved)
+	}
 	return w.deps().Checkout.Restore(ctx, w.reg.Builder, job.Request.Source.Commit, saved)
+}
+
+func (w *worker) snapshotCheckout(ctx context.Context, job model.Job) (ports.SnapshotCheckout, error) {
+	if job.Request.SourceMode == model.SourceHEAD {
+		return nil, nil
+	}
+	checkout, supported := w.deps().Checkout.(ports.SnapshotCheckout)
+	if job.Request.SourceMode == model.SourceSnapshot {
+		if !supported {
+			return nil, errors.New("builder checkout does not support verified snapshots")
+		}
+		return checkout, nil
+	}
+	if !supported {
+		return nil, nil
+	}
+	legacy, err := checkout.IsLegacySnapshot(ctx, w.reg.Builder, job.Request.Source.Commit)
+	if err != nil || !legacy {
+		return nil, err
+	}
+	return checkout, nil
 }
 
 func (r *run) requeue(diag model.Diagnostic) error {

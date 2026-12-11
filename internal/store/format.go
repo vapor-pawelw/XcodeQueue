@@ -13,11 +13,11 @@ import (
 )
 
 // The on-disk format is versioned independently of the CLI status JSON.
-// Version 1 is the only supported version. A change that older readers
-// cannot interpret strictly must increase StateVersion.
+// Version 1 is readable for legacy queues. Version 2 is reserved for the
+// builder pool. Version 3 explicitly records the source mode.
 const (
 	StateFormat  = "xcodequeue-state"
-	StateVersion = 1
+	StateVersion = 3
 )
 
 const corruptHint = "The file was left unchanged. Run xq doctor, confirm no build " +
@@ -99,6 +99,7 @@ type jobDoc struct {
 }
 
 type requestDoc struct {
+	SourceMode    string   `json:"source_mode,omitempty"`
 	RequestID     string   `json:"request_id,omitempty"`
 	Worktree      string   `json:"worktree"`
 	WorkingDir    string   `json:"working_dir"`
@@ -168,7 +169,7 @@ func encodeState(st *state) ([]byte, error) {
 	s := &st.snap
 	doc := stateDoc{
 		Format:       StateFormat,
-		Version:      StateVersion,
+		Version:      1,
 		Revision:     st.revision,
 		NextSequence: st.nextSequence,
 		Registration: registrationDoc{
@@ -194,6 +195,9 @@ func encodeState(st *state) ([]byte, error) {
 		}
 	}
 	for i := range s.Jobs {
+		if s.Jobs[i].Request.SourceMode != "" {
+			doc.Version = StateVersion
+		}
 		doc.Jobs = append(doc.Jobs, jobToDoc(&s.Jobs[i]))
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
@@ -222,9 +226,9 @@ func decodeState(data []byte) (*state, error) {
 			Reason: fmt.Sprintf("state version %d is newer than supported version %d", *probe.Version, StateVersion),
 			Hint:   "The file was left unchanged. Use the xq release that wrote it, or upgrade xq.",
 		}
-	case *probe.Version != StateVersion:
+	case *probe.Version != 1 && *probe.Version != StateVersion:
 		return nil, &StateError{
-			Reason: fmt.Sprintf("state version %d is not supported (supported version %d)", *probe.Version, StateVersion),
+			Reason: fmt.Sprintf("state version %d is not supported (supported versions 1 and %d)", *probe.Version, StateVersion),
 			Hint:   corruptHint,
 		}
 	}
@@ -233,7 +237,7 @@ func decodeState(data []byte) (*state, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&doc); err != nil {
-		return nil, corrupt("the state file does not match version %d (%v)", StateVersion, err)
+		return nil, corrupt("the state file does not match version %d (%v)", *probe.Version, err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, corrupt("the state file has trailing data")
@@ -267,6 +271,9 @@ func decodeState(data []byte) (*state, error) {
 	}
 	s.Jobs = make([]model.Job, 0, len(doc.Jobs))
 	for i := range doc.Jobs {
+		if doc.Version == 1 && doc.Jobs[i].Request.SourceMode != "" {
+			return nil, corrupt("source modes require state version %d", StateVersion)
+		}
 		s.Jobs = append(s.Jobs, jobFromDoc(&doc.Jobs[i]))
 	}
 	if err := validateState(st); err != nil {
@@ -280,6 +287,7 @@ func jobToDoc(j *model.Job) jobDoc {
 		ID:       j.ID,
 		Sequence: j.Sequence,
 		Request: requestDoc{
+			SourceMode:    string(j.Request.SourceMode),
 			RequestID:     j.Request.RequestID,
 			Worktree:      j.Request.Source.Worktree,
 			WorkingDir:    j.Request.Source.WorkingDir,
@@ -317,7 +325,8 @@ func jobFromDoc(d *jobDoc) model.Job {
 		ID:       d.ID,
 		Sequence: d.Sequence,
 		Request: model.JobRequest{
-			RequestID: d.Request.RequestID,
+			SourceMode: model.SourceMode(d.Request.SourceMode),
+			RequestID:  d.Request.RequestID,
 			Source: model.Source{
 				Worktree:   d.Request.Worktree,
 				WorkingDir: d.Request.WorkingDir,

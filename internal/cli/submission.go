@@ -24,6 +24,10 @@ func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot,
 	}
 	request := cmd.request
 	request.Source = selection.Source
+	request.SourceMode = model.SourceHEAD
+	if cmd.capture {
+		request.SourceMode = model.SourceSnapshot
+	}
 	id := c.candidateID()
 	if findStoredJob(snapshot, id) != nil {
 		return fmt.Errorf("%w: %s. Retry the submission to generate a new job ID", ports.ErrJobIDConflict, id)

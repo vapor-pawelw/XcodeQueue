@@ -1,0 +1,220 @@
+package e2e
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSnapshotCheckoutIsolatesFilters(t *testing.T) {
+	for _, filter := range []string{"unset", "unspecified", "added-after-admission", "added-after-staging", "legacy-state"} {
+		t.Run(filter, func(t *testing.T) {
+			f := newFixture(t)
+			f.initQueue(f.task)
+			f.ok(f.task, "pause")
+			file := filepath.Join(f.task, "app", "VERSION")
+			writeFile(t, file, "captured\n")
+			runMarker := f.path("filter-ran")
+			configureFilter := func() {
+				f.git(f.repo, "config", "filter."+filter+".smudge", fmt.Sprintf("echo ran >> '%s'; sed s/captured/transformed/", runMarker))
+				f.git(f.repo, "config", "filter."+filter+".clean", fmt.Sprintf("echo ran >> '%s'; sed s/transformed/captured/", runMarker))
+				f.git(f.repo, "config", "filter."+filter+".required", "true")
+			}
+			ambiguous := filter == "unset" || filter == "unspecified"
+			if ambiguous {
+				writeFile(t, filepath.Join(f.task, ".gitattributes"), "app/VERSION filter="+filter+"\n")
+				f.git(f.task, "add", ".gitattributes")
+				configureFilter()
+			}
+			evidence := f.path("snapshot.json")
+			options := []string{"--snapshot", "--request-id", "snapshot-filter"}
+			argv := fixtureArgv("read=app/VERSION", "record="+evidence)
+			id, _ := f.submit(f.task, options, argv)
+			if filter == "legacy-state" {
+				// Reproduce a pending snapshot admitted by the v1 writer.
+				f.waitWorkerExit()
+				state := filepath.Join(f.stateDir, "state.json")
+				data := readFile(t, state)
+				if !strings.Contains(data, `"source_mode": "snapshot",`) || !strings.Contains(data, `"version": 3,`) {
+					t.Fatal("snapshot mode was not persisted")
+				}
+				data = strings.Replace(data, `"source_mode": "snapshot",`, "", 1)
+				data = strings.Replace(data, `"version": 3,`, `"version": 1,`, 1)
+				writeFile(t, state, data)
+				if replay, _ := f.submit(f.task, options, argv); replay != id {
+					t.Fatalf("legacy replay = %s, want %s", replay, id)
+				}
+			}
+			if !ambiguous {
+				checkpoint := "claimed"
+				if filter == "added-after-staging" {
+					checkpoint = "staged"
+				}
+				f.hold(checkpoint)
+				f.ok(f.task, "resume")
+				f.reached(checkpoint)
+				configureFilter()
+				writeFile(t, filepath.Join(f.repo, ".git", "info", "attributes"), "app/VERSION filter="+filter+"\n")
+				f.unhold(checkpoint)
+			} else {
+				f.ok(f.task, "resume")
+			}
+			if job, wait := f.waitDone(id); job.Outcome != "succeeded" {
+				t.Fatalf("snapshot job %+v\n%s", job, wait)
+			}
+			if got := f.record(evidence).Reads["app/VERSION"]; got != "captured\n" {
+				t.Fatalf("snapshot build read %q", got)
+			}
+			f.waitRefReleased(id)
+			f.waitWorkerExit()
+			if exists(runMarker) {
+				t.Fatal("snapshot staging or restoration executed a clean/smudge driver")
+			}
+		})
+	}
+}
+
+func TestSnapshotChecksStagedBytesBeforeLaunch(t *testing.T) {
+	f := newFixture(t)
+	f.initQueue(f.task)
+	f.hold("launch")
+	writeFile(t, filepath.Join(f.task, "app", "VERSION"), "captured\n")
+	evidence := f.path("job.json")
+	id, _ := f.submit(f.task, []string{"--snapshot"}, fixtureArgv("record="+evidence))
+	f.reached("launch")
+	builderFile := filepath.Join(f.builder, "app", "VERSION")
+	writeFile(t, builderFile, "modified\n")
+	f.unhold("launch")
+	job, wait := f.waitDone(id)
+	if job.Outcome != "failed" || job.Diagnostic == nil || job.Diagnostic.Code != "snapshot_verification_failed" ||
+		job.StartedAt != nil || exists(evidence) {
+		t.Fatalf("snapshot verification job %+v\n%s", job, wait)
+	}
+	if f.status().Builder.Health != "blocked" || readFile(t, builderFile) != "modified\n" || f.jobRef(id) != job.Commit {
+		t.Fatal("unverified builder bytes and blocked-job pin must be preserved")
+	}
+}
+
+func TestSnapshotRefusesSourceBuilderAndPreservesHEADMode(t *testing.T) {
+	f := newFixture(t)
+	f.commit(f.repo, ".gitignore", "app/private\n", "ignore private input")
+	f.initQueue(f.repo, "--use-main-worktree")
+	private := filepath.Join(f.repo, "app", "private")
+	writeFile(t, private, "private fixture\n")
+	before := f.checkoutState(f.repo)
+	cwd := filepath.Join(f.repo, "app")
+	refused := f.refuse(cwd, "run", "--snapshot", "--", "/bin/cat", "private")
+	if refused.stdout != "" || !strings.Contains(refused.stderr, "separate from the registered builder") {
+		t.Fatalf("same-builder refusal:\n%s", refused)
+	}
+	assertNoSnapshotAdmission(f)
+	if f.checkoutState(f.repo) != before || readFile(t, private) != "private fixture\n" {
+		t.Fatal("same-builder refusal changed the original checkout")
+	}
+
+	headID, _ := f.submit(cwd, nil, fixtureArgv("read=VERSION"))
+	if headID != "job-1" {
+		t.Fatalf("default HEAD received %s after snapshot refusal", headID)
+	}
+	if job, wait := f.waitDone(headID); job.Outcome != "succeeded" || job.Commit != before.Head {
+		t.Fatalf("HEAD job %+v\n%s", job, wait)
+	}
+
+	evidence := f.path("linked-snapshot.json")
+	writeFile(t, filepath.Join(f.task, "app", "VERSION"), "linked capture\n")
+	linkedID, _ := f.submit(f.task, []string{"--snapshot"}, fixtureArgv("read=app/VERSION", "record="+evidence))
+	if job, wait := f.waitDone(linkedID); job.Outcome != "succeeded" {
+		t.Fatalf("linked snapshot with main builder %+v\n%s", job, wait)
+	}
+	if f.record(evidence).Reads["app/VERSION"] != "linked capture\n" || f.checkoutState(f.repo) != before {
+		t.Fatal("snapshot did not use linked source and restore the main builder")
+	}
+}
+
+func TestSnapshotRechecksLateHEADBeforePinning(t *testing.T) {
+	f := newFixture(t)
+	f.initQueue(f.task)
+	f.ok(f.task, "pause")
+	alternate := f.git(f.task, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "concurrent commit")
+	wrapper := filepath.Join(f.bin, "git")
+	script := fmt.Sprintf("#!/bin/sh\nset -eu\nfor arg do\n  if [ \"$arg\" = --format=%%ct ]; then /usr/bin/git update-ref refs/heads/task %s; fi\ndone\nexec /usr/bin/git \"$@\"\n", alternate)
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	refused := f.refuse(f.task, "run", "--snapshot", "--", "/usr/bin/true")
+	if refused.stdout != "" || !strings.Contains(refused.stderr, "source changed during snapshot capture") ||
+		f.git(f.task, "rev-parse", "HEAD") != alternate {
+		t.Fatalf("late HEAD update was not refused:\n%s", refused)
+	}
+	assertNoSnapshotAdmission(f)
+}
+
+func assertNoSnapshotAdmission(f *fixture) {
+	f.t.Helper()
+	if q := f.status(); q.ActiveJobID != "" || len(q.Jobs) != 0 {
+		f.t.Fatalf("unexpected queue state %+v", q)
+	}
+	if refs := f.git(f.repo, "for-each-ref", "--format=%(refname)", "refs/xcodequeue/jobs"); refs != "" {
+		f.t.Fatalf("unexpected pins %q", refs)
+	}
+}
+
+func TestQueuePinsSuppressReferenceHooks(t *testing.T) {
+	f := newFixture(t)
+	f.initQueue(f.task)
+	f.ok(f.task, "pause")
+	marker := f.path("reference-hook")
+	hook := filepath.Join(f.repo, ".git", "hooks", "reference-transaction")
+	if err := os.WriteFile(hook, []byte(fmt.Sprintf("#!/bin/sh\necho \"$1\" >> '%s'\n", marker)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, options := range [][]string{nil, {"--snapshot"}} {
+		id, _ := f.submit(f.task, options, fixtureArgv("say=queued"))
+		f.ok(f.task, "cancel", id)
+		f.waitRefReleased(id)
+	}
+	if exists(marker) {
+		t.Fatal("queue pin or unpin ran the repository reference hook")
+	}
+	head := f.git(f.repo, "rev-parse", "HEAD")
+	f.git(f.repo, "update-ref", "refs/heads/unowned", head)
+	if !exists(marker) {
+		t.Fatal("ordinary Git reference transactions no longer invoke the configured hook")
+	}
+}
+
+func TestSnapshotUsesLocalLFSObjectsDespiteGitOverrides(t *testing.T) {
+	f := newFixture(t)
+	payload := "verified LFS content\n"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	pointer := fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", digest, len(payload))
+	writeFile(t, filepath.Join(f.task, ".gitattributes"), "*.bin filter=lfs -text\n")
+	file := filepath.Join(f.task, "app", "asset.bin")
+	writeFile(t, file, pointer)
+	f.git(f.task, "add", ".gitattributes", "app/asset.bin")
+	f.git(f.task, "commit", "-qm", "LFS pointer")
+	writeFile(t, file, payload)
+	writeFile(t, filepath.Join(f.repo, ".git", "lfs", "objects", digest[:2], digest[2:4], digest), payload)
+	f.initQueue(f.task)
+	objects := filepath.Join(f.root, "empty-objects")
+	if err := os.Mkdir(objects, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	evidence := f.path("lfs-job.json")
+	args := append([]string{"run", "--snapshot", "--"}, fixtureArgv("read=app/asset.bin", "record="+evidence)...)
+	r := f.runEnv(f.task, []string{"GIT_OBJECT_DIRECTORY=" + objects}, args...)
+	if r.code != 0 {
+		t.Fatalf("snapshot with inherited object override:\n%s", r)
+	}
+	id := strings.TrimSpace(r.stdout)
+	if job, wait := f.waitDone(id); job.Outcome != "succeeded" {
+		t.Fatalf("LFS snapshot %+v\n%s", job, wait)
+	}
+	if got := f.record(evidence).Reads["app/asset.bin"]; got != payload {
+		t.Fatalf("LFS snapshot read %q", got)
+	}
+	f.waitRefReleased(id)
+}

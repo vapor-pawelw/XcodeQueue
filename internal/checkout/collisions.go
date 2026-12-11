@@ -35,6 +35,11 @@ func (tree worktree) cleanIndex(ctx context.Context) (indexPaths, error) {
 			paths[dir] = true
 		}
 	}
+	if len(tree.env) != 0 {
+		if err := tree.verifySnapshotIndex(ctx, "HEAD"); err != nil {
+			return nil, err
+		}
+	}
 	status, err := tree.trackedStatus(ctx)
 	if err != nil {
 		return nil, err
@@ -46,7 +51,13 @@ func (tree worktree) cleanIndex(ctx context.Context) (indexPaths, error) {
 }
 
 func (tree worktree) trackedStatus(ctx context.Context) ([]byte, error) {
-	return tree.run(ctx, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none")
+	submodules := "--ignore-submodules=none"
+	if len(tree.env) != 0 {
+		// Snapshot verification checks gitlinks directly. Avoid running Git
+		// with a nested repository's independent configuration.
+		submodules = "--ignore-submodules=all"
+	}
+	return tree.run(ctx, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", submodules)
 }
 
 func (tree worktree) checkCollisions(ctx context.Context, index indexPaths, from, to string) error {
@@ -55,7 +66,7 @@ func (tree worktree) checkCollisions(ctx context.Context, index indexPaths, from
 	if err != nil {
 		return err
 	}
-	probe := collisionProbe{root: string(tree), index: index, directories: make(map[string]bool)}
+	probe := collisionProbe{root: tree.path, index: index, directories: make(map[string]bool)}
 	fields := nulFields(diff)
 	if len(fields)%2 != 0 {
 		return fmt.Errorf("unexpected Git tree diff")

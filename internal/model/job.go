@@ -22,8 +22,16 @@ const (
 	OutcomeTimedOut  JobOutcome = "timed_out"
 )
 
+type SourceMode string
+
+const (
+	SourceHEAD     SourceMode = "head"
+	SourceSnapshot SourceMode = "snapshot"
+)
+
 type JobRequest struct {
-	RequestID   string // Optional caller idempotency key.
+	RequestID   string     // Optional caller idempotency key.
+	SourceMode  SourceMode // Empty for requests written before source modes were recorded.
 	Source      Source
 	Argv        []string      // Direct invocation, including the executable.
 	WaitTimeout time.Duration // Zero disables the wait deadline.

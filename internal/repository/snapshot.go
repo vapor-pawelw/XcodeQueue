@@ -15,6 +15,7 @@ import (
 
 	"xcodequeue/internal/assets"
 	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
 )
 
 type snapshotEntry struct {
@@ -46,6 +47,24 @@ func (r *Repository) ResolveSnapshot(ctx context.Context, loc model.Location, bu
 	}
 	if builderRoot != builder.Path || builderCommon != common {
 		return selection, errors.New("registered builder no longer belongs to the selected repository")
+	}
+	sourceInfo, err := os.Stat(root)
+	if err != nil {
+		return selection, err
+	}
+	builderInfo, err := os.Stat(builderRoot)
+	if err != nil {
+		return selection, err
+	}
+	if os.SameFile(sourceInfo, builderInfo) {
+		return selection, ports.ErrSnapshotSourceBuilder
+	}
+	refs, err := snapshotConfig(ctx, builderRoot, "extensions.refStorage")
+	if err != nil {
+		return selection, err
+	}
+	if refs != "" && refs != "files" {
+		return selection, fmt.Errorf("snapshot staging requires Git's files ref backend, found %q", refs)
 	}
 
 	head, err := snapshotHEAD(ctx, loc)
@@ -92,17 +111,6 @@ func (r *Repository) ResolveSnapshot(ctx context.Context, loc model.Location, bu
 			return selection, fmt.Errorf("%w: %q", errSourceChanged, name)
 		}
 	}
-	nowIndex, _, _, err := snapshotPaths(ctx, root, includes)
-	if err != nil {
-		return selection, err
-	}
-	nowHead, err := snapshotHEAD(ctx, loc)
-	if err != nil {
-		return selection, err
-	}
-	if nowHead != head || !maps.Equal(index, nowIndex) {
-		return selection, errSourceChanged
-	}
 	rules, err := snapshotRulesFor(ctx, root, builderRoot, filepath.Join(tmp, "attributes"), paths)
 	if err != nil {
 		return selection, err
@@ -126,6 +134,20 @@ func (r *Repository) ResolveSnapshot(ctx context.Context, loc model.Location, bu
 		"commit-tree", "--no-gpg-sign", "-m", "XcodeQueue worktree snapshot", "-p", head.Commit, manifest.tree)
 	if err != nil {
 		return selection, err
+	}
+	nowIndex, _, _, err := snapshotPaths(ctx, root, includes)
+	if err != nil {
+		return selection, err
+	}
+	if !maps.Equal(index, nowIndex) {
+		return selection, errSourceChanged
+	}
+	nowHead, err := snapshotHEAD(ctx, loc)
+	if err != nil {
+		return selection, err
+	}
+	if nowHead != head {
+		return selection, errSourceChanged
 	}
 	head.Commit = gitLine(out)
 	return model.SourceSelection{Source: head, HasExcluded: omitted}, nil

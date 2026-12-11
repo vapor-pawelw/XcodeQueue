@@ -99,15 +99,18 @@ subdirectory. Ignored files and unselected untracked files stay out of the
 snapshot. The queue pins a synthetic child of the submitting `HEAD` with
 XcodeQueue as its author and reports the snapshot commit. Keep the same
 `HEAD`, source bytes and command when retrying with the same request ID.
-Later edits leave an admitted job's source unchanged. If capture sees a
-concurrent edit, wait for the edits to finish and submit again.
+Later edits leave an admitted job's source unchanged. Finish editing the
+task worktree before submission so capture can verify a stable set of bytes,
+paths and Git refs.
 
-Use a task worktree separate from the builder when submitting edits. Snapshot
-capture refuses sparse index entries, conflicts, populated or changed
-submodules, and Git filters or checkout conversions that could change the
-captured bytes. An unchanged Git LFS pointer or a matching local payload
-reuses the committed pointer and the worker's regular LFS preflight. Commit
-new or changed LFS inputs and submit with the default `xq run` workflow.
+Snapshot submissions require a task worktree separate from the registered
+builder. Snapshot capture refuses sparse index entries, conflicts, populated
+or changed submodules, unsupported checkout conversions, and Git ref
+backends other than the files backend. The worker isolates snapshot checkout
+from external Git filters and verifies raw staged files before LFS preflight.
+An unchanged LFS pointer or matching local payload reuses the committed
+pointer. Commit new or changed LFS inputs and submit with the default
+`xq run` workflow.
 
 ### Queue controls
 
