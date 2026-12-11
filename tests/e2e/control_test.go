@@ -29,8 +29,8 @@ func TestPauseAtHandoff(t *testing.T) {
 	f.hold("restore")
 	f.hold("claimed")
 	f.release(releaseA)
-	if id := f.reached("restore"); id != a {
-		t.Fatalf("job %s reached restore, want %s", id, a)
+	if id, want := f.reached("restore"), f.storedJobID(a); id != want {
+		t.Fatalf("job %s reached restore, want stored ID %s (%s)", id, want, a)
 	}
 	if job := f.job(a); job.Phase != "restoring" {
 		t.Fatalf("job A at the restore barrier: %+v", job)
@@ -156,8 +156,8 @@ func TestCancelDuringStagingAndWhileQueued(t *testing.T) {
 	f.hold("staged")
 	ranS := f.path("s-ran")
 	s, _ := f.submit(f.task, nil, fixtureArgv("touch="+ranS))
-	if id := f.reached("staged"); id != s {
-		t.Fatalf("job %s reached staging, want %s", id, s)
+	if id, want := f.reached("staged"), f.storedJobID(s); id != want {
+		t.Fatalf("job %s reached staging, want stored ID %s (%s)", id, want, s)
 	}
 	if job := f.job(s); job.Outcome != "" || job.StartedAt != nil {
 		t.Fatalf("job at the staged barrier: %+v", job)

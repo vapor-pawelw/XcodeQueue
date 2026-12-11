@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 	"time"
 
 	"xcodequeue/internal/model"
@@ -16,13 +18,29 @@ var (
 	errJobUnsuccessful = errors.New("job ended unsuccessfully")
 )
 
-func findJob(snapshot model.QueueSnapshot, id string) *model.Job {
+func findStoredJob(snapshot model.QueueSnapshot, id string) *model.Job {
 	for i := range snapshot.Jobs {
 		if snapshot.Jobs[i].ID == id {
 			return &snapshot.Jobs[i]
 		}
 	}
 	return nil
+}
+
+func resolveJob(snapshot model.QueueSnapshot, reference string) *model.Job {
+	// Legacy CLI IDs have a random suffix. Recognize only the canonical
+	// decimal form before falling back to an exact stored ID match.
+	if number, ok := strings.CutPrefix(reference, "job-"); ok {
+		sequence, err := strconv.ParseUint(number, 10, 64)
+		if err == nil && sequence > 0 && strconv.FormatUint(sequence, 10) == number {
+			for i := range snapshot.Jobs {
+				if snapshot.Jobs[i].Sequence == sequence {
+					return &snapshot.Jobs[i]
+				}
+			}
+		}
+	}
+	return findStoredJob(snapshot, reference)
 }
 
 func hasQueuedJobs(snapshot model.QueueSnapshot) bool {
@@ -38,13 +56,10 @@ func missingJob(id string) error {
 	return fmt.Errorf("%w: %s. Run xq status to list jobs in this repository", ports.ErrJobNotFound, id)
 }
 
-func (c *CLI) tail(ctx context.Context, q queue, snapshot model.QueueSnapshot, id string, lines int, out io.Writer) error {
-	if findJob(snapshot, id) == nil {
-		return missingJob(id)
-	}
-	output, err := c.logs.Tail(ctx, ports.LogLocation{StateDir: q.reg.Repository.StateDir, JobID: id}, lines)
+func (c *CLI) tail(ctx context.Context, q queue, job *model.Job, lines int, out io.Writer) error {
+	output, err := c.logs.Tail(ctx, ports.LogLocation{StateDir: q.reg.Repository.StateDir, JobID: job.ID}, lines)
 	if errors.Is(err, ports.ErrLogUnavailable) {
-		return fmt.Errorf("%w. Check xq status %s for the job phase and diagnostics", err, id)
+		return fmt.Errorf("%w. Check xq status %s for the job phase and diagnostics", err, model.JobReference(job.Sequence))
 	}
 	if err != nil {
 		return err
@@ -53,14 +68,11 @@ func (c *CLI) tail(ctx context.Context, q queue, snapshot model.QueueSnapshot, i
 	return err
 }
 
-func (c *CLI) wait(ctx context.Context, q queue, snapshot model.QueueSnapshot, id string, out io.Writer) error {
+func (c *CLI) wait(ctx context.Context, q queue, snapshot model.QueueSnapshot, job *model.Job, out io.Writer) error {
+	id, reference := job.ID, model.JobReference(job.Sequence)
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		job := findJob(snapshot, id)
-		if job == nil {
-			return missingJob(id)
-		}
 		if job.Outcome != "" {
 			if err := writeJobWithBuilder(out, toJobStatus(*job, c.now()), snapshot); err != nil {
 				return err
@@ -81,19 +93,24 @@ func (c *CLI) wait(ctx context.Context, q queue, snapshot model.QueueSnapshot, i
 		if err != nil {
 			return err
 		}
+		job = findStoredJob(snapshot, id)
+		if job == nil {
+			return missingJob(reference)
+		}
 	}
 }
 
-func (c *CLI) cancel(ctx context.Context, q queue, id string, out, stderr io.Writer) error {
+func (c *CLI) cancel(ctx context.Context, q queue, selected *model.Job, out, stderr io.Writer) error {
+	id, reference := selected.ID, model.JobReference(selected.Sequence)
 	job, err := q.store.Cancel(ctx, id, c.now())
 	if errors.Is(err, ports.ErrJobNotFound) {
-		return missingJob(id)
+		return missingJob(reference)
 	}
 	if err != nil {
 		return err
 	}
 	if job.Outcome == "" {
-		_, err = fmt.Fprintf(out, "Cancellation requested for %s.\n", id)
+		_, err = fmt.Fprintf(out, "Cancellation requested for %s.\n", reference)
 		return err
 	}
 
@@ -103,9 +120,35 @@ func (c *CLI) cancel(ctx context.Context, q queue, id string, out, stderr io.Wri
 		cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer stop()
 		if err := c.repository.Unpin(cleanupCtx, q.reg.Repository, id, job.Request.Source.Commit); err != nil {
-			fmt.Fprintf(stderr, "Could not release the cancelled job ref for %s: %v\n", id, err)
+			fmt.Fprintf(stderr, "Could not release the cancelled job ref for %s: %v\n", reference, err)
 		}
 	}
-	_, err = fmt.Fprintf(out, "Job %s %s.\n", id, job.Outcome)
+	_, err = fmt.Fprintf(out, "Job %s %s.\n", reference, job.Outcome)
+	return err
+}
+
+func (c *CLI) pause(ctx context.Context, q queue, snapshot model.QueueSnapshot, abort bool, out io.Writer) error {
+	id, err := q.store.Pause(ctx, abort, c.now())
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		_, err := fmt.Fprintln(out, "Queue paused.")
+		return err
+	}
+
+	job := findStoredJob(snapshot, id)
+	if job == nil {
+		// The active job may have been admitted after the initial snapshot.
+		snapshot, err = q.snapshot(ctx)
+		if err != nil {
+			return fmt.Errorf("queue paused and cancellation requested, but the job reference could not be read: %w", err)
+		}
+		job = findStoredJob(snapshot, id)
+		if job == nil {
+			return fmt.Errorf("queue paused and cancellation requested, but the job is missing from history: %w", ports.ErrInvalidState)
+		}
+	}
+	_, err = fmt.Fprintf(out, "Queue paused. Cancellation requested for %s.\n", model.JobReference(job.Sequence))
 	return err
 }

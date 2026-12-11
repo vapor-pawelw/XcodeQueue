@@ -93,7 +93,10 @@ func checkReady(snapshot model.QueueSnapshot) error {
 	case snapshot.Block != nil:
 		return denied("the builder is blocked; inspect xq doctor: " + snapshot.Block.Diagnostic.Message)
 	case snapshot.Active != nil:
-		return denied("wait for active job " + snapshot.Active.JobID + " to release the builder")
+		if reference := model.ActiveJobReference(snapshot); reference != "" {
+			return denied("wait for active job " + reference + " to release the builder")
+		}
+		return denied("wait for the active job to release the builder. Check xq status")
 	case snapshot.Maintenance != nil:
 		return denied("another maintenance operation holds the builder; inspect xq doctor if it has stopped")
 	case !snapshot.CheckoutVerified:

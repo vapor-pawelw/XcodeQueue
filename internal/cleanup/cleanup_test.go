@@ -194,7 +194,7 @@ func TestReadinessRefusals(t *testing.T) {
 	}{
 		{"main", "dedicated", model.BuilderMain, nil},
 		{"running queue", "xq pause", model.BuilderDedicated, nil},
-		{"active paused", "job-01", model.BuilderDedicated, func(t *testing.T, f fixture) {
+		{"active paused", "active job job-1 to release", model.BuilderDedicated, func(t *testing.T, f fixture) {
 			f.admission(t)
 			_, err := f.s.Claim(ctx, "job-token", time.Now())
 			requireOK(t, err)

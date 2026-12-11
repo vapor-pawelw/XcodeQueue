@@ -23,10 +23,10 @@ func TestQueueStatusFixtures(t *testing.T) {
 		active    string
 		jobStatus string
 	}{
-		{"active", model.BuilderDedicated, model.BuilderHealthy, false, false, "job-01", "running"},
+		{"active", model.BuilderDedicated, model.BuilderHealthy, false, false, "job-1", "running"},
 		{"idle", model.BuilderDedicated, model.BuilderHealthy, false, false, "", "succeeded"},
 		{"paused", model.BuilderMain, model.BuilderHealthy, true, true, "", "queued"},
-		{"stopping", model.BuilderMain, model.BuilderHealthy, true, false, "job-01", "stopping"},
+		{"stopping", model.BuilderMain, model.BuilderHealthy, true, false, "job-1", "stopping"},
 		{"blocked", model.BuilderMain, model.BuilderBlocked, true, false, "", "cancelled"},
 	}
 	for _, tt := range tests {

@@ -15,43 +15,53 @@ func TestControlsLogsAndWait(t *testing.T) {
 	f.mustRun(t, "init", "--use-main-worktree")
 	active := strings.TrimSpace(f.mustRun(t, "run", "--", "build"))
 	waiting := strings.TrimSpace(f.mustRun(t, "run", "--", "test"))
+	before, err := f.state.Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	activeID, waitingID := before.Jobs[0].ID, before.Jobs[1].ID
 	claim, err := f.state.Claim(t.Context(), "lease", time.Now())
-	if err != nil || claim.Job == nil || claim.Job.ID != active {
+	if err != nil || claim.Job == nil || claim.Job.ID != activeID {
 		t.Fatalf("claim: %+v, %v", claim, err)
 	}
 
 	output := f.mustRun(t, "pause", "--abort")
-	if !strings.Contains(output, active) {
+	if output != "Queue paused. Cancellation requested for "+active+".\n" {
 		t.Fatalf("pause output %q", output)
 	}
 	snap, err := f.state.Snapshot(t.Context())
-	if err != nil || !snap.Paused || snap.Active == nil || snap.Active.JobID != active ||
+	if err != nil || !snap.Paused || snap.Active == nil || snap.Active.JobID != activeID ||
 		snap.Jobs[0].CancelRequestedAt == nil || snap.Jobs[1].CancelRequestedAt != nil ||
 		snap.Jobs[1].Phase != model.PhaseQueued {
 		t.Fatalf("abort-and-pause intent: %+v, %v", snap, err)
 	}
 	workerCalls := f.worker.activations.Load()
+	if out := f.mustRun(t, "doctor", "--json"); !strings.Contains(out, `"active_job_id":"`+active+`"`) {
+		t.Fatalf("active job doctor: %s", out)
+	}
 
 	f.cli.logs = fakeLogs(func(_ context.Context, log ports.LogLocation, lines int) ([]byte, error) {
-		if log.StateDir != f.state.Dir() || log.JobID != active || lines != 2 {
+		if log.StateDir != f.state.Dir() || log.JobID != activeID || lines != 2 {
 			t.Fatalf("tail location %+v, lines %d", log, lines)
 		}
 		return []byte("first\npartial"), nil
 	})
-	got := invoke(t.Context(), f.cli, f.cwd, "logs", active, "--tail", "2")
-	if got.code != 0 || got.stdout != "first\npartial" || got.stderr != "" {
-		t.Fatalf("tail: %+v", got)
+	for _, reference := range []string{active, activeID} {
+		got := invoke(t.Context(), f.cli, f.cwd, "logs", reference, "--tail", "2")
+		if got.code != 0 || got.stdout != "first\npartial" || got.stderr != "" {
+			t.Fatalf("tail %s: %+v", reference, got)
+		}
 	}
 	f.cli.logs = fakeLogs(func(_ context.Context, _ ports.LogLocation, _ int) ([]byte, error) {
 		return nil, ports.ErrLogUnavailable
 	})
-	got = invoke(t.Context(), f.cli, f.cwd, "logs", active)
+	got := invoke(t.Context(), f.cli, f.cwd, "logs", activeID)
 	if got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, "xq status "+active) {
 		t.Fatalf("unavailable log: %+v", got)
 	}
 
 	got = invoke(t.Context(), f.cli, f.cwd, "wait", waiting, "--timeout=80ms")
-	if got.code != 124 || got.stdout != "" || !strings.Contains(got.stderr, "Timed out waiting") {
+	if got.code != 124 || got.stdout != "" || !strings.Contains(got.stderr, "Timed out waiting for job "+waiting) {
 		t.Fatalf("timed client wait: %+v", got)
 	}
 	snap, err = f.state.Snapshot(t.Context())
@@ -59,8 +69,10 @@ func TestControlsLogsAndWait(t *testing.T) {
 		t.Fatalf("client wait altered the job: %+v, %v", snap, err)
 	}
 
-	f.mustRun(t, "cancel", waiting)
-	checkPin(t, f.cwd, waiting, "")
+	if out := f.mustRun(t, "cancel", waitingID); out != "Job "+waiting+" cancelled.\n" {
+		t.Fatalf("cancel legacy reference: %s", out)
+	}
+	checkPin(t, f.cwd, waitingID, "")
 	got = invoke(t.Context(), f.cli, f.cwd, "wait", waiting)
 	if got.code != 1 || !strings.Contains(got.stdout, "Job "+waiting+" cancelled") ||
 		!strings.Contains(got.stdout, "Builder healthy") || got.stderr != "" {
@@ -78,7 +90,7 @@ func TestControlsLogsAndWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.mustRun(t, "cancel", active) // Already terminal, with recovery evidence.
-	checkPin(t, f.cwd, active, git(t, f.cwd, "rev-parse", "HEAD"))
+	checkPin(t, f.cwd, activeID, git(t, f.cwd, "rev-parse", "HEAD"))
 	got = invoke(t.Context(), f.cli, f.cwd, "wait", active)
 	if got.code != 1 || !strings.Contains(got.stdout, "Job "+active+" cancelled") || !strings.Contains(got.stdout, "Builder blocked") {
 		t.Fatalf("blocked builder with cancelled job: %+v", got)
@@ -115,6 +127,49 @@ func TestControlsLogsAndWait(t *testing.T) {
 	}
 }
 
+type pauseStore struct {
+	ports.Store
+	pause func(context.Context, bool, time.Time) (string, error)
+}
+
+func (s pauseStore) Pause(ctx context.Context, abort bool, now time.Time) (string, error) {
+	return s.pause(ctx, abort, now)
+}
+
+func TestPauseAbortReportsJobAdmittedDuringCommand(t *testing.T) {
+	f := newFixture(t)
+	f.mustRun(t, "init", "--use-main-worktree")
+	const id = "opaque-new-job"
+	f.cli.candidateID = func() string { return id }
+	f.cli.openStore = func(string) (ports.Store, error) {
+		return pauseStore{Store: f.state, pause: func(ctx context.Context, abort bool, _ time.Time) (string, error) {
+			f.mustRun(t, "run", "--", "build")
+			now := time.Now()
+			if claim, err := f.state.Claim(ctx, "lease", now); err != nil || claim.Job == nil || claim.Job.ID != id {
+				t.Fatalf("claim: %+v, %v", claim, err)
+			}
+			return f.state.Pause(ctx, abort, now)
+		}}, nil
+	}
+
+	if out := f.mustRun(t, "pause", "--abort"); out != "Queue paused. Cancellation requested for job-1.\n" {
+		t.Fatalf("pause output: %s", out)
+	}
+}
+
+func TestWaitTimeoutReportsNumberForLegacyID(t *testing.T) {
+	const id = "opaque-waiting-job"
+	snapshot := model.QueueSnapshot{Jobs: []model.Job{{ID: id, Sequence: 5, Phase: model.PhaseQueued}}}
+	cli := New(statusRepository{}, func(string) (ports.Store, error) {
+		return statusStore{snapshot: snapshot}, nil
+	}, nil, nil)
+	got := invoke(t.Context(), cli, ".", "wait", id, "--timeout=80ms")
+	if got.code != 124 || got.stdout != "" || !strings.Contains(got.stderr, "Timed out waiting for job job-5") ||
+		!strings.Contains(got.stderr, "xq status job-5") {
+		t.Fatalf("timed client wait with legacy ID: %+v", got)
+	}
+}
+
 func TestInvalidUsage(t *testing.T) {
 	cli := New(nil, nil, nil, nil) // Parsing should precede any port use.
 	for _, args := range [][]string{
@@ -140,8 +195,8 @@ func TestWaitUsesTerminalOutcomeRatherThanBuilderHealth(t *testing.T) {
 	success := strings.TrimSpace(f.mustRun(t, "run", "--", "build"))
 	expiring := strings.TrimSpace(f.mustRun(t, "run", "--wait-timeout", "1ns", "--", "test"))
 	claim, err := f.state.Claim(t.Context(), "lease", time.Now())
-	if err != nil || claim.Job == nil || claim.Job.ID != success ||
-		len(claim.Expired) != 1 || claim.Expired[0].ID != expiring {
+	if err != nil || claim.Job == nil || claim.Job.Sequence != 1 ||
+		len(claim.Expired) != 1 || claim.Expired[0].Sequence != 2 {
 		t.Fatalf("claim: %+v, %v", claim, err)
 	}
 	_, err = f.state.Finalize(t.Context(), "lease", ports.Completion{

@@ -1,10 +1,30 @@
 package model
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
 // StatusSchemaVersion applies to public CLI status JSON, independently of the
 // version used by the state store.
 const StatusSchemaVersion = 1
+
+// JobReference formats a durable admission sequence for CLI clients.
+func JobReference(sequence uint64) string {
+	return "job-" + strconv.FormatUint(sequence, 10)
+}
+
+// ActiveJobReference returns the public reference for the current lease.
+func ActiveJobReference(snapshot QueueSnapshot) string {
+	if snapshot.Active != nil {
+		for _, job := range snapshot.Jobs {
+			if job.ID == snapshot.Active.JobID {
+				return JobReference(job.Sequence)
+			}
+		}
+	}
+	return ""
+}
 
 type QueueStatus struct {
 	SchemaVersion int           `json:"schema_version"`

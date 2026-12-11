@@ -23,11 +23,12 @@ const usage = `Usage:
   xq doctor [--json]
   xq recover
 
-Wait defaults to five minutes. Log tail defaults to the last 100 lines.`
+Use a job reference such as job-1. Wait defaults to five minutes.
+Log tail defaults to the last 100 lines.`
 
 type command struct {
 	name    string
-	jobID   string
+	jobRef  string
 	main    bool
 	json    bool
 	abort   bool
@@ -76,19 +77,19 @@ func parse(args []string) (command, error) {
 	rest := flags.Args()
 	switch cmd.name {
 	case "status", "logs", "wait", "cancel":
-		// Accept options before or after the single job ID.
+		// Accept options before or after the single job reference.
 		if len(rest) > 0 {
-			cmd.jobID = rest[0]
+			cmd.jobRef = rest[0]
 			if err := flags.Parse(rest[1:]); err != nil {
 				return command{}, fmt.Errorf("xq %s: %w", cmd.name, err)
 			}
 			rest = flags.Args()
-			if cmd.jobID == "" {
-				return command{}, fmt.Errorf("xq %s: job ID is empty", cmd.name)
+			if cmd.jobRef == "" {
+				return command{}, fmt.Errorf("xq %s: job reference is empty", cmd.name)
 			}
 		}
-		if cmd.name != "status" && cmd.jobID == "" {
-			return command{}, fmt.Errorf("xq %s requires a job ID", cmd.name)
+		if cmd.name != "status" && cmd.jobRef == "" {
+			return command{}, fmt.Errorf("xq %s requires a job reference", cmd.name)
 		}
 	}
 	if len(rest) > 0 {

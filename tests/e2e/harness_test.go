@@ -318,16 +318,17 @@ func fixtureArgv(steps ...string) []string {
 	return append([]string{fixtureBinary}, steps...)
 }
 
-// submit runs xq run and returns the admitted job ID.
+// submit runs xq run and returns the admitted job reference.
 func (f *fixture) submit(dir string, options []string, argv []string) (string, result) {
 	f.t.Helper()
 	args := append(append([]string{"run"}, options...), "--")
 	r := f.ok(dir, append(args, argv...)...)
-	id := strings.TrimSpace(r.stdout)
-	if !strings.HasPrefix(id, "job-") || strings.Contains(id, "\n") {
-		f.t.Fatalf("xq run did not print one job ID:\n%s", r)
+	digits, _ := strings.CutPrefix(r.stdout, "job-")
+	sequence, err := strconv.ParseUint(strings.TrimSuffix(digits, "\n"), 10, 64)
+	if err != nil || sequence == 0 || r.stdout != fmt.Sprintf("job-%d\n", sequence) {
+		f.t.Fatalf("xq run did not print one numbered job reference:\n%s", r)
 	}
-	return id, r
+	return strings.TrimSuffix(r.stdout, "\n"), r
 }
 
 // path returns an evidence path that the fixture program can write.
@@ -571,16 +572,44 @@ func (f *fixture) checkoutState(dir string) checkout {
 	}
 }
 
-func (f *fixture) jobRef(id string) string {
+// storedJobID reads the canonical ID for checks against internal artifacts.
+func (f *fixture) storedJobID(reference string) string {
+	f.t.Helper()
+	var state struct {
+		Jobs []struct {
+			ID       string `json:"id"`
+			Sequence uint64 `json:"sequence"`
+		} `json:"jobs"`
+	}
+	data := readFile(f.t, filepath.Join(f.stateDir, "state.json"))
+	if err := json.Unmarshal([]byte(data), &state); err != nil {
+		f.t.Fatalf("decode stored jobs: %v", err)
+	}
+	for _, job := range state.Jobs {
+		if fmt.Sprintf("job-%d", job.Sequence) == reference {
+			return job.ID
+		}
+	}
+	f.t.Fatalf("no stored ID for %s", reference)
+	return ""
+}
+
+func (f *fixture) pin(id string) string {
 	out, _ := f.gitErr(f.repo, "for-each-ref", "--format=%(objectname)", "refs/xcodequeue/jobs/"+id)
 	return out
 }
 
-// waitRefReleased polls because a job becomes terminal before its ref is deleted.
-func (f *fixture) waitRefReleased(id string) {
+func (f *fixture) jobRef(reference string) string {
 	f.t.Helper()
+	return f.pin(f.storedJobID(reference))
+}
+
+// waitRefReleased polls because a job becomes terminal before its ref is deleted.
+func (f *fixture) waitRefReleased(reference string) {
+	f.t.Helper()
+	id := f.storedJobID(reference)
 	f.eventually("release of refs/xcodequeue/jobs/"+id, func() (bool, string) {
-		ref := f.jobRef(id)
+		ref := f.pin(id)
 		return ref == "", ref
 	})
 }

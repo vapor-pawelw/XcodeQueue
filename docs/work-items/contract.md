@@ -29,7 +29,7 @@ compose them at the CLI entry point. The numbered work items refine
 | Command | Contract |
 | --- | --- |
 | `xq init [--use-main-worktree]` | Register a builder for the current repository. |
-| `xq run [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...` | Save an argv array and pinned commit, return a job ID after admission. The worker runs it from the equivalent directory within the builder. |
+| `xq run [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...` | Save an argv array and pinned commit, return a numbered job reference after admission. The worker runs it from the equivalent directory within the builder. |
 | `xq status [JOB] [--json]` | Return queue state or one job. JSON uses a versioned top-level envelope. |
 | `xq logs JOB [--tail N]` | Read a bounded tail of captured output. |
 | `xq wait JOB [--timeout DURATION]` | Return the terminal outcome. A client timeout leaves the job queued or running. |
@@ -39,11 +39,16 @@ compose them at the CLI entry point. The numbered work items refine
 | `xq install <claude\|codex\|opencode\|all>` | Install the repo-local skill and hook integration. |
 | `xq clean [--apply] [--json]` | Preview dedicated builder cleanup by default. Apply only on explicit request. |
 
-- Admit in durable FIFO order. `--request-id` retries return the same job ID for
+- Admit in durable FIFO order. `--request-id` retries return the same reference for
   the same request and reject reuse with different input. Queue timeout starts at
   admission and expires only a waiting job. The worker publishes the timeout on
   its next poll, even while another job holds the builder lease. Run timeout
   starts at child launch.
+- A public job reference has the form `job-N`, where `N` is the durable
+  admission sequence in decimal. Linked worktrees share the repository's
+  counter. `status`, `logs`, `wait` and `cancel` accept both the numbered
+  reference and an exact match for a previously printed opaque ID. CLI job
+  IDs, including `id` and `active_job_id` in JSON, use the public reference.
 - Phases are `queued`, `staging`, `checking_assets`, `running`, `stopping` and
   `restoring`. Terminal job outcomes are `succeeded`, `failed`, `cancelled` and
   `timed_out`. Builder health is a separate field. A job can be cancelled and its

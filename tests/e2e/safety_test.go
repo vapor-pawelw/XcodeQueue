@@ -23,11 +23,12 @@ func TestWorkerDeathKeepsBuilderBlocked(t *testing.T) {
 	a, _ := f.submit(f.task, nil, fixtureArgv("touch="+started, "await="+release, "touch="+finished))
 	f.awaitFile(started)
 	child := pidFrom(t, started)
+	storedID := f.storedJobID(a)
 	// Kill only after the durable journal names the child, so recovery has
 	// a recorded identity to inspect.
 	f.eventually("journaled process identity", func() (bool, string) {
 		job, pid := f.stateJournal()
-		return job == a && pid == child, job
+		return job == storedID && pid == child, job
 	})
 
 	worker := f.workerPID()

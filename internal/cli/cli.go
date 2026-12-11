@@ -63,7 +63,7 @@ func (c *CLI) Run(ctx context.Context, cwd string, args []string, stdout, stderr
 		defer cancel()
 	}
 
-	err = c.execute(ctx, cwd, cmd, stdout, stderr)
+	err = c.execute(ctx, cwd, &cmd, stdout, stderr)
 	switch {
 	case err == nil:
 		return 0
@@ -71,7 +71,7 @@ func (c *CLI) Run(ctx context.Context, cwd string, args []string, stdout, stderr
 		return 1
 	case errors.Is(context.Cause(ctx), errClientTimeout) && errors.Is(err, context.DeadlineExceeded):
 		fmt.Fprintf(stderr, "Timed out waiting for job %s after %s. Check it with xq status %s or wait again.\n",
-			cmd.jobID, cmd.timeout, cmd.jobID)
+			cmd.jobRef, cmd.timeout, cmd.jobRef)
 		return 124
 	default:
 		fmt.Fprintf(stderr, "xq %s: %v\n", cmd.name, err)
@@ -108,7 +108,7 @@ func (c *CLI) registeredQueue(ctx context.Context, loc model.Location) (queue, e
 	return queue{reg: reg, store: state}, err
 }
 
-func (c *CLI) execute(ctx context.Context, cwd string, cmd command, stdout, stderr io.Writer) error {
+func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, stderr io.Writer) error {
 	loc, err := c.repository.Discover(ctx, cwd)
 	if errors.Is(err, ports.ErrNotRepository) {
 		err = fmt.Errorf("%w. Run this command from a Git working directory", err)
@@ -132,28 +132,28 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd command, stdout, stde
 		return err
 	}
 
+	var job *model.Job
+	if cmd.jobRef != "" {
+		job = resolveJob(snapshot, cmd.jobRef)
+		if job == nil {
+			return missingJob(cmd.jobRef)
+		}
+		cmd.jobRef = model.JobReference(job.Sequence)
+	}
+
 	switch cmd.name {
 	case "run":
 		return c.submit(ctx, q, snapshot, loc, cmd.request, stdout, stderr)
 	case "status":
-		return writeStatus(stdout, snapshot, cmd.jobID, cmd.json, c.now())
+		return writeStatus(stdout, snapshot, job, cmd.json, c.now())
 	case "logs":
-		return c.tail(ctx, q, snapshot, cmd.jobID, cmd.tail, stdout)
+		return c.tail(ctx, q, job, cmd.tail, stdout)
 	case "wait":
-		return c.wait(ctx, q, snapshot, cmd.jobID, stdout)
+		return c.wait(ctx, q, snapshot, job, stdout)
 	case "cancel":
-		return c.cancel(ctx, q, cmd.jobID, stdout, stderr)
+		return c.cancel(ctx, q, job, stdout, stderr)
 	case "pause":
-		id, err := q.store.Pause(ctx, cmd.abort, c.now())
-		if err != nil {
-			return err
-		}
-		if id != "" {
-			_, err = fmt.Fprintf(stdout, "Queue paused. Cancellation requested for %s.\n", id)
-		} else {
-			_, err = fmt.Fprintln(stdout, "Queue paused.")
-		}
-		return err
+		return c.pause(ctx, q, snapshot, cmd.abort, stdout)
 	case "resume":
 		if err := q.store.Resume(ctx); err != nil {
 			return err

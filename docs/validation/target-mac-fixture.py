@@ -178,6 +178,10 @@ genrule(
     def status(self, *args):
         return json.loads(self.xq("status", *args, "--json").stdout)
 
+    def stored_job_id(self, reference):
+        state = json.loads((self.state / "state.json").read_text())
+        return next(job["id"] for job in state["jobs"] if f"job-{job['sequence']}" == reference)
+
     def submit(self, *argv):
         print(f"$ (cd {shlex.quote(str(self.cwd))} && xq run --run-timeout 6m -- {shlex.join(argv)})")
         result = self.xq("run", "--run-timeout", "6m", "--", *argv)
@@ -191,7 +195,7 @@ genrule(
         assert status.get("outcome") == outcome, result.stdout + result.stderr
         assert (result.returncode == 0) == (outcome == "succeeded")
         if not log:
-            assert not (self.state / "logs" / f"{job}.log").exists()
+            assert not (self.state / "logs" / f"{self.stored_job_id(job)}.log").exists()
             return status
         output = self.xq("logs", job, "--tail", "300").stdout
         write(self.path / f"{job}.txt", output)
@@ -224,7 +228,8 @@ genrule(
         assert self.git("rev-parse", "HEAD", cwd=self.builder) == self.commit
         assert (self.builder / "Vendor/payload.bin").read_bytes() == PAYLOAD
         probe_pid = ticks.with_suffix(".pid").read_text().strip()
-        launch = (self.state / "logs" / f"{job}.launch").read_text().strip()
+        stored_id = self.stored_job_id(job)
+        launch = (self.state / "logs" / f"{stored_id}.launch").read_text().strip()
         leader_pid, *_ = launch.split()
         print(f"active probe PID {probe_pid}; launch identity {launch}")
         self.xq("cancel", job)
@@ -240,7 +245,7 @@ genrule(
             assert status["block_reason"]["code"] == "process_unverified"
             assert self.git("rev-parse", "HEAD", cwd=self.builder) == self.commit
             assert self.git("for-each-ref", "--format=%(refname)", "refs/xcodequeue/jobs") == (
-                f"refs/xcodequeue/jobs/{job}"
+                f"refs/xcodequeue/jobs/{stored_id}"
             )
             recovered = self.xq("recover", check=False)
             assert recovered.returncode != 0
