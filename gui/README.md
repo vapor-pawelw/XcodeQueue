@@ -1,6 +1,6 @@
 # XcodeQueue GUI (XQ-16)
 
-A small native macOS client for `xq`. It shows queued, running and recent jobs
+A small native macOS client for `xq`. It shows queued, running and history jobs
 with commit, durations, last-output age, captured output and builder health, and
 exposes status, cancel, pause, resume, abort-and-pause (main-worktree mode) and
 cleanup preview/apply (dedicated mode).
@@ -25,7 +25,9 @@ scripts/build-app.sh       # gui/build/XcodeQueue.app, ad-hoc signed
 Live smoke with the real `xq` and a temporary repository, driven through macOS
 Accessibility (needs Accessibility permission for the terminal). It checks that
 Keep Running sends nothing, the log opens at its latest lines and keeps
-scrollback, and that Cancel Job + confirm runs `xq cancel` and ends `cancelled`:
+scrollback, that Copy puts the job's reference on a private test pasteboard
+(the GUI is launched with `XQ_TEST_PASTEBOARD`; your clipboard is never read or
+written), and that Cancel Job + confirm runs `xq cancel` and ends `cancelled`:
 
 ```sh
 scripts/smoke-cancel.sh    # XQ_BIN / GUI_BIN override the built binaries
@@ -75,7 +77,30 @@ A swipe that starts over an editable field or over the sideways-scrolling raw
   are shown per client; one client's conflict never blocks the others.
 - Tests: `swift test` uses the fake CLI. Set `XQ_BIN=/path/to/xq` to also drive
   the real binary in a temporary home and Git worktrees
-  (`go build -o /tmp/xq ./cmd/xq`).
+  (`go build -o /tmp/xq ./cmd/xq`). Also set `XQ_OLD_BIN` to an xq built before
+  durable numbering (commit `3c5475f`) to prove logs, cancel and copied
+  references with the opaque ids it returns.
+
+## Job titles, references and history (XQ-22)
+
+- Each job is titled from its argv, for example `xcodebuild test Team App`
+  (configuration and simulator name on a second line), `bazel test //app:tests`
+  or `ci.sh --lane ios`. Launch wrappers such as `env` and `xcrun` are skipped.
+  The full argv stays in the detail, with the full commit, branch and source.
+- The public `job-N` reference is shown on every row and in the detail. Its
+  copy button, the row's context menu and Command-C on a selected row put that
+  text on the clipboard so it can be sent to the agent that submitted the job
+  (the agent runs `xq status job-N` in the same repository). The reference is
+  always the `id` the active `xq` returned. Current xq returns `job-N`; an
+  intentionally older or custom xq may return an opaque id, which is then shown,
+  copied and passed to logs and cancel unchanged. Only then is the human
+  admission number shown beside it (`#7`, "queue #7" in the detail), never
+  used as a command argument.
+- A very long command folds to three lines; Show more reveals it in a scrollable
+  area of bounded height so diagnostics and output stay visible.
+- Branch and short commit are on one line (`Detached HEAD` when there is no
+  branch). Completed jobs stay under History with their outcome, exit code,
+  diagnostics and captured output.
 
 ## Behavior notes
 

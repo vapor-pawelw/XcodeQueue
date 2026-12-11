@@ -1,0 +1,49 @@
+import Foundation
+
+extension Job {
+    /// The text agents and the CLI address this job by: exactly the `id` the
+    /// active `xq` returned. Current xq returns `job-N`; an older or custom xq
+    /// may return an opaque id. It is what logs, cancel, and copy use, so it is
+    /// never rebuilt from `sequence`.
+    public var reference: String { id }
+
+    /// The admission order as a human number (`#7`), for display only and never
+    /// a command argument. Nil when xq reported no sequence.
+    public var sequenceLabel: String? { sequence > 0 ? "#\(sequence)" : nil }
+
+    /// True when the reference is not `job-<sequence>` (an older xq), so the
+    /// human sequence adds information and is shown beside it.
+    public var showsSequence: Bool { sequence > 0 && id != "job-\(sequence)" }
+
+    public var title: JobTitle { JobTitle(argv: argv) }
+
+    public var hasBranch: Bool { !branch.isEmpty }
+
+    /// Branch name, or a plain statement that the checkout had none.
+    public var branchLabel: String { hasBranch ? branch : "Detached HEAD" }
+
+    /// One line explaining a finished job's result beyond its outcome badge.
+    public var completionNote: String? {
+        guard isTerminal else { return nil }
+        if let message = diagnostic?.message.split(whereSeparator: \.isNewline).first {
+            return String(message)
+        }
+        if let code = exitCode, code != 0 { return "Exit code \(code)" }
+        return nil
+    }
+}
+
+extension Display {
+    /// Spoken summary of a job row: reference and state first, then what it is.
+    public static func accessibilityLabel(for job: Job, timing: String) -> String {
+        let number = job.showsSequence ? ", queue number \(job.sequence)" : ""
+        let head = "\(job.reference)\(number), \(label(for: job.state))"
+        var parts = [head, job.title.headline]
+        if let detail = job.title.detail { parts.append(detail) }
+        parts.append(job.hasBranch ? "branch \(job.branch)" : "detached HEAD")
+        parts.append("commit \(job.shortCommit)")
+        if !timing.isEmpty { parts.append(timing) }
+        if let note = job.completionNote { parts.append(note) }
+        return parts.joined(separator: ", ")
+    }
+}

@@ -75,8 +75,8 @@ public final class QueueViewModel {
     public var runningJobs: [Job] {
         status?.jobs.filter { !$0.isTerminal && $0.phase != .queued } ?? []
     }
-    /// Newest first.
-    public var recentJobs: [Job] { (status?.jobs.filter(\.isTerminal) ?? []).reversed() }
+    /// Completed jobs, newest first. Their outcome, diagnostics and output stay available.
+    public var historyJobs: [Job] { (status?.jobs.filter(\.isTerminal) ?? []).reversed() }
 
     public func canCancel(_ job: Job) -> Bool {
         switch job.phase {
@@ -150,7 +150,8 @@ public final class QueueViewModel {
     private func refreshLogs(client: XQClient) async {
         guard let id = selectedJobID else { return }
         do {
-            let text = try await client.logs(id, tail: logTail)
+            // The id the CLI returned, the same text an agent is given.
+            let text = try await client.logs(selectedJob?.reference ?? id, tail: logTail)
             if selectedJobID == id { logText = text; logError = nil }
         } catch {
             if selectedJobID == id { logError = (error as? XQError)?.errorDescription ?? error.localizedDescription }
@@ -166,7 +167,7 @@ public final class QueueViewModel {
             pendingConfirmation = .cancelActive(jobID: job.id); return
         }
         pendingConfirmation = nil
-        await perform { try await $0.cancel(job.id) }
+        await perform { try await $0.cancel(job.reference) }
     }
 
     public func pause() async { await perform { try await $0.pause() } }
@@ -191,7 +192,8 @@ public final class QueueViewModel {
     public func confirmCancelActive(jobID: String) async {
         pendingConfirmation = nil
         guard let job = status?.jobs.first(where: { $0.id == jobID }), canCancel(job) else { return }
-        await perform { try await $0.cancel(jobID) }
+        let reference = job.reference
+        await perform { try await $0.cancel(reference) }
     }
 
     public func dismissConfirmation() { pendingConfirmation = nil }
