@@ -47,6 +47,8 @@ parallel from the integrated release. Start [22](22-job-presentation.md) after
 accepted and merged. Exercise GUI onboarding, command-line installation
 and job presentation against the composed binary after integration.
 [24](24-setup-status-ux.md) refines the setup and empty-state presentation after 23.
+[25](25-gui-design-iterations.md) improves the native app in four reviewed
+iterations after 24.
 
 ## Assignment and integration protocol
 
