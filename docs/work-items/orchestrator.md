@@ -46,6 +46,7 @@ parallel from the integrated release. Start [22](22-job-presentation.md) after
 21 is accepted and merged. Start [23](23-bundled-cli-setup.md) after 20 is
 accepted and merged. Exercise GUI onboarding, command-line installation
 and job presentation against the composed binary after integration.
+[24](24-setup-status-ux.md) refines the setup and empty-state presentation after 23.
 
 ## Assignment and integration protocol
 
