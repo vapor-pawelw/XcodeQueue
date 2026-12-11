@@ -43,25 +43,31 @@ type end struct {
 // the recheck interval. An error means state could not be updated, so the
 // worker must stop dispatching; any lease left behind is recovered later.
 func (w *worker) runJob(parent context.Context, token string, job model.Job) (busy bool, err error) {
+	defer w.pollWaiting(parent)()
 	ctx, cancel := context.WithCancelCause(context.WithoutCancel(parent))
-	defer cancel(nil)
 	stopParent := context.AfterFunc(parent, func() { cancel(errWorkerStopping) })
-	defer stopParent()
 	watchDone := make(chan struct{})
-	defer close(watchDone)
-	go w.watchCancellation(ctx, cancel, token, job.ID, watchDone)
+	go func() {
+		defer close(watchDone)
+		w.watchCancellation(ctx, cancel, token, job.ID)
+	}()
+	defer func() {
+		stopParent()
+		cancel(nil)
+		<-watchDone
+	}()
 
 	r := &run{w: w, token: token, job: job, ctx: ctx, cancel: cancel}
 	return r.execute()
 }
 
 // watchCancellation polls durable state for a cancellation request.
-func (w *worker) watchCancellation(ctx context.Context, cancel context.CancelCauseFunc, token, jobID string, done <-chan struct{}) {
+func (w *worker) watchCancellation(ctx context.Context, cancel context.CancelCauseFunc, token, jobID string) {
 	tick := time.NewTicker(w.opts().CancelPollInterval)
 	defer tick.Stop()
 	for {
 		select {
-		case <-done:
+		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}

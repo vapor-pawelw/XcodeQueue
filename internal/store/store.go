@@ -197,6 +197,19 @@ func (s *Store) Enqueue(ctx context.Context, candidateID string, request model.J
 	return result, nil
 }
 
+// ExpireWaiting implements ports.Store.
+func (s *Store) ExpireWaiting(ctx context.Context, now time.Time) ([]model.Job, error) {
+	var expired []model.Job
+	err := s.mutate(ctx, "expire waiting jobs", false, func(st *state) (*state, bool, error) {
+		expired = expireWaiting(&st.snap, now.UTC())
+		return st, len(expired) != 0, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return expired, nil
+}
+
 // Claim implements ports.Store.
 func (s *Store) Claim(ctx context.Context, token string, now time.Time) (ClaimResult, error) {
 	if token == "" {
@@ -209,26 +222,8 @@ func (s *Store) Claim(ctx context.Context, token string, now time.Time) (ClaimRe
 		if usedToken(snap, token) {
 			return nil, false, fmt.Errorf("%w: lease token is already in use", ports.ErrInvalidTransition)
 		}
-		changed := false
-		for i := range snap.Jobs {
-			j := &snap.Jobs[i]
-			if j.Phase != model.PhaseQueued || j.Request.WaitTimeout <= 0 {
-				continue
-			}
-			if now.Before(j.AdmittedAt.Add(j.Request.WaitTimeout)) {
-				continue
-			}
-			j.Phase = ""
-			j.Outcome = model.OutcomeTimedOut
-			j.FinishedAt = timePtr(now)
-			j.Diagnostic = &model.Diagnostic{
-				Code:    "wait_timeout",
-				Message: fmt.Sprintf("The job waited longer than its queue timeout of %s.", j.Request.WaitTimeout),
-				Hint:    "Resubmit the command when the builder is available, or use a longer --wait-timeout.",
-			}
-			result.Expired = append(result.Expired, *j)
-			changed = true
-		}
+		result.Expired = expireWaiting(snap, now)
+		changed := len(result.Expired) != 0
 
 		if snap.Paused || snap.Block != nil || snap.Active != nil || snap.Maintenance != nil || !snap.CheckoutVerified {
 			return st, changed, nil
@@ -253,6 +248,26 @@ func (s *Store) Claim(ctx context.Context, token string, now time.Time) (ClaimRe
 		return ClaimResult{}, err
 	}
 	return result, nil
+}
+
+func expireWaiting(snap *model.QueueSnapshot, now time.Time) []model.Job {
+	var expired []model.Job
+	for i := range snap.Jobs {
+		j := &snap.Jobs[i]
+		if j.Phase != model.PhaseQueued || j.Request.WaitTimeout <= 0 || now.Before(j.AdmittedAt.Add(j.Request.WaitTimeout)) {
+			continue
+		}
+		j.Phase = ""
+		j.Outcome = model.OutcomeTimedOut
+		j.FinishedAt = timePtr(now)
+		j.Diagnostic = &model.Diagnostic{
+			Code:    "wait_timeout",
+			Message: fmt.Sprintf("The job waited longer than its queue timeout of %s.", j.Request.WaitTimeout),
+			Hint:    "Resubmit the command when the builder is available, or use a longer --wait-timeout.",
+		}
+		expired = append(expired, *j)
+	}
+	return expired
 }
 
 // UpdateActive implements ports.Store.

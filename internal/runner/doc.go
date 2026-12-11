@@ -40,6 +40,8 @@
 // runs only when the child is verified stopped. The lease is released as safe
 // only after a verified restore; otherwise the builder is blocked and the job's
 // source ref stays pinned. Refs are released after finalization.
+// The worker polls queued wait deadlines every Options.PollInterval while
+// the lease is held, including during restoration.
 //
 // # Cancellation
 //

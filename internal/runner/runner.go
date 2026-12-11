@@ -40,7 +40,7 @@ const (
 
 // Options tune the runner. Zero values select the defaults.
 type Options struct {
-	PollInterval       time.Duration // Idle queue polling. Default 1s.
+	PollInterval       time.Duration // Queue polling, including wait deadlines during builds. Default 1s.
 	CancelPollInterval time.Duration // Persisted cancellation and output polling. Default 200ms.
 	RecheckInterval    time.Duration // Retry after a busy builder. Default 5s.
 	IdleTimeout        time.Duration // Linger with an empty queue. Default 30s.

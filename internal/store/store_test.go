@@ -259,6 +259,56 @@ func TestClaimExpiresWaitingJobsEvenWhenUnavailable(t *testing.T) {
 	}
 }
 
+func TestExpireWaitingLeavesActiveLeaseAndClaimChecksDeadlines(t *testing.T) {
+	ctx := t.Context()
+	s := newStore(t, model.BuilderDedicated)
+	short := func(name string) model.JobRequest {
+		req := request(name)
+		req.WaitTimeout = 10 * time.Second
+		return req
+	}
+	mustEnqueue(t, s, "active", short("active"), at(0))
+	mustEnqueue(t, s, "expires-on-poll", short("expires-on-poll"), at(1))
+	mustEnqueue(t, s, "expires-on-claim", short("expires-on-claim"), at(2))
+	mustEnqueue(t, s, "next", request("next"), at(3))
+	active := mustClaim(t, s, "lease-active", at(4))
+	lease := mustSnapshot(t, s).Active
+
+	s.hooks.beforeReplace = func() error {
+		t.Error("expiry poll replaced state before any queued job was due")
+		return nil
+	}
+	if expired, err := s.ExpireWaiting(ctx, at(10)); err != nil || len(expired) != 0 {
+		t.Fatalf("before waiting deadline: %+v, %v", expired, err)
+	}
+	s.hooks.beforeReplace = nil
+	expired, err := s.ExpireWaiting(ctx, at(11))
+	if err != nil || len(expired) != 1 || expired[0].ID != "expires-on-poll" {
+		t.Fatalf("at waiting deadline: %+v, %v", expired, err)
+	}
+	snap := mustSnapshot(t, newStoreAt(t, s.Dir()))
+	waiting := jobByID(t, snap, "expires-on-poll")
+	if waiting.Outcome != model.OutcomeTimedOut || waiting.ClaimedAt != nil ||
+		waiting.FinishedAt == nil || !waiting.FinishedAt.Equal(at(11)) || waiting.Diagnostic == nil ||
+		waiting.Diagnostic.Code != "wait_timeout" || !reflect.DeepEqual(waiting, expired[0]) {
+		t.Fatalf("persisted timed-out job: %+v", waiting)
+	}
+	if snap.CheckoutVerified || !reflect.DeepEqual(snap.Active, lease) ||
+		!reflect.DeepEqual(jobByID(t, snap, "active"), active) {
+		t.Fatalf("expiry changed the active job or builder lease: %+v", snap)
+	}
+
+	if _, err := s.Finalize(ctx, lease.Token, Completion{Outcome: model.OutcomeSucceeded, FinishedAt: at(11),
+		Process: stoppedResult(0), Safety: verified()}); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.Claim(ctx, "lease-next", at(12))
+	if err != nil || claim.Job == nil || claim.Job.ID != "next" ||
+		len(claim.Expired) != 1 || claim.Expired[0].ID != "expires-on-claim" {
+		t.Fatalf("claim at the next deadline: %+v, %v", claim, err)
+	}
+}
+
 func TestQueuedCancellation(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t, model.BuilderDedicated)
