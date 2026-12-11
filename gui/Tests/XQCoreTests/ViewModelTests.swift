@@ -364,9 +364,17 @@ import Testing
     // MARK: Diagnostics and reattach
 
     @Test func unconfiguredAndUnavailableStatesAreClear() async throws {
-        let model = QueueViewModel(settings: GUISettings())
+        // Nothing chosen at all: the executable is the problem to report first.
+        let nothing = QueueViewModel(settings: GUISettings())
+        await nothing.refresh()
+        #expect(nothing.connectionError == .executableUnavailable(path: "") && nothing.status == nil)
+        #expect(nothing.connectionError?.errorDescription?.contains("No xq executable") == true)
+
+        // The bundled xq is there but no repository was chosen: routine setup.
+        let model = QueueViewModel(settings: GUISettings(cliPath: "/Applications/XcodeQueue.app/Contents/Helpers/xq", cliSource: .bundled))
         await model.refresh()
         #expect(model.connectionError == .notConfigured && model.status == nil)
+        #expect(model.connectionError?.errorDescription == "Choose a repository to get started.")
 
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         let missing = QueueViewModel(settings: GUISettings(cliPath: "/no/such/xq", repositoryPath: cli.repository.path))
@@ -444,5 +452,74 @@ import Testing
 
     @Test func commandLineRenderingIsDisplayOnlyAndQuotesSpaces() {
         #expect(Display.commandLine(["xcodebuild", "-scheme", "Team App", ""]) == #"xcodebuild -scheme "Team App" """#)
+    }
+
+    // MARK: Main window screens
+
+    @Test func aFreshLaunchWithNoRepositoryIsAnEmptyStateWithoutADiagnostic() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let model = QueueViewModel(settings: GUISettings(cliPath: cli.executable.path, cliSource: .bundled))
+        #expect(model.screen == .reading, "before the first read")
+        await model.refresh()
+        #expect(model.screen == .needsSetup(.noRepository))
+        #expect(model.diagnosticError == nil, "routine setup is no amber bar")
+        #expect(cli.calls().isEmpty, "xq is not even started without a repository")
+        #expect(QueueScreen.SetupReason.noRepository.message.contains("Nothing changes until you confirm"))
+    }
+
+    @Test func aRepositoryWithoutABuilderIsAnEmptyStateNotAnError() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.write("builder is not registered. Run xq init in this repository\n", as: "fail-status")
+        let model = cli.viewModel()
+        await model.refresh()
+        #expect(model.screen == .needsSetup(.noBuilder))
+        #expect(model.diagnosticError == nil)
+        #expect(model.connectionError?.isUnregisteredRepository == true, "the cause is still known")
+    }
+
+    @Test func genuineFailuresStayDiagnosticsWithAndWithoutAQueue() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        // No snapshot: every real problem is unavailable, never routine setup.
+        let missingExecutable = QueueViewModel(settings: GUISettings(cliPath: "/no/such/xq", repositoryPath: cli.repository.path, cliSource: .bundled))
+        await missingExecutable.refresh()
+        #expect(missingExecutable.screen == .unavailable(.executableUnavailable(path: "/no/such/xq")))
+        #expect(missingExecutable.diagnosticError == missingExecutable.connectionError)
+
+        let missingRepo = QueueViewModel(settings: GUISettings(cliPath: cli.executable.path, repositoryPath: "/no/such/repo"))
+        await missingRepo.refresh()
+        #expect(missingRepo.screen == .unavailable(.repositoryUnavailable(path: "/no/such/repo")))
+
+        try cli.write("lock held by another process\n", as: "fail-status")
+        let failing = cli.viewModel()
+        await failing.refresh()
+        guard case .unavailable(.commandFailed) = failing.screen else { Issue.record("\(failing.screen)"); return }
+        #expect(failing.diagnosticError != nil)
+
+        // A last-known queue stays on screen with the diagnostic, even for an
+        // error that would be routine setup on a fresh launch.
+        try cli.setStatus("idle", as: "status.json")
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
+        let withQueue = cli.viewModel()
+        await withQueue.refresh()
+        #expect(withQueue.screen == .queue && withQueue.diagnosticError == nil)
+        try cli.write("builder is not registered. Run xq init in this repository\n", as: "fail-status")
+        await withQueue.refresh()
+        #expect(withQueue.screen == .queue && withQueue.snapshot != nil)
+        #expect(withQueue.diagnosticError?.isUnregisteredRepository == true, "a queue that stopped answering is a real change")
+        try cli.write("lock held by another process\n", as: "fail-status")
+        await withQueue.refresh()
+        #expect(withQueue.screen == .queue && withQueue.diagnosticError != nil)
+    }
+
+    @Test func choosingARepositoryLeavesTheEmptyStateAtOnce() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("idle")
+        let model = QueueViewModel(settings: GUISettings(cliPath: cli.executable.path, cliSource: .bundled))
+        await model.refresh()
+        #expect(model.screen == .needsSetup(.noRepository))
+        model.updateSettings(cli.settings)
+        #expect(model.screen == .reading)
+        await model.refresh()
+        #expect(model.screen == .queue)
     }
 }

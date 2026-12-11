@@ -35,6 +35,8 @@ public enum XQCommand: Equatable, Sendable {
 }
 
 public enum XQError: Error, Equatable, Sendable, LocalizedError {
+    /// No repository has been chosen yet. A missing executable is its own
+    /// error, so a real problem with `xq` is never mistaken for routine setup.
     case notConfigured
     case executableUnavailable(path: String)
     case repositoryUnavailable(path: String)
@@ -49,7 +51,9 @@ public enum XQError: Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .notConfigured:
-            "Choose a repository and the xq executable to get started."
+            "Choose a repository to get started."
+        case .executableUnavailable(let p) where p.isEmpty:
+            "No xq executable is available. Reinstall the app, or choose an xq under Advanced in Settings."
         case .executableUnavailable(let p):
             "The xq executable was not found or is not executable at \(p). Reinstall the app, or choose another xq under Advanced in Settings."
         case .repositoryUnavailable(let p):

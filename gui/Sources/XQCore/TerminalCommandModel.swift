@@ -56,7 +56,7 @@ extension TerminalCommandStatus {
     public var summary: String {
         switch command {
         case .sourceUnavailable: return "This copy of the app has no xq to install."
-        case .notInstalled: return "Not set up yet. Terminal windows cannot run xq."
+        case .notInstalled: return "Not installed. New Terminal windows cannot run xq yet."
         case .missing: return "The Terminal command was removed. The app keeps working with its own xq."
         case .outdated: return "The Terminal command is older than the xq in this app."
         case .conflict(let reason): return reason
@@ -70,4 +70,43 @@ extension TerminalCommandStatus {
             }
         }
     }
+}
+
+extension TerminalCommandStatus {
+    /// The Terminal row on the setup Choose page. It describes what happens next
+    /// to the choice (nothing is written before the confirmation), and keeps
+    /// installed, unavailable and conflicting states exactly as they are.
+    public func choiceDetail(selected: Bool) -> String {
+        let next = "after you click Set Up on the next page"
+        let skipped = "Optional. Skipped for now. The app keeps using its own xq."
+        switch command {
+        case .sourceUnavailable, .conflict:
+            return summary
+        case .notInstalled:
+            return selected
+                ? "Available in new Terminal windows \(next)."
+                : "Optional. Skipped for now. You can add it later in Settings."
+        case .missing:
+            return selected
+                ? "The Terminal command was removed. It will be restored \(next)."
+                : "The Terminal command was removed. \(skipped)"
+        case .outdated:
+            return selected
+                ? "Older than the xq in this app. It will be updated \(next)."
+                : "Older than the xq in this app. \(skipped)"
+        case .current:
+            if startupIssue != nil { return summary }
+            switch path {
+            case .configured, .unsupportedShell, .blocked: return summary
+            case .notConfigured:
+                return selected
+                    ? "Installed. PATH will be set up for new Terminal windows \(next)."
+                    : "Installed, but new Terminal windows do not have it first on PATH yet. \(skipped)"
+            }
+        }
+    }
+
+    /// Whether the row can be a choice at all. Installed and conflicting states
+    /// are shown as facts instead of a control that does nothing.
+    public var isChoice: Bool { canRepair }
 }

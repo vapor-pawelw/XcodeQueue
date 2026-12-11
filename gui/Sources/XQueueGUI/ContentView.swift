@@ -9,46 +9,52 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Banners sit directly under the toolbar and content takes the rest.
             if terminal.needsRestore { TerminalBanner(terminal: terminal) }
-            if let error = model.connectionError {
+            if let error = model.diagnosticError {
                 DiagnosticBanner(
                     error: error, hasStale: model.snapshot != nil,
                     openSettings: { showingSettings = true },
                     openSetup: error.isUnregisteredRepository || error == .notConfigured
                         ? { setupPresentation = SetupPresentation(isFirstRun: false) } : nil)
             }
-            if let status = model.status, let safety = model.editSafety {
-                BuilderHeader(status: status, safety: safety)
-                    .accessibilityIdentifier(model.settings.cliSource == .bundled && model.connectionError == nil
-                                             ? "queue-using-bundled-xq" : "queue-builder-status")
-                Divider()
-                NavigationSplitView {
-                    JobSidebar(model: model)
-                        .navigationSplitViewColumnWidth(min: 280, ideal: 320)
-                } detail: {
-                    if let job = model.selectedJob {
-                        JobDetail(model: model, job: job)
-                    } else {
-                        ContentUnavailableView("Select a job", systemImage: "list.bullet.rectangle",
-                                               description: Text("Choose a job to see its commit, timing and captured output."))
+            switch model.screen {
+            case .queue:
+                if let status = model.status, let safety = model.editSafety {
+                    BuilderHeader(status: status, safety: safety)
+                        .accessibilityIdentifier(model.settings.cliSource == .bundled && model.connectionError == nil
+                                                 ? "queue-using-bundled-xq" : "queue-builder-status")
+                    Divider()
+                    NavigationSplitView {
+                        JobSidebar(model: model)
+                            .navigationSplitViewColumnWidth(min: 280, ideal: 320)
+                    } detail: {
+                        if let job = model.selectedJob {
+                            JobDetail(model: model, job: job)
+                        } else {
+                            ContentUnavailableView("Select a job", systemImage: "list.bullet.rectangle",
+                                                   description: Text("Choose a job to see its commit, timing and captured output."))
+                        }
                     }
                 }
-            } else if model.connectionError == nil {
+            case .reading:
                 ProgressView("Reading queue…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ContentUnavailableView {
-                    Label("Queue unavailable", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text("Fix the problem above, then refresh.")
-                } actions: {
-                    Button("Set Up…") { setupPresentation = SetupPresentation(isFirstRun: false) }
-                    Button("Settings…") { showingSettings = true }
+            case .needsSetup(let reason):
+                SetupEmptyState(reason: reason, repository: model.settings.repositoryPath) {
+                    setupPresentation = SetupPresentation(isFirstRun: false)
                 }
+            case .unavailable:
+                // The diagnostic above has the details and the actions.
+                ContentUnavailableView(
+                    "Queue unavailable", systemImage: "exclamationmark.triangle",
+                    description: Text("Fix the problem above, then refresh."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if let message = model.actionError {
                 ActionErrorBar(message: message) { model.clearActionError() }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .toolbar {
             ControlsToolbar(model: model, showingSettings: $showingSettings) {
                 setupPresentation = SetupPresentation(isFirstRun: false)
@@ -154,6 +160,34 @@ struct ControlsToolbar: ToolbarContent {
                 .disabled(model.isRefreshing)
             Button { showingSettings = true } label: { Label("Settings", systemImage: "gearshape") }
         }
+    }
+}
+
+/// A repository that has nothing to show yet because setup has not happened:
+/// no diagnostic, one action.
+struct SetupEmptyState: View {
+    let reason: QueueScreen.SetupReason
+    let repository: String
+    let openSetup: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(reason.title, systemImage: "tray.full")
+        } description: {
+            VStack(spacing: 6) {
+                Text(reason.message)
+                if !repository.isEmpty {
+                    Text(repository).font(.caption.monospaced()).textSelection(.enabled)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+        } actions: {
+            Button("Set Up…", action: openSetup)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .accessibilityIdentifier("empty-setup")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

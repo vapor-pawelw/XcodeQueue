@@ -189,4 +189,58 @@ private struct Flow {
         #expect(!model.needsRestore && model.status.isCurrent && model.lastOutcome?.isSuccess == true)
         #expect(FileManager.default.isExecutableFile(atPath: flow.command.path))
     }
+
+    // MARK: Terminal choice copy
+
+    @Test func theTerminalChoiceNamesWhatHappensAndWhenForAFirstInstall() throws {
+        let flow = try Flow(); defer { flow.cleanUp() }
+        let status = flow.terminal.inspect()
+        #expect(status.command == .notInstalled && status.isChoice)
+        let on = status.choiceDetail(selected: true)
+        #expect(on == "Available in new Terminal windows after you click Set Up on the next page.")
+        #expect(!on.localizedCaseInsensitiveContains("not set up") && !on.localizedCaseInsensitiveContains("cannot"))
+        #expect(status.choiceDetail(selected: false) == "Optional. Skipped for now. You can add it later in Settings.")
+        // Looking at, and flipping, the choice writes nothing.
+        let setup = flow.model()
+        setup.installTerminalCommand = false
+        setup.installTerminalCommand = true
+        #expect(flow.homeIsEmpty)
+    }
+
+    @Test func theTerminalChoiceStaysTruthfulForInstalledOutdatedMissingAndConflictingCommands() async throws {
+        let flow = try Flow(registered: true); defer { flow.cleanUp() }
+        #expect(await flow.terminal.apply().isSuccess)
+        let installed = flow.terminal.inspect()
+        #expect(installed.isCurrent && !installed.isChoice, "an installed command is a fact, not a control")
+        #expect(installed.choiceDetail(selected: false) == "Set up. New Terminal windows can run xq.")
+
+        // Deleted later: say it was removed and what Set Up does about it.
+        try FileManager.default.removeItem(at: flow.command)
+        let missing = flow.terminal.inspect()
+        #expect(missing.command == .missing && missing.isChoice)
+        #expect(missing.choiceDetail(selected: true) == "The Terminal command was removed. It will be restored after you click Set Up on the next page.")
+        #expect(missing.choiceDetail(selected: false).hasPrefix("The Terminal command was removed. Optional."))
+
+        // The packaged xq moved on: an update, never described as a first install.
+        #expect(await flow.terminal.apply().isSuccess)
+        try "#!/bin/sh\necho newer\n".write(to: flow.packaged, atomically: true, encoding: .utf8)
+        let outdated = flow.terminal.inspect()
+        #expect(outdated.command == .outdated && outdated.choiceDetail(selected: true).contains("It will be updated after you click Set Up"))
+        #expect(outdated.choiceDetail(selected: false).contains("Skipped for now"))
+
+        // Something else occupies the location: report it as it is, whatever the toggle says.
+        try FileManager.default.removeItem(at: flow.command)
+        try "#!/bin/sh\necho theirs\n".write(to: flow.command, atomically: true, encoding: .utf8)
+        let conflict = flow.terminal.inspect()
+        #expect(!conflict.isChoice)
+        #expect(conflict.choiceDetail(selected: true) == conflict.summary && conflict.choiceDetail(selected: false) == conflict.summary)
+    }
+
+    @Test func aBuildWithoutAPackagedXQExplainsWhyThereIsNothingToChoose() throws {
+        let flow = try Flow(); defer { flow.cleanUp() }
+        let bare = TerminalCommandInstaller(home: flow.home, source: nil, shell: .zsh, environment: [:], extraSearchDirectories: [])
+        let status = bare.inspect()
+        #expect(status.command == .sourceUnavailable && !status.isChoice)
+        #expect(status.choiceDetail(selected: true) == "This copy of the app has no xq to install.")
+    }
 }
