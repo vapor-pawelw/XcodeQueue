@@ -20,6 +20,10 @@ func git(ctx context.Context, builder string, args ...string) *exec.Cmd {
 	cmd.Dir = builder
 	// In a partial clone, reading a Git blob can otherwise contact a promisor remote.
 	cmd.Env = append(cmd.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_NO_REPLACE_OBJECTS=1")
+	// Asset discovery uses literal repository paths regardless of the starting shell.
+	// In particular, --literal-pathspecs cannot be combined with GIT_GLOB_PATHSPECS=1.
+	cmd.Env = append(cmd.Env, "GIT_LITERAL_PATHSPECS=0", "GIT_GLOB_PATHSPECS=0",
+		"GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0")
 	return cmd
 }
 
@@ -80,17 +84,28 @@ type treeBlob struct {
 
 func commitPointers(ctx context.Context, builder, commit string, required []string) ([]pointer, error) {
 	explicit := make(map[string]bool, len(required))
+	pathBytes := 0
 	for _, name := range required {
 		if !validPath(name) {
 			return nil, fmt.Errorf("invalid required LFS path %q", name)
 		}
 		explicit[name] = true
+		pathBytes += len(name) + 1
 	}
 	if required != nil && len(explicit) == 0 {
 		return nil, nil
 	}
 
-	raw, err := git(ctx, builder, "ls-tree", "-r", "-l", "-z", commit).Output()
+	args := []string{"ls-tree", "-r", "-l", "-z", commit}
+	// Git checks pathspecs during tree traversal. Bound their number and total
+	// argv size; large selections use one tree walk with hash-map membership.
+	const maxPathspecs, maxPathspecBytes = 64, 16 << 10
+	if required != nil && len(required) <= maxPathspecs && pathBytes <= maxPathspecBytes {
+		args = append([]string{"--literal-pathspecs"}, args...)
+		args = append(args, "--")
+		args = append(args, required...)
+	}
+	raw, err := git(ctx, builder, args...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("list staged tree: %w", err)
 	}
@@ -103,12 +118,15 @@ func commitPointers(ctx context.Context, builder, commit string, required []stri
 			continue
 		}
 		meta, name, ok := strings.Cut(record, "\t")
-		fields := strings.Fields(meta)
-		if !ok || len(fields) != 4 {
+		if !ok {
 			return nil, errors.New("malformed staged tree entry")
 		}
 		if required != nil && !explicit[name] {
 			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 4 {
+			return nil, errors.New("malformed staged tree entry")
 		}
 		if fields[0] != "100644" && fields[0] != "100755" {
 			continue

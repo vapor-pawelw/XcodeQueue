@@ -4,6 +4,9 @@ The target repository has about 20,866 LFS paths according to its operator.
 Measure this workload on that Mac. Use local fixtures for implementation and
 verification. See [LFS assets](06-lfs-assets.md) and [target validation](19-target-mac.md).
 
+The [benchmark guide](../validation/lfs-benchmark.md) has the target-Mac command,
+timing definitions and synthetic measurements.
+
 ## Deliverable
 
 - Add a repeatable, operator-run benchmark script with documented input syntax.

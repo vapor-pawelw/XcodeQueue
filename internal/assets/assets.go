@@ -46,13 +46,14 @@ func (Materializer) Materialize(ctx context.Context, request ports.AssetRequest)
 	}
 	defer root.Close()
 
+	buffer := make([]byte, copyBufferSize)
 	var failures []error
 	for _, pointer := range pointers {
 		if err := ctx.Err(); err != nil {
 			return diagnostics, err
 		}
 		cachePath := filepath.Join(objectDir, pointer.oid[:2], pointer.oid[2:4], pointer.oid)
-		err := materialize(ctx, root, cachePath, pointer)
+		err := materialize(ctx, root, cachePath, pointer, buffer)
 		switch {
 		case err == nil:
 			continue

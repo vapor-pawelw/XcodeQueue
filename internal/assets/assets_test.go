@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"xcodequeue/internal/model"
@@ -102,10 +103,12 @@ func TestExistingMatchingPayload(t *testing.T) {
 func TestExplicitPathsAndCustomStorage(t *testing.T) {
 	raw, payload := vendorFixture(t)
 	selected := "Vendor/-asset [1]\twith space.bin"
-	request := stagedRepo(t, map[string][]byte{selected: raw, vendorPath: raw})
+	magic := ":(glob)asset.bin"
+	request := stagedRepo(t, map[string][]byte{selected: raw, magic: raw, vendorPath: raw})
 	builder := request.Registration.Builder.Path
 	runGit(t, builder, "config", "lfs.storage", "shared-lfs")
 	seedCache(t, request, "shared-lfs", raw, payload)
+	t.Setenv("GIT_GLOB_PATHSPECS", "1")
 
 	request.RequiredPaths = []string{}
 	if _, err := (Materializer{}).Materialize(t.Context(), request); err != nil {
@@ -113,19 +116,57 @@ func TestExplicitPathsAndCustomStorage(t *testing.T) {
 	}
 	assertFile(t, filepath.Join(builder, selected), raw)
 
-	request.RequiredPaths = []string{selected, selected}
+	request.RequiredPaths = []string{selected, selected, magic}
 	if _, err := (Materializer{}).Materialize(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
 	assertFile(t, filepath.Join(builder, selected), payload)
+	assertFile(t, filepath.Join(builder, magic), payload)
 	assertFile(t, filepath.Join(builder, vendorPath), raw)
 
-	for _, name := range []string{"Vendor/absent.bin", "../outside.bin"} {
+	if err := RestorePointers(t.Context(), builder, request.Registration.Repository.GitCommonDir,
+		request.Commit, []string{selected, magic}); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, filepath.Join(builder, selected), raw)
+	assertFile(t, filepath.Join(builder, magic), raw)
+
+	for _, name := range []string{"Vendor", "Vendor/*.bin", "Vendor/absent.bin", "../outside.bin"} {
 		request.RequiredPaths = []string{name}
 		if _, err := (Materializer{}).Materialize(t.Context(), request); err == nil {
 			t.Errorf("invalid required path %q passed", name)
 		}
 	}
+}
+
+func TestConcurrentMaterializationRetainsIndependentCache(t *testing.T) {
+	raw, payload := vendorFixture(t)
+	first := stagedRepo(t, map[string][]byte{vendorPath: raw})
+	cache := seedCache(t, first, "lfs", raw, payload)
+	second := first
+	second.Registration.Builder.Path = filepath.Join(t.TempDir(), "builder")
+	runGit(t, first.Registration.Repository.MainWorktree, "worktree", "add", "--detach",
+		second.Registration.Builder.Path, first.Commit)
+
+	results := make(chan error, 2)
+	for _, request := range []ports.AssetRequest{first, second} {
+		go func() {
+			_, err := (Materializer{}).Materialize(t.Context(), request)
+			results <- err
+		}()
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	firstPath := filepath.Join(first.Registration.Builder.Path, vendorPath)
+	secondPath := filepath.Join(second.Registration.Builder.Path, vendorPath)
+	assertFile(t, firstPath, payload)
+	assertFile(t, secondPath, payload)
+	write(t, firstPath, []byte("edited by build"))
+	assertFile(t, cache, payload)
+	assertFile(t, secondPath, payload)
 }
 
 func TestPreserveModifiedStagedPath(t *testing.T) {
@@ -176,7 +217,7 @@ func TestCancellationDuringMaterialization(t *testing.T) {
 	dir := filepath.Join(request.Registration.Builder.Path, "Vendor")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	ctx = cancelDuringCopy{Context: ctx, cancel: cancel, dir: dir}
+	ctx = duringCopy{Context: ctx, onWrite: cancel, dir: dir}
 	if _, err := (Materializer{}).Materialize(ctx, request); err != context.Canceled {
 		t.Fatalf("mid-copy cancellation returned %v", err)
 	}
@@ -184,18 +225,36 @@ func TestCancellationDuringMaterialization(t *testing.T) {
 	assertNoTemporaryFiles(t, dir)
 }
 
-// Cancel only after at least one chunk of the verified copy was written.
-type cancelDuringCopy struct {
-	context.Context
-	cancel context.CancelFunc
-	dir    string
+func TestRecheckPointerAfterCopy(t *testing.T) {
+	payload := bytes.Repeat([]byte("offline data\n"), 16384)
+	raw := pointerFor(payload)
+	request := stagedRepo(t, map[string][]byte{vendorPath: raw})
+	seedCache(t, request, "lfs", raw, payload)
+	name := filepath.Join(request.Registration.Builder.Path, vendorPath)
+	modified := bytes.Repeat([]byte{'x'}, len(raw))
+	var once sync.Once
+	ctx := duringCopy{Context: t.Context(), dir: filepath.Dir(name), onWrite: func() {
+		once.Do(func() { write(t, name, modified) })
+	}}
+	if _, err := (Materializer{}).Materialize(ctx, request); err == nil {
+		t.Fatal("materialization overwrote a file modified during the copy")
+	}
+	assertFile(t, name, modified)
+	assertNoTemporaryFiles(t, filepath.Dir(name))
 }
 
-func (c cancelDuringCopy) Err() error {
+// Invoke onWrite only after at least one chunk of the copy was written.
+type duringCopy struct {
+	context.Context
+	onWrite func()
+	dir     string
+}
+
+func (c duringCopy) Err() error {
 	matches, _ := filepath.Glob(filepath.Join(c.dir, ".xq-lfs-*"))
 	for _, name := range matches {
 		if info, err := os.Stat(name); err == nil && info.Size() > 0 {
-			c.cancel()
+			c.onWrite()
 		}
 	}
 	return c.Context.Err()
@@ -256,7 +315,7 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-func stagedRepo(t *testing.T, files map[string][]byte) ports.AssetRequest {
+func stagedRepo(t testing.TB, files map[string][]byte) ports.AssetRequest {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "no-global-config"))
@@ -283,7 +342,7 @@ func stagedRepo(t *testing.T, files map[string][]byte) ports.AssetRequest {
 	}
 }
 
-func runGit(t *testing.T, dir string, args ...string) string {
+func runGit(t testing.TB, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
@@ -357,7 +416,7 @@ func read(t *testing.T, name string) []byte {
 	return data
 }
 
-func write(t *testing.T, name string, data []byte) {
+func write(t testing.TB, name string, data []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 		t.Fatal(err)
