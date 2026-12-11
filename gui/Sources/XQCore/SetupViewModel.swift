@@ -48,50 +48,117 @@ public enum SetupActivity: Equatable, Sendable {
     case checkingQueue
     case settingUpQueue
     case installing(AgentClient)
+    case settingUpTerminal
 }
 
-/// State and actions behind the setup pages. Each CLI action is a method the UI
-/// ties to its own explicitly labelled button. Navigation methods only change
-/// `page`.
+/// One thing the confirmation will do.
+public struct PlannedAction: Identifiable, Equatable, Sendable {
+    public enum Kind: Equatable, Sendable { case queue, agent(AgentClient), terminal }
+    public var kind: Kind
+    public var title: String
+    public var details: [String]
+    public var id: String {
+        switch kind {
+        case .queue: "queue"
+        case .agent(let client): "agent-\(client.rawValue)"
+        case .terminal: "terminal"
+        }
+    }
+}
+
+/// State and actions behind the setup pages. Navigation only changes `page`.
+/// Nothing is registered, installed or written until `confirm()`, which the UI
+/// ties to the single explicit confirmation button.
 @MainActor
 @Observable
 public final class SetupViewModel {
-    public var cliPath: String
+    /// The executable the GUI runs. The default is the app's bundled xq.
+    public private(set) var cliPath: String
+    public private(set) var cliSource: CLISource
+    public private(set) var cliNotice: String?
     public var repositoryPath: String { didSet { if repositoryPath != oldValue { repositoryChanged() } } }
 
-    public private(set) var page: SetupPage = .locations
+    public private(set) var page: SetupPage = .choose
     public private(set) var detected: [DetectedClient] = []
     public var selectedClients: Set<AgentClient> = []
+    /// Advanced: register the main worktree itself instead of a dedicated builder.
+    public var useMainWorktree = false
+    /// Offer the Terminal command. On by default when there is something to install.
+    public var installTerminalCommand = true
     public private(set) var scope: WorktreeScope?
     public private(set) var registration: QueueRegistration = .unknown
+    public private(set) var terminalStatus: TerminalCommandStatus
     public private(set) var activity: SetupActivity?
     public private(set) var queueSetupMessage: String?
     public private(set) var queueSetupError: String?
     public private(set) var outcomes: [AgentClient: InstallOutcome] = [:]
+    public private(set) var terminalOutcome: TerminalCommandOutcome?
+    /// True once a confirmation has run in this session.
+    public private(set) var hasRun = false
     /// Order the clients were last installed in, for stable display.
     public var finishedOutcomes: [InstallOutcome] { AgentClient.allCases.compactMap { outcomes[$0] } }
 
     public var swipe = SwipeRecognizer()
+    /// Called after a confirmed setup, so the window can adopt the new settings
+    /// and refresh the queue without waiting for the sheet to close.
+    public var onApplied: (@MainActor (GUISettings) -> Void)?
 
     private let locator: ExecutableLocator
     private let runnerFactory: @Sendable () -> any CommandRunning
+    private let terminal: TerminalCommandInstaller
+    private let bundled: URL?
 
     public init(
         settings: GUISettings,
         locator: ExecutableLocator = ExecutableLocator(),
-        runner: @escaping @Sendable () -> any CommandRunning = { ProcessCommandRunner() }
+        runner: @escaping @Sendable () -> any CommandRunning = { ProcessCommandRunner() },
+        terminal: TerminalCommandInstaller? = nil,
+        bundled: URL? = BundledCLI.locate()
     ) {
         self.locator = locator
         self.runnerFactory = runner
-        self.cliPath = settings.cliPath.isEmpty ? (locator.findXQ()?.path ?? "") : settings.cliPath
-        self.repositoryPath = settings.repositoryPath
+        self.bundled = bundled
+        let installer = terminal ?? TerminalCommandInstaller(
+            home: URL(fileURLWithPath: locator.home, isDirectory: true), source: bundled,
+            environment: locator.environment, runner: runner())
+        self.terminal = installer
+        var settings = settings
+        if settings.cliPath.isEmpty { settings.useDefaultCLI(bundled: bundled) }
+        cliPath = settings.cliPath; cliSource = settings.cliSource; cliNotice = settings.cliNotice
+        repositoryPath = settings.repositoryPath
+        terminalStatus = installer.inspect()
+        installTerminalCommand = !terminalStatus.isCurrent && terminalStatus.canRepair
         scope = WorktreeScope.resolve(repositoryPath)
         redetectClients()
     }
 
-    public var settings: GUISettings { GUISettings(cliPath: cliPath, repositoryPath: repositoryPath) }
-    public var isBusy: Bool { activity != nil }
+    public var settings: GUISettings {
+        GUISettings(cliPath: cliPath, repositoryPath: repositoryPath, cliSource: cliSource, cliNotice: cliNotice)
+    }
+    public var isBusy: Bool { activity != nil || isConfirming }
+    /// A confirmed setup is in progress, including the gaps between its steps.
+    public private(set) var isConfirming = false
     public var canRunCLI: Bool { settings.isComplete }
+
+    // MARK: Advanced executable
+
+    /// Chooses an executable explicitly. An empty path goes back to the default.
+    public func useCustomCLI(_ path: String) {
+        var updated = settings
+        updated.useCustomCLI(path, bundled: bundled)
+        apply(updated)
+    }
+
+    public func useBundledCLI() {
+        var updated = settings
+        updated.useDefaultCLI(bundled: bundled)
+        apply(updated)
+    }
+
+    private func apply(_ updated: GUISettings) {
+        cliPath = updated.cliPath; cliSource = updated.cliSource; cliNotice = updated.cliNotice
+        registration = .unknown
+    }
 
     // MARK: Navigation (never runs the CLI)
 
@@ -129,6 +196,57 @@ public final class SetupViewModel {
         registration = .unknown
         queueSetupMessage = nil; queueSetupError = nil
         outcomes = [:]
+        terminalOutcome = nil
+        hasRun = false
+    }
+
+    /// Read-only: refreshes what the Terminal command looks like on disk.
+    public func refreshTerminalStatus() { terminalStatus = terminal.inspect() }
+
+    // MARK: Plan
+
+    private var terminalPlan: TerminalCommandPlan { terminal.plan(for: terminalStatus) }
+
+    /// What confirming will do, in the order it runs. Work that is already done
+    /// is left out.
+    public var plannedActions: [PlannedAction] {
+        var actions: [PlannedAction] = []
+        let root = scope?.root ?? repositoryPath
+        if case .unregistered = registration {
+            actions.append(PlannedAction(
+                kind: .queue,
+                title: useMainWorktree ? "Register this checkout as the builder" : "Create a dedicated builder",
+                details: [useMainWorktree
+                    ? "Jobs switch the branch of \(root). Edit it only when the queue says it is safe."
+                    : "A linked builder worktree under ~/.local/share/xcodequeue keeps your checkout free."]))
+        }
+        for client in AgentClient.allCases where selectedClients.contains(client) && outcomes[client]?.isSuccess != true {
+            actions.append(PlannedAction(
+                kind: .agent(client), title: "Add the XcodeQueue skill and hooks for \(client.displayName)",
+                details: ["Project files inside \(root) only. Global agent settings are not touched."]))
+        }
+        if installTerminalCommand {
+            let plan = terminalPlan
+            if !plan.isEmpty {
+                actions.append(PlannedAction(kind: .terminal, title: "Use xq in Terminal", details: plan.actions))
+            }
+        }
+        return actions
+    }
+
+    /// Reasons something chosen will not happen (for example an existing file).
+    public var plannedNotes: [String] { installTerminalCommand ? terminalPlan.notes : [] }
+
+    public var canConfirm: Bool {
+        canRunCLI && scope != nil && !isBusy && registrationIsKnown && !plannedActions.isEmpty
+    }
+
+    /// The queue was read, so the plan knows whether a builder is still needed.
+    private var registrationIsKnown: Bool {
+        switch registration {
+        case .registered, .unregistered: true
+        case .unknown, .checking, .unavailable: false
+        }
     }
 
     // MARK: Queue registration
@@ -138,32 +256,40 @@ public final class SetupViewModel {
     /// Read-only: `xq status --json`.
     public func checkQueue() async {
         guard canRunCLI else { registration = .unknown; return }
+        let before = activity
+        let repository = repositoryPath
         activity = .checkingQueue
         registration = .checking
-        defer { activity = nil }
+        defer { activity = before }
+        let result: QueueRegistration
         do {
-            registration = .registered(try await client().queueStatus().builder.mode)
+            result = .registered(try await client().queueStatus().builder.mode)
         } catch XQError.commandFailed(_, _, let stderr) where stderr.contains("xq init") {
-            registration = .unregistered
+            result = .unregistered
         } catch {
-            registration = .unavailable((error as? XQError)?.errorDescription ?? error.localizedDescription)
+            result = .unavailable((error as? XQError)?.errorDescription ?? error.localizedDescription)
         }
+        // The folder changed while xq was answering: that answer is for another repository.
+        if repository == repositoryPath { registration = result }
     }
 
     /// Runs `xq init` (dedicated builder) or `xq init --use-main-worktree`.
-    /// Only ever called from the explicit queue-setup buttons.
     public func setUpQueue(useMainWorktree: Bool = false) async {
         guard canRunCLI, !isBusy else { return }
+        await runQueueSetup(useMainWorktree: useMainWorktree)
+        await checkQueue()
+    }
+
+    private func runQueueSetup(useMainWorktree: Bool) async {
         activity = .settingUpQueue
         queueSetupMessage = nil; queueSetupError = nil
+        defer { activity = nil }
         do {
             let result = try await client().initialize(useMainWorktree: useMainWorktree)
             queueSetupMessage = result.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
             queueSetupError = (error as? XQError)?.errorDescription ?? error.localizedDescription
         }
-        activity = nil
-        await checkQueue()
     }
 
     // MARK: Agent installation
@@ -190,5 +316,33 @@ public final class SetupViewModel {
         } catch {
             outcomes[target] = .notRun(target, message: (error as? XQError)?.errorDescription ?? error.localizedDescription)
         }
+    }
+
+    // MARK: Confirmed setup
+
+    /// Runs everything in `plannedActions`: the queue, each chosen client, then the
+    /// Terminal command. Each step is independent, so one failure never hides
+    /// another's result. Afterwards the queue, Terminal command and results are
+    /// read again. Only the confirmation button calls this.
+    public func confirm() async {
+        guard canConfirm else { return }
+        isConfirming = true
+        defer { isConfirming = false }
+        let planned = plannedActions
+        let runsQueue = planned.contains { $0.kind == .queue }
+        let clients = AgentClient.allCases.filter { client in planned.contains { $0.kind == .agent(client) } }
+        let runsTerminal = planned.contains { $0.kind == .terminal }
+
+        if runsQueue { await runQueueSetup(useMainWorktree: useMainWorktree) }
+        for client in clients { await runInstall(client) }
+        if runsTerminal {
+            activity = .settingUpTerminal
+            terminalOutcome = await terminal.apply()
+            activity = nil
+        }
+        hasRun = true
+        refreshTerminalStatus()
+        await checkQueue()
+        onApplied?(settings)
     }
 }

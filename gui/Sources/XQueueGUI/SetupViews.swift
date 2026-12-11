@@ -2,18 +2,24 @@ import AppKit
 import SwiftUI
 import XQCore
 
-/// First-run and reopenable setup: locations, queue registration, agent
-/// installation. Paging (buttons, page dots or a horizontal swipe) only changes
-/// the page. Registering a builder or installing integrations happens only from
-/// the explicitly labelled buttons on the Queue and Agents pages.
+/// First-run and reopenable setup in two pages: choose what to set up, then
+/// review it and confirm once. Paging (buttons, page dots or a horizontal swipe)
+/// only changes the page. Registering a builder, installing integrations and
+/// adding the Terminal command happen only from the confirmation button.
 struct SetupSheet: View {
     @State private var setup: SetupViewModel
     private let isFirstRun: Bool
     /// `settings` is nil when the user leaves without choosing to use them.
     private let finish: (GUISettings?) -> Void
 
-    init(settings: GUISettings, isFirstRun: Bool, finish: @escaping (GUISettings?) -> Void) {
-        _setup = State(initialValue: SetupViewModel(settings: settings))
+    init(
+        settings: GUISettings, isFirstRun: Bool,
+        applied: @escaping @MainActor (GUISettings) -> Void,
+        finish: @escaping (GUISettings?) -> Void
+    ) {
+        let model = SetupViewModel(settings: settings)
+        model.onApplied = applied
+        _setup = State(initialValue: model)
         self.isFirstRun = isFirstRun
         self.finish = finish
     }
@@ -24,9 +30,8 @@ struct SetupSheet: View {
             Divider()
             ZStack {
                 switch setup.page {
-                case .locations: LocationsPage(setup: setup)
-                case .queue: QueuePage(setup: setup)
-                case .agents: AgentsPage(setup: setup)
+                case .choose: ChoosePage(setup: setup)
+                case .review: ReviewPage(setup: setup)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -35,16 +40,24 @@ struct SetupSheet: View {
             Divider()
             footer
         }
-        .frame(width: 640, height: 560)
+        .frame(width: 600, height: 560)
         .background(SwipeCatcher(setup: setup))
         .animation(.easeInOut(duration: 0.2), value: setup.page)
         .interactiveDismissDisabled(setup.isBusy)
+        // Reading the queue is safe, so the review always knows whether a builder is still needed.
+        .task(id: "\(setup.repositoryPath)\n\(setup.cliPath)") {
+            guard setup.scope != nil, setup.canRunCLI else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { await setup.checkQueue() }
+        }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(isFirstRun ? "Welcome to XcodeQueue" : "Set up XcodeQueue").font(.title2.bold())
-            Text("Step \(setup.page.rawValue + 1) of \(SetupPage.allCases.count) · \(setup.page.title). Swipe sideways or use Back and Continue. Moving between pages changes nothing on disk.")
+            Text(setup.page == .choose
+                 ? "Pick a repository and what to connect. Nothing changes until you confirm."
+                 : "Check the changes, then confirm once. Swiping between pages changes nothing.")
                 .font(.callout).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -53,12 +66,13 @@ struct SetupSheet: View {
 
     private var footer: some View {
         HStack {
-            Button(isFirstRun ? "Skip for Now" : "Close") { finish(nil) }
+            Button(isFirstRun && !setup.hasRun ? "Skip for Now" : "Close") { finish(nil) }
                 .disabled(setup.isBusy)
+                .accessibilityIdentifier("setup-close")
                 .help(isFirstRun ? "Leaves everything unchanged. Reopen setup later from the toolbar." : "Close without saving")
             Spacer()
             Button("Back") { setup.goBack() }
-                .disabled(!setup.canGoBack)
+                .disabled(!setup.canGoBack || setup.isBusy)
             HStack(spacing: 6) {
                 ForEach(SetupPage.allCases) { page in
                     Circle().fill(page == setup.page ? Color.accentColor : Color.secondary.opacity(0.35))
@@ -68,56 +82,122 @@ struct SetupSheet: View {
                         .accessibilityAddTraits(.isButton)
                 }
             }
-            if setup.isLastPage {
-                Button("Use These Settings") { finish(setup.settings.isComplete ? setup.settings : nil) }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(setup.isBusy || !setup.settings.isComplete)
-                    .help("Save the xq and repository locations and close")
-            } else {
+            if !setup.isLastPage {
                 Button("Continue") { setup.goForward() }.keyboardShortcut(.defaultAction)
+                    .disabled(setup.isBusy)
+                    .accessibilityIdentifier("setup-continue")
+            } else if setup.plannedActions.isEmpty {
+                Button("Done") { finish(setup.settings.isComplete ? setup.settings : nil) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(setup.isBusy)
+                    .accessibilityIdentifier("setup-done")
+            } else {
+                Button(setup.hasRun ? "Try Again" : "Set Up") { Task { await setup.confirm() } }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!setup.canConfirm)
+                    .accessibilityIdentifier("setup-confirm")
             }
         }
         .padding()
     }
 }
 
-// MARK: Pages
+// MARK: Choose
 
-private struct LocationsPage: View {
+private struct ChoosePage: View {
     let setup: SetupViewModel
 
     var body: some View {
         @Bindable var setup = setup
         Form {
-            Section("xq executable") {
-                PathField(title: "xq executable", path: $setup.cliPath, chooseFiles: true)
-                Text(setup.cliPath.isEmpty
-                     ? "xq was not found on PATH or in ~/.local/bin, /opt/homebrew/bin or /usr/local/bin. Choose it to continue."
-                     : "The app runs this program directly, without a shell.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             Section("Repository or worktree") {
-                PathField(title: "Repository or worktree", path: $setup.repositoryPath, chooseFiles: false)
-                ScopeSummary(scope: setup.scope, path: setup.repositoryPath)
+                PathField(title: "Repository or worktree", path: $setup.repositoryPath, chooseFiles: false, identifier: "setup-repository")
+                ScopeSummary(scope: setup.scope, path: setup.repositoryPath, compact: true)
+            }
+            Section {
+                ForEach(AgentClient.allCases) { client in
+                    Toggle(isOn: Binding(
+                        get: { setup.selectedClients.contains(client) },
+                        set: { if $0 { setup.selectedClients.insert(client) } else { setup.selectedClients.remove(client) } }
+                    )) {
+                        HStack {
+                            Text(client.displayName)
+                            if let detection = setup.detection(for: client) {
+                                Text("Detected").font(.caption).foregroundStyle(.secondary)
+                                    .help("Found at \(detection.path)")
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("setup-client-\(client.rawValue)")
+                }
+            } header: {
+                Text("Agents")
+            } footer: {
+                Text("Added inside this worktree only. Detected is a suggestion, not proof hooks are active.")
+            }
+            Section("Terminal") {
+                Toggle(isOn: $setup.installTerminalCommand) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Use xq in Terminal")
+                        TerminalStatusLine(status: setup.terminalStatus)
+                    }
+                }
+                .disabled(!setup.terminalStatus.canRepair)
+                .accessibilityIdentifier("setup-terminal")
+                .help("Lets you and your agents run xq from new Terminal windows. The app always uses its own copy.")
+            }
+            Section {
+                DisclosureGroup("Advanced") {
+                    ExecutableChooser(
+                        path: setup.cliPath, source: setup.cliSource, notice: setup.cliNotice,
+                        choose: { setup.useCustomCLI($0) }, useBundled: { setup.useBundledCLI() })
+                    Toggle("Register the main worktree instead of a dedicated builder", isOn: $setup.useMainWorktree)
+                    if setup.useMainWorktree {
+                        Text("Jobs switch the branch of the main checkout, so edit it only when the queue says it is safe.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
         .formStyle(.grouped)
     }
 }
 
+private struct TerminalStatusLine: View {
+    let status: TerminalCommandStatus
+
+    var body: some View {
+        switch status.command {
+        case .conflict:
+            Label(status.summary, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+        case .current:
+            Label(status.summary, systemImage: status.isCurrent ? "checkmark.circle.fill" : "exclamationmark.circle")
+                .font(.caption).foregroundStyle(status.isCurrent ? .green : .orange)
+        default:
+            Text(status.summary).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
 private struct ScopeSummary: View {
     let scope: WorktreeScope?
     let path: String
+    /// The chosen path is already on screen, so show only what is detected about it.
+    var compact = false
 
     var body: some View {
         if let scope {
             VStack(alignment: .leading, spacing: 2) {
-                Label(scope.root, systemImage: scope.kind == .mainWorktree ? "folder" : "folder.badge.gearshape")
-                    .font(.callout.monospaced()).textSelection(.enabled)
+                if !compact {
+                    Label(scope.root, systemImage: scope.kind == .mainWorktree ? "folder" : "folder.badge.gearshape")
+                        .font(.callout.monospaced()).textSelection(.enabled)
+                }
                 Text(scope.kind == .mainWorktree ? "Main worktree" : "Linked worktree")
                     .font(.caption).foregroundStyle(.secondary)
                 if scope.isSubfolder {
-                    Text("You chose a folder inside this worktree. Setup and installation apply to the worktree root.")
+                    Text("You chose a folder inside this worktree. Setup applies to the worktree root.")
                         .font(.caption).foregroundStyle(.orange)
                 }
             }
@@ -131,148 +211,147 @@ private struct ScopeSummary: View {
     }
 }
 
-private struct QueuePage: View {
-    let setup: SetupViewModel
-    @State private var confirming: Bool?   // nil none, false dedicated, true main
+// MARK: Review and results
 
-    var body: some View {
-        Form {
-            Section("Worktree") { ScopeSummary(scope: setup.scope, path: setup.repositoryPath) }
-            Section("Queue status") {
-                HStack {
-                    registrationLabel
-                    Spacer()
-                    Button("Check Status") { Task { await setup.checkQueue() } }
-                        .disabled(!setup.canRunCLI || setup.isBusy)
-                        .help("Reads the queue with xq status. Changes nothing")
-                }
-            }
-            Section {
-                Button("Set Up Queue with a Dedicated Builder…") { confirming = false }
-                    .disabled(!setup.canRunCLI || setup.isBusy || isRegistered)
-                DisclosureGroup("Use the main worktree instead") {
-                    Text("Registers this checkout itself as the builder. Jobs switch its branch, so edit it only when the queue says it is safe.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button("Register the Main Worktree…") { confirming = true }
-                        .disabled(!setup.canRunCLI || setup.isBusy || isRegistered)
-                }
-                if let message = setup.queueSetupMessage, !message.isEmpty {
-                    Text(message).font(.caption.monospaced()).textSelection(.enabled)
-                }
-                if let error = setup.queueSetupError {
-                    Text(error).foregroundStyle(.red).textSelection(.enabled)
-                }
-            } header: {
-                Text("Register a builder")
-            } footer: {
-                Text("Nothing is registered unless you choose one of these buttons. Agent integration is a separate step on the next page.")
-            }
-        }
-        .formStyle(.grouped)
-        .confirmationDialog(
-            confirming == true ? "Register the main worktree as the builder?" : "Create a dedicated builder?",
-            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
-            titleVisibility: .visible
-        ) {
-            let main = confirming == true
-            Button(main ? "Run xq init --use-main-worktree" : "Run xq init") {
-                confirming = nil
-                Task { await setup.setUpQueue(useMainWorktree: main) }
-            }
-            Button("Cancel", role: .cancel) { confirming = nil }
-        } message: {
-            Text(confirming == true
-                 ? "xq registers \(setup.scope?.root ?? setup.repositoryPath) itself as the builder."
-                 : "xq creates a linked builder worktree under ~/.local/share/xcodequeue for \(setup.scope?.root ?? setup.repositoryPath).")
-        }
-    }
-
-    private var isRegistered: Bool {
-        if case .registered = setup.registration { return true }
-        return false
-    }
-
-    @ViewBuilder private var registrationLabel: some View {
-        switch setup.registration {
-        case .unknown: Label("Not checked yet", systemImage: "questionmark.circle").foregroundStyle(.secondary)
-        case .checking: ProgressView().controlSize(.small)
-        case .registered(let mode):
-            Label(mode == .mainWorktree ? "Registered (main worktree)" : "Registered (dedicated builder)",
-                  systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-        case .unregistered:
-            Label("This repository has no builder yet", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
-        case .unavailable(let message):
-            Label(message, systemImage: "xmark.octagon").foregroundStyle(.red).textSelection(.enabled)
-        }
-    }
-}
-
-private struct AgentsPage: View {
+private struct ReviewPage: View {
     let setup: SetupViewModel
 
     var body: some View {
-        @Bindable var setup = setup
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                GroupBox("Install into") {
+                GroupBox("Worktree") {
                     ScopeSummary(scope: setup.scope, path: setup.repositoryPath)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text("Installs the shared skill and project hooks inside this worktree only. Global agent configuration is never edited. A detected client is only a suggestion. It does not prove the hooks are active.")
-                    .font(.caption).foregroundStyle(.secondary)
-                ForEach(AgentClient.allCases) { client in
-                    ClientRow(setup: setup, client: client)
+                QueueLine(setup: setup)
+                let actions = setup.plannedActions
+                if !actions.isEmpty {
+                    GroupBox(setup.hasRun ? "Still to do" : "Confirming will") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(actions) { action in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Label(action.title, systemImage: icon(for: action.kind)).font(.headline)
+                                    ForEach(action.details, id: \.self) { detail in
+                                        Text(detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                            .padding(.leading, 26)
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else if !setup.hasRun {
+                    Text(setup.registration == .checking || setup.registration == .unknown
+                         ? "Reading the queue…" : "Everything chosen is already set up.")
+                        .foregroundStyle(.secondary)
                 }
-                HStack {
-                    Button("Detect Again") { setup.redetectClients() }
-                        .help("Looks for the programs on disk. Runs nothing")
-                    Spacer()
-                    Button(installLabel) { Task { await setup.installSelected() } }
-                        .disabled(setup.selectedClients.isEmpty || !setup.canRunCLI || setup.isBusy)
-                        .buttonStyle(.borderedProminent)
+                ForEach(setup.plannedNotes, id: \.self) { note in
+                    Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.orange)
+                        .textSelection(.enabled)
                 }
+                if let activity = setup.activity, activity != .checkingQueue {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text(progress(activity)) }
+                }
+                if setup.hasRun { Results(setup: setup) }
             }
             .padding()
         }
     }
 
-    private var installLabel: String {
-        let n = setup.selectedClients.count
-        return n == 1 ? "Install for 1 Client" : "Install for \(n) Clients"
+    private func icon(for kind: PlannedAction.Kind) -> String {
+        switch kind {
+        case .queue: "tray.full"
+        case .agent: "sparkles"
+        case .terminal: "terminal"
+        }
+    }
+
+    private func progress(_ activity: SetupActivity) -> String {
+        switch activity {
+        case .checkingQueue: "Reading the queue…"
+        case .settingUpQueue: "Creating the builder…"
+        case .installing(let client): "Adding \(client.displayName) integration…"
+        case .settingUpTerminal: "Setting up the Terminal command…"
+        }
     }
 }
 
-private struct ClientRow: View {
+private struct QueueLine: View {
     let setup: SetupViewModel
-    let client: AgentClient
 
     var body: some View {
-        let detection = setup.detection(for: client)
-        let outcome = setup.outcomes[client]
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Toggle(isOn: Binding(
-                    get: { setup.selectedClients.contains(client) },
-                    set: { if $0 { setup.selectedClients.insert(client) } else { setup.selectedClients.remove(client) } }
-                )) {
-                    VStack(alignment: .leading) {
-                        Text(client.displayName).font(.headline)
-                        if let detection {
-                            Text("Found \(detection.path)").font(.caption.monospaced())
-                                .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                        } else {
-                            Text("Not found. You can still install its integration.").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Spacer()
-                if case .installing(let c)? = setup.activity, c == client { ProgressView().controlSize(.small) }
-                Button(outcome == nil ? "Install" : "Run Again") { Task { await setup.install(client) } }
-                    .disabled(!setup.canRunCLI || setup.isBusy)
+        HStack {
+            switch setup.registration {
+            case .unknown: Label("Queue not read yet", systemImage: "questionmark.circle").foregroundStyle(.secondary)
+            case .checking: ProgressView().controlSize(.small)
+            case .registered(let mode):
+                Label(mode == .mainWorktree ? "Queue ready (main worktree)" : "Queue ready (dedicated builder)",
+                      systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            case .unregistered:
+                Label("This repository has no builder yet", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+            case .unavailable(let message):
+                Label(message, systemImage: "xmark.octagon").foregroundStyle(.red).textSelection(.enabled)
             }
-            if let outcome { OutcomeView(outcome: outcome) }
+            Spacer()
+            Button("Refresh") { Task { await setup.checkQueue() } }
+                .disabled(!setup.canRunCLI || setup.isBusy)
+                .help("Reads the queue with xq status. Changes nothing")
         }
+    }
+}
+
+private struct Results: View {
+    let setup: SetupViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Results").font(.headline)
+            if let error = setup.queueSetupError {
+                Label("Builder: \(error)", systemImage: "xmark.octagon.fill").foregroundStyle(.red).textSelection(.enabled)
+            } else if let message = setup.queueSetupMessage, !message.isEmpty {
+                Label("Builder created", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                Text(message).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            ForEach(setup.finishedOutcomes, id: \.client) { outcome in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(outcome.client.displayName).font(.subheadline.bold())
+                    OutcomeView(outcome: outcome)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.5)))
+            }
+            if let terminal = setup.terminalOutcome { TerminalOutcomeView(outcome: terminal) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("setup-results")
+    }
+}
+
+private struct TerminalOutcomeView: View {
+    let outcome: TerminalCommandOutcome
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Terminal").font(.subheadline.bold())
+            if outcome.isSuccess {
+                Label(outcome.changed.isEmpty ? "Already set up. Nothing changed." : "Set up. Open a new Terminal window to use xq.",
+                      systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else if let conflict = outcome.conflict {
+                Label("Left unchanged. \(conflict)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            ForEach(outcome.errors, id: \.self) { Label($0, systemImage: "xmark.octagon.fill").foregroundStyle(.red) }
+            ForEach(outcome.changed, id: \.self) { Text("＋ \($0)").font(.caption.monospaced()) }
+            ForEach(outcome.unchanged, id: \.self) { Text("＝ \($0)").font(.caption.monospaced()).foregroundStyle(.secondary) }
+            ForEach(outcome.warnings, id: \.self) { Label($0, systemImage: "info.circle").font(.caption).foregroundStyle(.orange) }
+            if !outcome.isSuccess {
+                Text("The app keeps using its own xq. Fix the issue and try again, or use the Terminal command section in Settings.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .textSelection(.enabled)
         .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.5)))
     }
 }

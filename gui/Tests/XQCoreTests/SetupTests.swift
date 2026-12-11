@@ -161,7 +161,7 @@ private struct Sandbox {
         #expect(setup.outcomes[.codex]?.state == .failed)
         #expect(setup.outcomes[.codex]?.stderr == "xq install: not a git worktree\n")
 
-        setup.cliPath = cli.directory.appendingPathComponent("missing").path
+        setup.useCustomCLI(cli.directory.appendingPathComponent("missing").path)
         await setup.install(.claude)
         guard case .notRun? = setup.outcomes[.claude]?.state else { Issue.record("expected notRun"); return }
     }
@@ -224,13 +224,12 @@ private struct Sandbox {
     @Test func pageNavigationNeverRunsTheCLI() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         let setup = SetupViewModel(settings: cli.settings, locator: try Sandbox().locator(path: nil))
-        #expect(setup.page == .locations && !setup.canGoBack)
-        setup.goForward(); #expect(setup.page == .queue)
-        setup.goForward(); #expect(setup.page == .agents && setup.isLastPage)
-        setup.goForward(); #expect(setup.page == .agents, "no page past the last")
-        setup.goBack(); setup.goBack(); setup.goBack()
-        #expect(setup.page == .locations)
-        setup.go(to: .agents)
+        #expect(setup.page == .choose && !setup.canGoBack)
+        setup.goForward(); #expect(setup.page == .review && setup.isLastPage)
+        setup.goForward(); #expect(setup.page == .review, "no page past the last")
+        setup.goBack(); setup.goBack()
+        #expect(setup.page == .choose)
+        setup.go(to: .review)
         for direction in [-1.0, 1.0, -1.0, 1.0] {
             setup.handleScroll(.init(fingerDeltaX: 120 * direction, phase: .began))
             setup.handleScroll(.init(fingerDeltaX: 0, phase: .ended))
@@ -243,10 +242,10 @@ private struct Sandbox {
     @Test func swipeMovesPagesInBothDirections() {
         let setup = SetupViewModel(settings: GUISettings(cliPath: "/x", repositoryPath: "/y"), locator: ExecutableLocator(environment: [:], home: "/nonexistent"))
         #expect(setup.handleScroll(.init(fingerDeltaX: -100, phase: .began)))   // fingers left -> next
-        #expect(setup.page == .queue)
+        #expect(setup.page == .review)
         _ = setup.handleScroll(.init(fingerDeltaX: 0, phase: .ended))
         _ = setup.handleScroll(.init(fingerDeltaX: 100, phase: .began))          // fingers right -> back
-        #expect(setup.page == .locations)
+        #expect(setup.page == .choose)
     }
 
     // MARK: Swipe recognizer
@@ -317,6 +316,7 @@ private struct Sandbox {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         let setup = SetupViewModel(settings: cli.settings, locator: try Sandbox().locator(path: nil))
         setup.goForward(); setup.goForward()
+        setup.refreshTerminalStatus()
         setup.redetectClients()
         await Task.yield()
         #expect(cli.calls().isEmpty)

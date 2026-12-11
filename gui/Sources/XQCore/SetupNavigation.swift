@@ -1,13 +1,12 @@
 import Foundation
 
 public enum SetupPage: Int, CaseIterable, Identifiable, Sendable {
-    case locations, queue, agents
+    case choose, review
     public var id: Int { rawValue }
     public var title: String {
         switch self {
-        case .locations: "Locations"
-        case .queue: "Queue"
-        case .agents: "Agents"
+        case .choose: "Choose"
+        case .review: "Review"
         }
     }
 }

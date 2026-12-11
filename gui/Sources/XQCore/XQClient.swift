@@ -51,7 +51,7 @@ public enum XQError: Error, Equatable, Sendable, LocalizedError {
         case .notConfigured:
             "Choose a repository and the xq executable to get started."
         case .executableUnavailable(let p):
-            "The xq executable was not found or is not executable at \(p). Build or install xq, or choose its location in Settings."
+            "The xq executable was not found or is not executable at \(p). Reinstall the app, or choose another xq under Advanced in Settings."
         case .repositoryUnavailable(let p):
             "The repository folder \(p) is unavailable. Check that it exists and is mounted."
         case .launchFailed(let m): "Could not launch xq: \(m)"

@@ -1,0 +1,70 @@
+import Foundation
+import Observation
+
+/// App-wide view of the Terminal command. Reading is automatic (launch, after
+/// setup, when settings open); changing anything is only ever the explicit
+/// install or restore action.
+@MainActor
+@Observable
+public final class TerminalCommandModel {
+    public private(set) var status: TerminalCommandStatus
+    public private(set) var isWorking = false
+    public private(set) var lastOutcome: TerminalCommandOutcome?
+    private let installer: TerminalCommandInstaller
+
+    public init(installer: TerminalCommandInstaller = TerminalCommandInstaller()) {
+        self.installer = installer
+        status = installer.inspect()
+    }
+
+    /// Read-only.
+    public func refresh() {
+        guard !isWorking else { return }
+        status = installer.inspect()
+    }
+
+    /// Shown in the main window only when XcodeQueue set the command up earlier
+    /// and it has since disappeared, gone stale or lost its PATH entry.
+    public var needsRestore: Bool { status.needsRestore }
+
+    public var actionTitle: String {
+        switch status.command {
+        case .notInstalled: "Install Terminal Command"
+        case .outdated: "Update Terminal Command"
+        case .current:
+            if case .notConfigured = status.path { "Restore Terminal Command" } else { "Reinstall Terminal Command" }
+        case .missing: "Restore Terminal Command"
+        case .conflict, .sourceUnavailable: "Install Terminal Command"
+        }
+    }
+
+    public var summary: String { status.summary }
+
+    public func install() async {
+        guard !isWorking else { return }
+        isWorking = true
+        lastOutcome = await installer.apply()
+        status = installer.inspect()
+        isWorking = false
+    }
+}
+
+extension TerminalCommandStatus {
+    /// One plain sentence about the Terminal command, without exposing paths
+    /// except where an existing file is the problem.
+    public var summary: String {
+        switch command {
+        case .sourceUnavailable: return "This copy of the app has no xq to install."
+        case .notInstalled: return "Not set up yet. Terminal windows cannot run xq."
+        case .missing: return "The Terminal command was removed. The app keeps working with its own xq."
+        case .outdated: return "The Terminal command is older than the xq in this app."
+        case .conflict(let reason): return reason
+        case .current:
+            switch path {
+            case .configured: return "Set up. New Terminal windows can run xq."
+            case .notConfigured: return "Installed, but new Terminal windows do not have it on PATH yet."
+            case .unsupportedShell(let name): return "Installed. \(name) needs ~/.local/bin added to PATH manually."
+            }
+        }
+    }
+}

@@ -3,11 +3,13 @@ import XQCore
 
 struct ContentView: View {
     @Bindable var model: QueueViewModel
+    let terminal: TerminalCommandModel
     @State private var showingSettings = false
     @State private var setupPresentation: SetupPresentation?
 
     var body: some View {
         VStack(spacing: 0) {
+            if terminal.needsRestore { TerminalBanner(terminal: terminal) }
             if let error = model.connectionError {
                 DiagnosticBanner(
                     error: error, hasStale: model.snapshot != nil,
@@ -51,6 +53,7 @@ struct ContentView: View {
             }
         }
         .task {
+            terminal.refresh()
             // Only an unconfigured launch is offered setup. Launches that inject
             // the CLI or repository, saved settings and running jobs never are.
             if OnboardingPreference.shouldPresentFirstRun(
@@ -59,16 +62,24 @@ struct ContentView: View {
             }
         }
         .sheet(item: $setupPresentation) { presentation in
-            SetupSheet(settings: model.settings, isFirstRun: presentation.isFirstRun) { chosen in
+            SetupSheet(settings: model.settings, isFirstRun: presentation.isFirstRun) { applied in
+                // A confirmed setup takes effect at once: remember the choices and
+                // read the queue again while the results are still on screen.
+                OnboardingPreference.markDismissed()
+                applied.save()
+                model.updateSettings(applied)
+                terminal.refresh()
+            } finish: { chosen in
                 OnboardingPreference.markDismissed()
                 if let chosen {
                     chosen.save()
                     model.updateSettings(chosen)
                 }
+                terminal.refresh()
                 setupPresentation = nil
             }
         }
-        .sheet(isPresented: $showingSettings) { SettingsView(model: model) }
+        .sheet(isPresented: $showingSettings) { SettingsView(model: model, terminal: terminal) }
         .sheet(isPresented: cleanupSheetBinding) { CleanupSheet(model: model) }
         .confirmationDialog(confirmTitle, isPresented: confirmBinding, titleVisibility: .visible) {
             switch model.pendingConfirmation {
@@ -136,6 +147,7 @@ struct ControlsToolbar: ToolbarContent {
                 Button("Clean Builder…") { Task { await model.previewCleanup() } }
                     .disabled(model.isMainWorktree || model.status == nil)
             } label: { Label("More", systemImage: "ellipsis.circle") }
+            .accessibilityIdentifier("more-menu")
             Button { Task { await model.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                 .disabled(model.isRefreshing)
             Button { showingSettings = true } label: { Label("Settings", systemImage: "gearshape") }
@@ -162,6 +174,32 @@ struct DiagnosticBanner: View {
             Spacer()
             if let openSetup { Button("Set Up…", action: openSetup) }
             Button("Settings…", action: openSettings)
+        }
+        .padding(10)
+        .background(.orange.opacity(0.15))
+    }
+}
+
+/// Shown only when XcodeQueue set the Terminal command up earlier and it has
+/// since been deleted, gone stale or lost its PATH entry. The app is unaffected.
+struct TerminalBanner: View {
+    let terminal: TerminalCommandModel
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "terminal").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(terminal.summary)
+                Text("This app keeps working with its own xq.").font(.caption).foregroundStyle(.secondary)
+                if let outcome = terminal.lastOutcome, !outcome.isSuccess {
+                    Text((outcome.errors + [outcome.conflict].compactMap { $0 }).joined(separator: " "))
+                        .font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                }
+            }
+            Spacer()
+            Button(terminal.actionTitle) { Task { await terminal.install() } }
+                .disabled(terminal.isWorking)
+                .accessibilityIdentifier("terminal-restore")
         }
         .padding(10)
         .background(.orange.opacity(0.15))

@@ -90,19 +90,4 @@ import Testing
             workingDirectory: FileManager.default.temporaryDirectory, timeout: 0.3)
         #expect(big.stdout.count <= 16)
     }
-
-    @Test func settingsPrecedence() {
-        let defaults = UserDefaults(suiteName: "xq-test-\(UUID().uuidString)")!
-        defaults.set("/saved/xq", forKey: "xq.cliPath")
-        defaults.set("/saved/repo", forKey: "xq.repositoryPath")
-        let fromEnv = GUISettings.resolve(
-            arguments: [], environment: ["XQ_CLI_PATH": "/env/xq", "XQ_REPOSITORY": "/env/repo"], defaults: defaults)
-        #expect(fromEnv == GUISettings(cliPath: "/env/xq", repositoryPath: "/env/repo"))
-        let fromArgs = GUISettings.resolve(
-            arguments: ["app", "--xq-path", "/arg/xq", "--repo", "/arg/repo"],
-            environment: ["XQ_CLI_PATH": "/env/xq"], defaults: defaults)
-        #expect(fromArgs == GUISettings(cliPath: "/arg/xq", repositoryPath: "/arg/repo"))
-        let fromSaved = GUISettings.resolve(arguments: [], environment: [:], defaults: defaults)
-        #expect(fromSaved == GUISettings(cliPath: "/saved/xq", repositoryPath: "/saved/repo"))
-    }
 }

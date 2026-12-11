@@ -15,10 +15,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct XQueueApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = QueueViewModel(settings: .resolve())
+    @State private var terminal = TerminalCommandModel()
 
     var body: some Scene {
         WindowGroup("XcodeQueue") {
-            ContentView(model: model)
+            ContentView(model: model, terminal: terminal)
                 .frame(minWidth: 860, minHeight: 540)
                 .task { model.startPolling() }
         }
