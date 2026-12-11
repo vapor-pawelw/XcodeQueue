@@ -114,7 +114,8 @@ struct JobDetail: View {
                 }
                 Divider()
                 Text("Captured output").font(.headline)
-                LogView(text: model.logText, error: model.logError)
+                // Keyed by job so a newly selected job opens at its latest lines.
+                LogView(text: model.logText, error: model.logError).id(job.id)
             }
             .padding()
         }
@@ -166,6 +167,9 @@ struct LogView: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
+        // Open at the newest lines and keep following them as output grows.
+        // Scrolling up leaves the anchor, so intentional scrollback is kept.
+        .defaultScrollAnchor(.bottom)
         .padding(8)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
     }

@@ -46,8 +46,10 @@ struct ContentView: View {
             switch model.pendingConfirmation {
             case .abortAndPause?:
                 Button("Cancel Job and Pause", role: .destructive) { Task { await model.confirmAbortAndPause() } }
-            case .cancelActive?:
-                Button("Cancel Job", role: .destructive) { Task { await model.confirmCancelActive() } }
+            case .cancelActive(let jobID)?:
+                // `jobID` is captured here, while the dialog is presented. The
+                // binding clears pendingConfirmation before this Task runs.
+                Button("Cancel Job", role: .destructive) { Task { await model.confirmCancelActive(jobID: jobID) } }
             case nil: EmptyView()
             }
             Button("Keep Running", role: .cancel) { model.dismissConfirmation() }
