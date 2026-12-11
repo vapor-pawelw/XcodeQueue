@@ -12,6 +12,8 @@
 //	begin=LABEL       append "begin LABEL UNIXNANO" to the order log
 //	end=LABEL         append "end LABEL UNIXNANO" to the order log
 //	touch=PATH        create PATH
+//	edit=REL          modify a tracked file in the fixture worktree
+//	slot-output=TEXT  write TEXT to the same artifact name in each slot
 //	onsignal=PATH     on SIGINT or SIGTERM, create PATH and exit 130
 //	await=PATH        wait until PATH exists (at most two minutes, then exit 97)
 //	sleep=DURATION    sleep
@@ -38,12 +40,14 @@ import (
 )
 
 type record struct {
-	Argv  []string          `json:"argv"`
-	Cwd   string            `json:"cwd"`
-	PID   int               `json:"pid"`
-	PGID  int               `json:"pgid"`
-	JobID string            `json:"job_id"`
-	Reads map[string]string `json:"reads"`
+	Argv      []string          `json:"argv"`
+	Cwd       string            `json:"cwd"`
+	PID       int               `json:"pid"`
+	PGID      int               `json:"pgid"`
+	JobID     string            `json:"job_id"`
+	Reads     map[string]string `json:"reads"`
+	Slot      string            `json:"slot,omitempty"`
+	OutputDir string            `json:"output_dir,omitempty"`
 }
 
 type runResult struct {
@@ -61,7 +65,10 @@ func main() {
 		fail("getwd: %v", err)
 	}
 	pgid, _ := syscall.Getpgid(0)
-	rec := record{Argv: os.Args, Cwd: cwd, PID: os.Getpid(), PGID: pgid, JobID: os.Getenv("XQ_JOB_ID"), Reads: map[string]string{}}
+	rec := record{
+		Argv: os.Args, Cwd: cwd, PID: os.Getpid(), PGID: pgid, JobID: os.Getenv("XQ_JOB_ID"),
+		Slot: os.Getenv("XQ_BUILDER_SLOT"), OutputDir: os.Getenv("XQ_SLOT_OUTPUT_DIR"), Reads: map[string]string{},
+	}
 	var orderLog string
 	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
@@ -91,6 +98,13 @@ func main() {
 			f.Close()
 		case "touch":
 			writeAtomic(value, []byte(strconv.Itoa(os.Getpid())))
+		case "edit":
+			writeAtomic(value, []byte("fixture change\n"))
+		case "slot-output":
+			if rec.OutputDir == "" {
+				fail("slot output dir was not provided")
+			}
+			writeAtomic(filepath.Join(rec.OutputDir, "artifact"), []byte(value))
 		case "onsignal":
 			signals := make(chan os.Signal, 1)
 			signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)

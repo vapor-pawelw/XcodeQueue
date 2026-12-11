@@ -34,3 +34,63 @@ mode or for exclusive jobs. Cover independent failures, crash and restart,
 cancellation, global pause/resume, upgrade from existing state, maintenance and
 resource isolation. Use isolated repositories and compare one versus two slots
 with the same workload. Leave real project timing to the target Mac.
+
+## Implementation contract
+
+- `xq init --builder-pool` adds a second dedicated worktree. The original
+  registration and queue directory remain the same. Setup holds a global
+  maintenance lease and enables pool state in one store transaction after
+  verifying both checkouts. Setup retries use a durable creation marker and
+  verify the linked worktree's identity before reuse. An incomplete Git add
+  can require inspecting its directory and Git metadata before retrying.
+- The worker owns the repository lock for its whole lifetime. Each slot
+  keeps its own claim, restoration journal and block in the same versioned
+  state file. Git inherits a slot-specific checkout lock during mutations.
+  A restarted worker must reconcile both journals before it dispatches.
+- A failed preflight that cannot verify a slot requeues the job at its
+  original position, quarantines that slot and lets a healthy slot try it.
+  A checkout failure after an isolated job with verified quiescence leaves
+  the other slot available. Unverified process activity and blocks left by
+  exclusive jobs hold dispatch across the pool until recovery. Recovery
+  needs the repository worker lock. Pause and let unrelated active jobs
+  finish if you need to recover a blocked slot during a busy queue.
+- `--isolated` is part of request identity and requires pool mode. It is
+  a declaration by a trusted caller. Jobs must avoid shared write paths,
+  detached build services without verified quiescence, simulators and
+  physical devices, including indirect use through wrappers and scripts.
+  Set any tool-specific caches and output paths explicitly. Bazel daemon
+  supervision still uses the existing quiescence checks.
+- Queue and doctor JSON use schema v2 for pools. The summary builder mode
+  is `dedicated_pool`. The `builders` array gives each slot's path, output
+  directory, health, verification state and active job when present.
+  `active_job_ids` lists public job references in slot order when nonempty.
+  `dispatch_held` is true on a pool-wide recovery block. Schema v1 remains
+  the format for single-builder queues and individual job reports.
+
+## Target Mac benchmark
+
+Use the same committed macOS target and Xcode selection for both runs. Build
+an isolation-safe scheme with the command in the [README](../../README.md#run-parallel-builds).
+For a fair cold-cache comparison, put DerivedData and package checkouts
+under separate per-job directories in both modes. In the pool, use
+`$XQ_SLOT_OUTPUT_DIR/$XQ_JOB_ID`. For the single builder, give the wrapper a
+temporary output base on the same volume and append `$XQ_JOB_ID`.
+
+1. Register a disposable checkout with `xq init`. Pause it, submit two builds
+   without `--isolated`, and time `xq resume` followed by waiting for both
+   references. Save both `xq status JOB --json` results.
+2. Pause the idle queue and run `xq init --builder-pool`. While paused,
+   submit two builds of the same commit using `--isolated` and fresh
+   per-job outputs. Time resume through both completions and save the job
+   results again.
+3. Compare total wall time and each job's `started_at`, `exited_at` and
+   outcome. Confirm that the two command intervals overlap only in the pool
+   run. Repeat with equivalent cache conditions if staging or package
+   resolution dominates the result.
+
+The automated fixture comparison runs the same two held-duration commands
+through the composed CLI in separate temporary repositories.
+
+```sh
+go test ./tests/e2e -run '^TestBuilderPool' -v
+```

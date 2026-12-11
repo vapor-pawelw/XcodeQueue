@@ -99,6 +99,14 @@ type Store interface {
 	ClearBlock(ctx context.Context, blockToken string) error
 }
 
+// PoolStore contains the state transitions specific to a two-slot registration.
+type PoolStore interface {
+	AcquirePoolSetup(context.Context, model.MaintenanceLease) error
+	EnablePool(context.Context, model.Registration, string) error
+	ClaimSlot(context.Context, int, string, time.Time) (ClaimResult, error)
+	QuarantineSlot(context.Context, string, model.Diagnostic, time.Time) (model.Job, error)
+}
+
 type Admission struct {
 	Job     model.Job
 	Created bool

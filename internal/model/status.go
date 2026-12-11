@@ -7,7 +7,10 @@ import (
 
 // StatusSchemaVersion applies to public CLI status JSON, independently of the
 // version used by the state store.
-const StatusSchemaVersion = 1
+const (
+	StatusSchemaVersion     = 1
+	PoolStatusSchemaVersion = 2
+)
 
 // JobReference formats a durable admission sequence for CLI clients.
 func JobReference(sequence uint64) string {
@@ -27,13 +30,16 @@ func ActiveJobReference(snapshot QueueSnapshot) string {
 }
 
 type QueueStatus struct {
-	GuardedAbort  bool          `json:"guarded_abort,omitempty"`
-	SchemaVersion int           `json:"schema_version"`
-	Paused        bool          `json:"paused"`
-	Builder       BuilderStatus `json:"builder"`
-	ReadyToEdit   bool          `json:"ready_to_edit"`
-	ActiveJobID   string        `json:"active_job_id,omitempty"`
-	Jobs          []JobStatus   `json:"jobs"`
+	GuardedAbort  bool                `json:"guarded_abort,omitempty"`
+	SchemaVersion int                 `json:"schema_version"`
+	Paused        bool                `json:"paused"`
+	Builder       BuilderStatus       `json:"builder"`
+	ReadyToEdit   bool                `json:"ready_to_edit"`
+	ActiveJobID   string              `json:"active_job_id,omitempty"`
+	ActiveJobIDs  []string            `json:"active_job_ids,omitempty"`
+	Builders      []BuilderSlotStatus `json:"builders,omitempty"`
+	DispatchHeld  bool                `json:"dispatch_held,omitempty"`
+	Jobs          []JobStatus         `json:"jobs"`
 }
 
 type BuilderStatus struct {
@@ -41,6 +47,16 @@ type BuilderStatus struct {
 	Path        string        `json:"path"`
 	Health      BuilderHealth `json:"health"`
 	BlockReason *Diagnostic   `json:"block_reason,omitempty"`
+}
+
+type BuilderSlotStatus struct {
+	ID               string        `json:"id"`
+	Path             string        `json:"path"`
+	OutputDir        string        `json:"output_dir"`
+	Health           BuilderHealth `json:"health"`
+	CheckoutVerified bool          `json:"checkout_verified"`
+	ActiveJobID      string        `json:"active_job_id,omitempty"`
+	BlockReason      *Diagnostic   `json:"block_reason,omitempty"`
 }
 
 type SingleJobStatus struct {
@@ -52,6 +68,7 @@ type SingleJobStatus struct {
 // timestamps and elapsed times in seconds, with a fractional part when useful.
 type JobStatus struct {
 	ID               string            `json:"id"`
+	Isolated         bool              `json:"isolated,omitempty"`
 	Sequence         uint64            `json:"sequence"`
 	Phase            JobPhase          `json:"phase,omitempty"`
 	Outcome          JobOutcome        `json:"outcome,omitempty"`

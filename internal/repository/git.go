@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/ports"
 )
 
@@ -21,6 +22,7 @@ func git(ctx context.Context, dir, commonDir string, args ...string) ([]byte, er
 	}
 	cmd := exec.CommandContext(ctx, "git", append(options, args...)...)
 	cmd.Dir = dir
+	checkoutlock.Inherit(ctx, cmd)
 	for _, entry := range cmd.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {

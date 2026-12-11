@@ -34,6 +34,10 @@ var fixedEnv = []string{"NSUnbufferedIO=YES"}
 
 func buildEnv(base []string, extra []string, jobID string) []string {
 	allowed := func(name string) bool {
+		switch name {
+		case "XQ_BUILDER_SLOT", "XQ_BUILDER_ROOT", "XQ_SLOT_OUTPUT_DIR":
+			return false
+		}
 		return strings.HasPrefix(name, "LC_") ||
 			slices.Contains(DefaultEnvNames, name) || slices.Contains(extra, name)
 	}

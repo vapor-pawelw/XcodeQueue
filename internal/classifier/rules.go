@@ -36,7 +36,11 @@ func RepositoryResolver(repo ports.Repository) Resolver {
 		if err != nil {
 			return nil, err
 		}
-		_, err = repo.Registration(ctx, loc.Repository)
+		read := repo.Registration
+		if registered, ok := repo.(ports.PoolRepository); ok {
+			read = registered.ReadRegistration
+		}
+		_, err = read(ctx, loc.Repository)
 		if errors.Is(err, ports.ErrUnregistered) {
 			return nil, nil
 		}

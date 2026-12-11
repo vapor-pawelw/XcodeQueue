@@ -13,13 +13,21 @@ public enum EditSafety: Equatable, Sendable {
     case stopping(jobID: String)
     case restoring(jobID: String)
     case busy(jobID: String, phase: JobPhase)
+    case poolBusy(count: Int)
+    case poolDegraded(Diagnostic?)
     case notPaused
     case awaitingVerification
     case safeToEdit
 
     public init(_ status: QueueStatus) {
+        if status.builder.health == .degraded {
+            self = .poolDegraded(status.builder.blockReason); return
+        }
         if status.builder.health != .healthy {
             self = .blocked(status.builder.blockReason); return
+        }
+        if status.builder.mode == .pool && status.activeJobs.count > 1 {
+            self = .poolBusy(count: status.activeJobs.count); return
         }
         if let job = status.activeJob ?? status.jobs.first(where: { $0.phase == .stopping || $0.phase == .restoring }) {
             switch job.phase {
@@ -41,6 +49,8 @@ public enum EditSafety: Equatable, Sendable {
         case .stopping: "Stopping. Not safe to edit"
         case .restoring: "Restoring checkout. Not safe to edit"
         case .busy: "Build in progress"
+        case .poolBusy(let count): "\(count) builds in progress"
+        case .poolDegraded: "Builder pool degraded"
         case .notPaused: "Accepting jobs"
         case .awaitingVerification: "Paused. Checkout not yet verified"
         case .safeToEdit: "Safe to edit"
@@ -54,6 +64,8 @@ public enum EditSafety: Equatable, Sendable {
                 ?? "Restoration could not be verified. Do not edit the builder checkout."
         case .stopping: "Waiting for build activity to stop."
         case .restoring: "xq is putting the original checkout back."
+        case .poolDegraded(let diagnostic): diagnostic?.message
+        case .poolBusy: nil
         case .busy(_, let phase): "Job is \(phase.rawValue.replacingOccurrences(of: "_", with: " "))."
         case .notPaused: "Pause the queue to edit the builder checkout."
         case .awaitingVerification: "xq has not confirmed the checkout is restored."

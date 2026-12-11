@@ -67,6 +67,20 @@ func (r *Repository) readRegistration(repo model.Repository) (registrationRecord
 }
 
 func (r *Repository) Registration(ctx context.Context, repo model.Repository) (model.Registration, error) {
+	reg, err := r.ReadRegistration(ctx, repo)
+	if err != nil {
+		return model.Registration{}, err
+	}
+	if err := verifyBuilder(ctx, reg); err != nil {
+		return model.Registration{}, setupError(reg, err)
+	}
+	return reg, nil
+}
+
+func (r *Repository) ReadRegistration(ctx context.Context, repo model.Repository) (model.Registration, error) {
+	if err := ctx.Err(); err != nil {
+		return model.Registration{}, err
+	}
 	record, err := r.readRegistration(repo)
 	if err != nil {
 		return model.Registration{}, err
@@ -74,9 +88,6 @@ func (r *Repository) Registration(ctx context.Context, repo model.Repository) (m
 	reg := record.Registration
 	if record.Pending {
 		return model.Registration{}, setupError(reg, errors.New("dedicated builder setup is incomplete; rerun init to check the worktree"))
-	}
-	if err := verifyBuilder(ctx, reg); err != nil {
-		return model.Registration{}, setupError(reg, err)
 	}
 	return reg, nil
 }
@@ -133,7 +144,13 @@ func (r *Repository) setupLocked(ctx context.Context, reg model.Registration) er
 }
 
 func createBuilder(ctx context.Context, record registrationRecord) error {
-	repo, path := record.Registration.Repository, record.Registration.Builder.Path
+	return createBuilderAt(ctx, record.Registration.Repository, record.Registration.Builder.Path, func() error {
+		record.Pending = true
+		return writeRegistration(record)
+	})
+}
+
+func createBuilderAt(ctx context.Context, repo model.Repository, path string, recordIntent func() error) error {
 	if within(path, repo.StateDir) || within(repo.StateDir, path) {
 		return errors.New("builder and state directories must be separate")
 	}
@@ -165,8 +182,7 @@ func createBuilder(ctx context.Context, record registrationRecord) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	record.Pending = true
-	if err := writeRegistration(record); err != nil {
+	if err := recordIntent(); err != nil {
 		return err
 	}
 	if err := os.Mkdir(path, 0700); err != nil {

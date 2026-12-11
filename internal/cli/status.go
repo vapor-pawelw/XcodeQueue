@@ -25,7 +25,7 @@ func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, as
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "Queue paused: %t\nReady to edit: %t\n", status.Paused, status.ReadyToEdit)
-	describeBuilder(&text, status.Builder)
+	describeQueueBuilders(&text, status.Builder, status.Builders, status.DispatchHeld)
 	if status.ActiveJobID != "" {
 		fmt.Fprintf(&text, "Active job: %s\n", status.ActiveJobID)
 	}
@@ -48,7 +48,12 @@ func toQueueStatus(snapshot model.QueueSnapshot, now time.Time) model.QueueStatu
 		ReadyToEdit:   readyToEdit(snapshot),
 		Jobs:          make([]model.JobStatus, 0, len(snapshot.Jobs)),
 	}
-	status.ActiveJobID = model.ActiveJobReference(snapshot)
+	if len(snapshot.Slots) == 0 {
+		status.ActiveJobID = model.ActiveJobReference(snapshot)
+	} else {
+		status.SchemaVersion = model.PoolStatusSchemaVersion
+		status.Builders, status.ActiveJobIDs, status.DispatchHeld = poolStatus(snapshot)
+	}
 	// The store returns snapshots in ascending admission sequence.
 	for _, job := range snapshot.Jobs {
 		status.Jobs = append(status.Jobs, toJobStatus(job, now))
@@ -62,7 +67,25 @@ func toBuilderStatus(snapshot model.QueueSnapshot) model.BuilderStatus {
 		Path:   snapshot.Registration.Builder.Path,
 		Health: model.BuilderHealthy,
 	}
-	if snapshot.Block != nil {
+	if len(snapshot.Slots) != 0 {
+		builder.Mode = model.BuilderPool
+		blocked := 0
+		for _, slot := range snapshot.Slots {
+			if slot.Block == nil {
+				continue
+			}
+			blocked++
+			builder.Health = model.BuilderDegraded
+			builder.BlockReason = &slot.Block.Diagnostic
+			if slot.Block.Shared {
+				builder.Health = model.BuilderBlocked
+				return builder
+			}
+		}
+		if blocked == len(snapshot.Slots) {
+			builder.Health = model.BuilderBlocked
+		}
+	} else if snapshot.Block != nil {
 		builder.Health = model.BuilderBlocked
 		builder.BlockReason = &snapshot.Block.Diagnostic
 	}
@@ -70,8 +93,15 @@ func toBuilderStatus(snapshot model.QueueSnapshot) model.BuilderStatus {
 }
 
 func readyToEdit(snapshot model.QueueSnapshot) bool {
-	return snapshot.Paused && snapshot.Active == nil && snapshot.Maintenance == nil &&
-		snapshot.Block == nil && snapshot.CheckoutVerified
+	if !snapshot.Paused || snapshot.Maintenance != nil {
+		return false
+	}
+	for _, slot := range snapshot.BuilderSlots() {
+		if !slot.CheckoutVerified || slot.Block != nil || slot.Active != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func toJobStatus(job model.Job, now time.Time) model.JobStatus {
@@ -79,6 +109,7 @@ func toJobStatus(job model.Job, now time.Time) model.JobStatus {
 	status := model.JobStatus{
 		ID:               model.JobReference(job.Sequence),
 		Sequence:         job.Sequence,
+		Isolated:         job.Request.Isolated,
 		Phase:            job.Phase,
 		Outcome:          job.Outcome,
 		Commit:           source.Commit,
@@ -129,7 +160,8 @@ func elapsedSeconds(start, end time.Time) float64 {
 func writeJobWithBuilder(out io.Writer, job model.JobStatus, snapshot model.QueueSnapshot) error {
 	var text strings.Builder
 	describeJob(&text, job)
-	describeBuilder(&text, toBuilderStatus(snapshot))
+	builders, _, held := poolStatus(snapshot)
+	describeQueueBuilders(&text, toBuilderStatus(snapshot), builders, held)
 	_, err := io.WriteString(out, text.String())
 	return err
 }

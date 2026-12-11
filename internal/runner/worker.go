@@ -16,6 +16,7 @@ type worker struct {
 	store    ports.Store
 	stateDir string
 	reg      model.Registration
+	slot     int // One-based in pool mode, zero for the single builder.
 }
 
 func (w *worker) opts() *Options          { return &w.r.opts }
@@ -69,6 +70,9 @@ func (w *worker) serve(ctx context.Context) error {
 			}
 			return err
 		}
+		if len(snap.Slots) != 0 {
+			return w.servePool(ctx, snap)
+		}
 		if snap.Active != nil {
 			return fmt.Errorf("job %s holds the builder lease while this worker owns the queue", snap.Active.JobID)
 		}
@@ -110,7 +114,15 @@ func (w *worker) checkRegistration(ctx context.Context) error {
 	if w.reg != (model.Registration{}) && snap.Registration != w.reg {
 		return fmt.Errorf("%w: queue state at %s differs from the requested registration", ports.ErrRegistrationConflict, w.stateDir)
 	}
-	reg, err := w.deps().Repository.Registration(ctx, snap.Registration.Repository)
+	read := w.deps().Repository.Registration
+	if len(snap.Slots) != 0 {
+		repo, ok := w.deps().Repository.(ports.PoolRepository)
+		if !ok {
+			return errors.New("the repository does not support a builder pool")
+		}
+		read = repo.ReadRegistration
+	}
+	reg, err := read(ctx, snap.Registration.Repository)
 	if err != nil {
 		return fmt.Errorf("read builder registration: %w", err)
 	}
@@ -129,14 +141,20 @@ func (w *worker) checkRegistration(ctx context.Context) error {
 // claim takes the next job. An uncertain commit is resolved from a snapshot.
 func (w *worker) claim(ctx context.Context) (*model.Job, string, error) {
 	token := w.opts().NewToken()
-	res, err := w.store.Claim(ctx, token, w.now())
+	var res ports.ClaimResult
+	var err error
+	if w.slot == 0 {
+		res, err = w.store.Claim(ctx, token, w.now())
+	} else {
+		res, err = w.store.(ports.PoolStore).ClaimSlot(ctx, w.slot-1, token, w.now())
+	}
 	if errors.Is(err, ports.ErrCommitUncertain) {
 		snap, serr := w.store.Snapshot(ctx)
 		if serr != nil {
 			return nil, "", errors.Join(err, serr)
 		}
 		w.sweepPins(ctx)
-		if a := snap.Active; a != nil && a.Token == token {
+		if a := snap.LeaseByToken(token); a != nil {
 			job := findJob(snap, a.JobID)
 			return job, token, nil
 		}
@@ -263,7 +281,7 @@ func (w *worker) reconcileRelease(ctx context.Context, token, jobID string, caus
 	if err != nil {
 		return model.Job{}, errors.Join(cause, err)
 	}
-	if a := snap.Active; a != nil && a.Token == token {
+	if a := snap.LeaseByToken(token); a != nil {
 		return retry()
 	}
 	if job := findJob(snap, jobID); job != nil {

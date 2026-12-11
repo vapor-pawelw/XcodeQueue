@@ -1,18 +1,25 @@
 // Package model defines data exchanged between XcodeQueue components.
 package model
 
+import (
+	"path/filepath"
+	"strconv"
+)
+
 type BuilderMode string
 
 const (
 	BuilderDedicated BuilderMode = "dedicated"
 	BuilderMain      BuilderMode = "main_worktree"
+	BuilderPool      BuilderMode = "dedicated_pool" // Public status mode for two dedicated slots.
 )
 
 type BuilderHealth string
 
 const (
-	BuilderHealthy BuilderHealth = "healthy"
-	BuilderBlocked BuilderHealth = "blocked"
+	BuilderHealthy  BuilderHealth = "healthy"
+	BuilderBlocked  BuilderHealth = "blocked"
+	BuilderDegraded BuilderHealth = "degraded"
 )
 
 // Repository identifies a queue by its canonical Git common directory.
@@ -33,11 +40,35 @@ type Location struct {
 type Builder struct {
 	Mode BuilderMode
 	Path string
+	// Pool checkouts also verify their common directory and hold a lock
+	// inherited by Git while it can modify the worktree.
+	GitCommonDir string
+	MutationLock string
 }
 
 type Registration struct {
 	Repository Repository
 	Builder    Builder
+}
+
+const PoolSize = 2
+
+func SlotID(index int) string {
+	return "slot-" + strconv.Itoa(index+1)
+}
+
+func (r Registration) PoolBuilder(index int) Builder {
+	b := r.Builder
+	if index != 0 {
+		b.Path += "-" + strconv.Itoa(index+1)
+	}
+	b.GitCommonDir = r.Repository.GitCommonDir
+	b.MutationLock = filepath.Join(r.Repository.StateDir, SlotID(index)+".checkout.lock")
+	return b
+}
+
+func (r Registration) SlotOutputDir(index int) string {
+	return filepath.Join(r.Repository.StateDir, "cleanup-outputs", SlotID(index))
 }
 
 // Source is the immutable input selected from the submitting worktree.

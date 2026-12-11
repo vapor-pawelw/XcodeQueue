@@ -321,6 +321,8 @@ private struct QueueLine: View {
             switch setup.registration {
             case .unknown: Label("Queue not read yet", systemImage: "questionmark.circle").foregroundStyle(.secondary)
             case .checking: ProgressView("Reading queue…").controlSize(.small)
+            case .registered(.pool):
+                Label("Dedicated builder pool registered", systemImage: "square.stack").foregroundStyle(.secondary)
             case .registered(let mode):
                 Label(mode == .mainWorktree ? "Queue ready (main worktree)" : "Queue ready (dedicated builder)",
                       systemImage: "checkmark.circle.fill").foregroundStyle(.green)

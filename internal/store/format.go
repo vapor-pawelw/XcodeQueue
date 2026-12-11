@@ -13,11 +13,11 @@ import (
 )
 
 // The on-disk format is versioned independently of the CLI status JSON.
-// Version 1 is the only supported version. A change that older readers
-// cannot interpret strictly must increase StateVersion.
+// Version 1 remains the encoding for a single builder. Version 2 adds
+// slot ownership and isolated job requests.
 const (
 	StateFormat  = "xcodequeue-state"
-	StateVersion = 1
+	StateVersion = 2
 )
 
 const corruptHint = "The file was left unchanged. Run xq doctor, confirm no build " +
@@ -52,6 +52,7 @@ func corrupt(format string, args ...any) error {
 
 // state is the in-memory form of one committed revision.
 type state struct {
+	pool         bool
 	revision     uint64
 	nextSequence uint64
 	snap         model.QueueSnapshot
@@ -68,7 +69,14 @@ type stateDoc struct {
 	Active           *leaseDoc       `json:"active,omitempty"`
 	Maintenance      *maintenanceDoc `json:"maintenance,omitempty"`
 	Block            *blockDoc       `json:"block,omitempty"`
+	Slots            []slotDoc       `json:"slots,omitempty"`
 	Jobs             []jobDoc        `json:"jobs"`
+}
+
+type slotDoc struct {
+	CheckoutVerified bool      `json:"checkout_verified"`
+	Active           *leaseDoc `json:"active,omitempty"`
+	Block            *blockDoc `json:"block,omitempty"`
 }
 
 type registrationDoc struct {
@@ -99,6 +107,7 @@ type jobDoc struct {
 }
 
 type requestDoc struct {
+	Isolated      bool     `json:"isolated,omitempty"`
 	RequestID     string   `json:"request_id,omitempty"`
 	Worktree      string   `json:"worktree"`
 	WorkingDir    string   `json:"working_dir"`
@@ -154,6 +163,7 @@ type maintenanceDoc struct {
 }
 
 type blockDoc struct {
+	Shared      bool            `json:"shared,omitempty"`
 	Token       string          `json:"token"`
 	Diagnostic  diagnosticDoc   `json:"diagnostic"`
 	Active      *leaseDoc       `json:"active,omitempty"`
@@ -168,7 +178,7 @@ func encodeState(st *state) ([]byte, error) {
 	s := &st.snap
 	doc := stateDoc{
 		Format:       StateFormat,
-		Version:      StateVersion,
+		Version:      1,
 		Revision:     st.revision,
 		NextSequence: st.nextSequence,
 		Registration: registrationDoc{
@@ -179,19 +189,22 @@ func encodeState(st *state) ([]byte, error) {
 			BuilderMode:  string(s.Registration.Builder.Mode),
 			BuilderPath:  s.Registration.Builder.Path,
 		},
-		Paused:           s.Paused,
-		CheckoutVerified: s.CheckoutVerified,
-		Active:           leaseToDoc(s.Active),
-		Maintenance:      maintenanceToDoc(s.Maintenance),
-		Jobs:             make([]jobDoc, 0, len(s.Jobs)),
+		Paused:      s.Paused,
+		Maintenance: maintenanceToDoc(s.Maintenance),
+		Jobs:        make([]jobDoc, 0, len(s.Jobs)),
 	}
-	if b := s.Block; b != nil {
-		doc.Block = &blockDoc{
-			Token:       b.Token,
-			Diagnostic:  diagnosticDoc(b.Diagnostic),
-			Active:      leaseToDoc(b.Active),
-			Maintenance: maintenanceToDoc(b.Maintenance),
+	if st.pool {
+		doc.Version = StateVersion
+		for _, slot := range s.Slots {
+			doc.Slots = append(doc.Slots, slotDoc{
+				CheckoutVerified: slot.CheckoutVerified, Active: leaseToDoc(slot.Active), Block: blockToDoc(slot.Block),
+			})
 		}
+	} else {
+		slot := s.Slots[0]
+		doc.CheckoutVerified = slot.CheckoutVerified
+		doc.Active = leaseToDoc(slot.Active)
+		doc.Block = blockToDoc(slot.Block)
 	}
 	for i := range s.Jobs {
 		doc.Jobs = append(doc.Jobs, jobToDoc(&s.Jobs[i]))
@@ -222,7 +235,7 @@ func decodeState(data []byte) (*state, error) {
 			Reason: fmt.Sprintf("state version %d is newer than supported version %d", *probe.Version, StateVersion),
 			Hint:   "The file was left unchanged. Use the xq release that wrote it, or upgrade xq.",
 		}
-	case *probe.Version != StateVersion:
+	case *probe.Version < 1:
 		return nil, &StateError{
 			Reason: fmt.Sprintf("state version %d is not supported (supported version %d)", *probe.Version, StateVersion),
 			Hint:   corruptHint,
@@ -239,7 +252,7 @@ func decodeState(data []byte) (*state, error) {
 		return nil, corrupt("the state file has trailing data")
 	}
 
-	st := &state{revision: doc.Revision, nextSequence: doc.NextSequence}
+	st := &state{revision: doc.Revision, nextSequence: doc.NextSequence, pool: doc.Version == StateVersion}
 	s := &st.snap
 	s.Registration = model.Registration{
 		Repository: model.Repository{
@@ -254,16 +267,23 @@ func decodeState(data []byte) (*state, error) {
 		},
 	}
 	s.Paused = doc.Paused
-	s.CheckoutVerified = doc.CheckoutVerified
-	s.Active = leaseFromDoc(doc.Active)
 	s.Maintenance = maintenanceFromDoc(doc.Maintenance)
-	if b := doc.Block; b != nil {
-		s.Block = &model.BuilderBlock{
-			Token:       b.Token,
-			Diagnostic:  model.Diagnostic(b.Diagnostic),
-			Active:      leaseFromDoc(b.Active),
-			Maintenance: maintenanceFromDoc(b.Maintenance),
+	if st.pool {
+		if doc.Active != nil || doc.Block != nil || doc.CheckoutVerified {
+			return nil, corrupt("pool state contains single-builder ownership")
 		}
+		for _, slot := range doc.Slots {
+			s.Slots = append(s.Slots, model.BuilderSlot{
+				CheckoutVerified: slot.CheckoutVerified, Active: leaseFromDoc(slot.Active), Block: blockFromDoc(slot.Block),
+			})
+		}
+	} else {
+		if doc.Slots != nil || (doc.Block != nil && doc.Block.Shared) {
+			return nil, corrupt("single-builder state contains pool ownership")
+		}
+		s.Slots = []model.BuilderSlot{{
+			CheckoutVerified: doc.CheckoutVerified, Active: leaseFromDoc(doc.Active), Block: blockFromDoc(doc.Block),
+		}}
 	}
 	s.Jobs = make([]model.Job, 0, len(doc.Jobs))
 	for i := range doc.Jobs {
@@ -281,6 +301,7 @@ func jobToDoc(j *model.Job) jobDoc {
 		Sequence: j.Sequence,
 		Request: requestDoc{
 			RequestID:     j.Request.RequestID,
+			Isolated:      j.Request.Isolated,
 			Worktree:      j.Request.Source.Worktree,
 			WorkingDir:    j.Request.Source.WorkingDir,
 			Commit:        j.Request.Source.Commit,
@@ -318,6 +339,7 @@ func jobFromDoc(d *jobDoc) model.Job {
 		Sequence: d.Sequence,
 		Request: model.JobRequest{
 			RequestID: d.Request.RequestID,
+			Isolated:  d.Request.Isolated,
 			Source: model.Source{
 				Worktree:   d.Request.Worktree,
 				WorkingDir: d.Request.WorkingDir,
@@ -393,6 +415,26 @@ func leaseFromDoc(d *leaseDoc) *model.ActiveLease {
 		l.Journal.Process = &p
 	}
 	return l
+}
+
+func blockToDoc(b *model.BuilderBlock) *blockDoc {
+	if b == nil {
+		return nil
+	}
+	return &blockDoc{
+		Token: b.Token, Diagnostic: diagnosticDoc(b.Diagnostic), Active: leaseToDoc(b.Active),
+		Maintenance: maintenanceToDoc(b.Maintenance), Shared: b.Shared,
+	}
+}
+
+func blockFromDoc(b *blockDoc) *model.BuilderBlock {
+	if b == nil {
+		return nil
+	}
+	return &model.BuilderBlock{
+		Token: b.Token, Diagnostic: model.Diagnostic(b.Diagnostic), Active: leaseFromDoc(b.Active),
+		Maintenance: maintenanceFromDoc(b.Maintenance), Shared: b.Shared,
+	}
 }
 
 func maintenanceToDoc(m *model.MaintenanceLease) *maintenanceDoc {

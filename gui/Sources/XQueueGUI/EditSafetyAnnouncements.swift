@@ -18,12 +18,13 @@ struct EditSafetyAnnouncements: NSViewRepresentable {
 
     final class Announcer: NSView {
         private enum State {
-            case unverified, blocked, stopping, restoring, safe, disconnected
+            case unverified, blocked, degraded, stopping, restoring, safe, disconnected
 
             init(safety: EditSafety?, disconnected: Bool) {
                 if disconnected { self = .disconnected; return }
                 switch safety {
                 case .blocked: self = .blocked
+                case .poolDegraded: self = .degraded
                 case .stopping: self = .stopping
                 case .restoring: self = .restoring
                 case .safeToEdit: self = .safe
@@ -34,6 +35,7 @@ struct EditSafetyAnnouncements: NSViewRepresentable {
             func announcement(after previous: State) -> (String, NSAccessibilityPriorityLevel)? {
                 switch self {
                 case .blocked: ("Builder blocked. Do not edit the builder checkout.", .high)
+                case .degraded: ("A builder slot is blocked. Pool checkout verification is incomplete.", .high)
                 case .stopping: ("Stopping the build. The builder checkout is not safe to edit.", .high)
                 case .restoring: ("Restoring the builder checkout.", .medium)
                 case .safe: ("The builder checkout is verified safe to edit.", .medium)

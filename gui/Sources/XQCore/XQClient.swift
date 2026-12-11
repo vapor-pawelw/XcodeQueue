@@ -72,7 +72,7 @@ public enum XQError: Error, Equatable, Sendable, LocalizedError {
         case .commandFailed(let c, let code, let err):
             "xq \(c) failed (exit \(code))" + (err.isEmpty ? "." : ": \(err)")
         case .unsupportedSchema(let v):
-            "xq reported status schema version \(v), but this app understands version \(supportedStatusSchemaVersion). Update the GUI or xq."
+            "xq reported status schema version \(v), but this app supports versions 1 and 2. Update the GUI or xq."
         case .malformedOutput(let c, let d): "xq \(c) returned output this app could not read: \(d)"
         case .invalidJobID(let id): "Refusing to pass job ID \"\(id)\" to xq."
         }
@@ -96,7 +96,11 @@ public struct XQClient: Sendable {
     public func queueStatus() async throws -> QueueStatus {
         let result = try await execute(.status)
         try checkSchema(result)
-        return try decode(result, command: "status")
+        let status: QueueStatus = try decode(result, command: "status")
+        if status.schemaVersion == 2, status.builder.mode != .pool || status.builders?.count != 2 {
+            throw XQError.malformedOutput(command: "status", detail: "missing builder pool status")
+        }
+        return status
     }
 
     public func jobStatus(_ id: String) async throws -> Job {
@@ -158,7 +162,7 @@ public struct XQClient: Sendable {
         guard let probe = try? XQDecoding.decoder().decode(Probe.self, from: result.stdout) else {
             throw XQError.malformedOutput(command: "status", detail: "missing schema_version")
         }
-        guard probe.schemaVersion == supportedStatusSchemaVersion else {
+        guard supportedStatusSchemaVersions.contains(probe.schemaVersion) else {
             throw XQError.unsupportedSchema(found: probe.schemaVersion)
         }
     }

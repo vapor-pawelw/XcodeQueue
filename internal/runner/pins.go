@@ -31,16 +31,18 @@ func (w *worker) sweepPins(ctx context.Context) {
 		return
 	}
 	ledger := w.readLedger()
-	keep := ""
-	if b := snap.Block; b != nil && b.Active != nil {
-		keep = b.Active.JobID
+	keep := make(map[string]bool)
+	for _, slot := range snap.BuilderSlots() {
+		if b := slot.Block; b != nil && b.Active != nil {
+			keep[b.Active.JobID] = true
+		}
 	}
 	mark, contiguous := ledger.ReleasedThrough, true
 	for _, job := range snap.Jobs {
 		if job.Sequence <= ledger.ReleasedThrough {
 			continue
 		}
-		if job.Outcome == "" || job.ID == keep {
+		if job.Outcome == "" || keep[job.ID] {
 			contiguous = false
 			continue
 		}

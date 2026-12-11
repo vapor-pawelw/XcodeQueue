@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 )
 
@@ -28,8 +29,8 @@ func openWorktree(ctx context.Context, builder model.Builder) (worktree, error) 
 	if err != nil {
 		return "", err
 	}
-	if path != root {
-		return "", fmt.Errorf("builder path does not identify a worktree root (found %q)", root)
+	if path != root || (builder.GitCommonDir != "" && path != builder.Path) {
+		return "", fmt.Errorf("builder path does not identify the expected worktree root (found %q)", root)
 	}
 	gitDir, err := tree.gitPath(ctx, "--absolute-git-dir")
 	if err != nil {
@@ -38,6 +39,23 @@ func openWorktree(ctx context.Context, builder model.Builder) (worktree, error) 
 	commonDir, err := tree.gitPath(ctx, "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return "", err
+	}
+	if builder.GitCommonDir != "" {
+		if commonDir != builder.GitCommonDir {
+			return "", fmt.Errorf("worktree %q no longer belongs to %q", path, builder.GitCommonDir)
+		}
+		backlink, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+		if err != nil {
+			return "", err
+		}
+		dotGit := trimLine(backlink)
+		if !filepath.IsAbs(dotGit) {
+			dotGit = filepath.Join(gitDir, dotGit)
+		}
+		dotGit, err = filepath.EvalSymlinks(dotGit)
+		if err != nil || dotGit != filepath.Join(path, ".git") {
+			return "", fmt.Errorf("worktree %q points to another worktree's Git metadata", path)
+		}
 	}
 	switch {
 	case builder.Mode == model.BuilderMain && gitDir == commonDir:
@@ -144,6 +162,7 @@ func (tree worktree) run(ctx context.Context, args ...string) ([]byte, error) {
 	options := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false"}
 	cmd := exec.CommandContext(ctx, "git", append(options, args...)...)
 	cmd.Dir = string(tree)
+	checkoutlock.Inherit(ctx, cmd)
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "GIT_") {
 			cmd.Env = append(cmd.Env, entry)

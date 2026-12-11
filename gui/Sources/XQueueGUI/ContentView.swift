@@ -74,7 +74,8 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 notices(diagnostic)
                 if let safety = model.editSafety {
-                    BuilderHeader(builder: snapshot.status.builder, safety: safety, paused: snapshot.status.paused)
+                    BuilderHeader(builder: snapshot.status.builder, safety: safety, paused: snapshot.status.paused,
+                                  slots: snapshot.status.builders, dispatchHeld: snapshot.status.dispatchHeld == true)
                 }
                 if let job = model.selectedJob, let output = model.selectedJobOutput {
                     JobDetail(model: model, job: job, output: output).id(job.id)
@@ -97,7 +98,7 @@ struct ContentView: View {
             .accessibilityIdentifier(model.settings.cliSource == .bundled && diagnostic == nil
                                      ? "queue-using-bundled-xq" : "queue-builder-status")
             .navigationTitle(URL(fileURLWithPath: snapshot.worktreePath).lastPathComponent)
-            .navigationSubtitle(model.isMainWorktree ? "Main worktree builder" : "")
+            .navigationSubtitle(model.isMainWorktree ? "Main worktree builder" : (model.isPool ? "Dedicated builder pool" : ""))
         }
     }
 
@@ -167,7 +168,7 @@ private struct QueueConfirmationSheet: View {
     private var explanation: String {
         switch confirmation.action {
         case .cancelActive:
-            "xq asks this build to stop and restores the checkout before the next job."
+            "xq asks this build to stop and restores its builder checkout."
         case .abortAndPause:
             "This pauses dispatch and requests cancellation of this build if it is still active. Queued jobs stay in order. Edit the checkout after xq verifies restoration."
         case .abortCurrentAndPause:
@@ -219,7 +220,7 @@ struct ControlsToolbar: ToolbarContent {
                         }
                             .accessibilityIdentifier("queue-pause")
                             .disabled(!model.canPause)
-                            .help("Pause before the next job. The active job finishes normally")
+                            .help("Pause dispatch. Active jobs finish normally")
                     }
                     if model.isMainWorktree && model.canAbortAndPause {
                         Button(role: .destructive) { model.requestAbortAndPause() } label: {
@@ -236,12 +237,12 @@ struct ControlsToolbar: ToolbarContent {
                             Button("Cancel and Pause…") { model.requestAbortAndPause() }
                         }
                         if model.isDedicated {
-                            Button("Clean Builder…") { Task { await model.previewCleanup() } }
+                            Button(model.isPool ? "Clean Builders…" : "Clean Builder…") { Task { await model.previewCleanup() } }
                         }
                     }
                     Divider()
                     Button("Copy Repository Path") { Pasteboard.copy(snapshot.worktreePath) }
-                    if snapshot.status.builder.path != snapshot.worktreePath {
+                    if !model.isPool && snapshot.status.builder.path != snapshot.worktreePath {
                         Button("Copy Builder Path") { Pasteboard.copy(snapshot.status.builder.path) }
                     }
                 } label: { Label("More", systemImage: "ellipsis.circle") }

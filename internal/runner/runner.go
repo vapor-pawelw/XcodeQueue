@@ -171,7 +171,13 @@ func (r *Runner) Serve(ctx context.Context, stateDir string) error {
 	if err != nil {
 		return err
 	}
-	lock, ok, err := acquireLock(ctx, stateDir, r.opts.LockRetry)
+	lockWait := r.opts.LockRetry
+	if snap, err := st.Snapshot(ctx); err == nil && len(snap.Slots) != 0 {
+		// During upgrade an older worker must release ownership before
+		// a replacement can serve the newly enabled pool.
+		lockWait = max(lockWait, r.opts.RecoverLockWait)
+	}
+	lock, ok, err := acquireLock(ctx, stateDir, lockWait)
 	if err != nil || !ok {
 		if err == nil {
 			r.opts.Logf("another worker owns %s", stateDir)
@@ -220,20 +226,30 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) error {
 	if snap.Registration != reg {
 		return fmt.Errorf("%w: queue state at %s differs from the builder registration", ports.ErrRegistrationConflict, dir)
 	}
-	if snap.Active == nil && snap.Maintenance == nil && snap.Block == nil {
+	active, blocked := false, false
+	for _, slot := range snap.BuilderSlots() {
+		active = active || slot.Active != nil
+		blocked = blocked || slot.Block != nil
+	}
+	if !active && snap.Maintenance == nil && !blocked {
+		for i := range snap.Slots {
+			if err := r.VerifyPoolSlot(ctx, reg, i); err != nil {
+				return fmt.Errorf("%w: %s: %v", ports.ErrRecoveryUnsafe, model.SlotID(i), err)
+			}
+		}
 		return nil
 	}
 
 	var lock *workerLock
 	var ok bool
-	if snap.Block == nil {
+	if !blocked {
 		// A live worker owns its lease and recovers stale maintenance
 		// itself; only state left without a worker needs recovery here.
 		if lock, ok, err = tryLock(dir); err == nil && !ok {
 			return nil
 		}
 	} else {
-		// A blocked queue's worker exits promptly.
+		// Wait for the worker and any unrelated slot to yield ownership.
 		lock, ok, err = acquireLock(ctx, dir, r.opts.RecoverLockWait)
 		if err == nil && !ok {
 			err = fmt.Errorf("%w: the queue worker is still running; retry xq recover when it is idle", ports.ErrRecoveryUnsafe)
@@ -275,8 +291,19 @@ func needsWorker(snap model.QueueSnapshot) bool {
 	if snap.Block != nil {
 		return false
 	}
+	dispatch := snap.CanDispatch()
+	if !dispatch {
+		for _, slot := range snap.Slots {
+			if slot.Block != nil {
+				return false // A quiescent blocked worker yields to explicit recovery.
+			}
+		}
+	}
+	if snap.Maintenance != nil && !snap.Paused {
+		dispatch = true // The owner will release it, or the worker will recover it.
+	}
 	for _, j := range snap.Jobs {
-		if j.Phase == model.PhaseQueued && (!snap.Paused || j.Request.WaitTimeout > 0) {
+		if j.Phase == model.PhaseQueued && (dispatch || j.Request.WaitTimeout > 0) {
 			return true
 		}
 	}
@@ -285,8 +312,13 @@ func needsWorker(snap model.QueueSnapshot) bool {
 
 // canLinger reports whether an idle worker should wait for new submissions.
 func canLinger(snap model.QueueSnapshot) bool {
-	if snap.Paused || snap.Block != nil {
+	if snap.Paused || snap.Maintenance != nil {
 		return false
+	}
+	for _, slot := range snap.BuilderSlots() {
+		if slot.Block != nil {
+			return false
+		}
 	}
 	for _, j := range snap.Jobs {
 		if j.Phase == model.PhaseQueued {

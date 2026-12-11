@@ -112,7 +112,7 @@ func testOwner(_ context.Context, pid int) (model.ProcessIdentity, error) {
 
 func command(ctx context.Context, f fixture, args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
-	code := Run(ctx, args, f.reg, f.s, testOwner, &stdout, &stderr)
+	code := Run(ctx, args, f.reg, f.s, testOwner, nil, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 

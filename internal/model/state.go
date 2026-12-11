@@ -61,6 +61,13 @@ type BuilderBlock struct {
 	Diagnostic  Diagnostic
 	Active      *ActiveLease
 	Maintenance *MaintenanceLease
+	Shared      bool // Unverified activity or maintenance can affect every slot.
+}
+
+type BuilderSlot struct {
+	CheckoutVerified bool
+	Active           *ActiveLease
+	Block            *BuilderBlock
 }
 
 type QueueSnapshot struct {
@@ -70,5 +77,43 @@ type QueueSnapshot struct {
 	Active           *ActiveLease
 	Maintenance      *MaintenanceLease
 	Block            *BuilderBlock
-	Jobs             []Job // Ascending admission sequence.
+	Slots            []BuilderSlot // Present only in pool mode, in stable slot order.
+	Jobs             []Job         // Ascending admission sequence.
+}
+
+func (s QueueSnapshot) BuilderSlots() []BuilderSlot {
+	if len(s.Slots) != 0 {
+		return s.Slots
+	}
+	return []BuilderSlot{{CheckoutVerified: s.CheckoutVerified, Active: s.Active, Block: s.Block}}
+}
+
+func (s QueueSnapshot) LeaseByToken(token string) *ActiveLease {
+	for _, slot := range s.BuilderSlots() {
+		if slot.Active != nil && slot.Active.Token == token {
+			return slot.Active
+		}
+	}
+	return nil
+}
+
+func (s QueueSnapshot) DispatchHeld() bool {
+	for _, slot := range s.Slots {
+		if slot.Block != nil && slot.Block.Shared {
+			return true
+		}
+	}
+	return false
+}
+
+func (s QueueSnapshot) CanDispatch() bool {
+	if s.Paused || s.Maintenance != nil || s.DispatchHeld() {
+		return false
+	}
+	for _, slot := range s.BuilderSlots() {
+		if slot.CheckoutVerified {
+			return true
+		}
+	}
+	return false
 }

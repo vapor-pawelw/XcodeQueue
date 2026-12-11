@@ -13,15 +13,18 @@ import (
 )
 
 type doctorReport struct {
-	SchemaVersion    int                  `json:"schema_version"`
-	StateDir         string               `json:"state_dir,omitempty"`
-	Builder          *model.BuilderStatus `json:"builder,omitempty"`
-	CheckoutVerified *bool                `json:"checkout_verified,omitempty"`
-	Paused           *bool                `json:"paused,omitempty"`
-	ReadyToEdit      bool                 `json:"ready_to_edit"`
-	ActiveJobID      string               `json:"active_job_id,omitempty"`
-	Maintenance      bool                 `json:"maintenance_active"`
-	Diagnostics      []model.Diagnostic   `json:"diagnostics"`
+	SchemaVersion    int                       `json:"schema_version"`
+	StateDir         string                    `json:"state_dir,omitempty"`
+	Builder          *model.BuilderStatus      `json:"builder,omitempty"`
+	CheckoutVerified *bool                     `json:"checkout_verified,omitempty"`
+	Paused           *bool                     `json:"paused,omitempty"`
+	ReadyToEdit      bool                      `json:"ready_to_edit"`
+	Builders         []model.BuilderSlotStatus `json:"builders,omitempty"`
+	ActiveJobIDs     []string                  `json:"active_job_ids,omitempty"`
+	DispatchHeld     bool                      `json:"dispatch_held,omitempty"`
+	ActiveJobID      string                    `json:"active_job_id,omitempty"`
+	Maintenance      bool                      `json:"maintenance_active"`
+	Diagnostics      []model.Diagnostic        `json:"diagnostics"`
 }
 
 func (c *CLI) doctor(ctx context.Context, loc model.Location, discoverErr error, asJSON bool, out io.Writer) error {
@@ -42,6 +45,7 @@ func (c *CLI) doctor(ctx context.Context, loc model.Location, discoverErr error,
 			snapshot, err := q.snapshot(ctx)
 			checkErr = err
 			if err == nil {
+				c.inspectSlots(ctx, &snapshot)
 				report.record(snapshot)
 			}
 		}
@@ -64,7 +68,7 @@ func (c *CLI) doctor(ctx context.Context, loc model.Location, discoverErr error,
 			reason.Hint = "Inspect the builder and run xq recover."
 		}
 		report.Diagnostics = append(report.Diagnostics, reason)
-		checkErr = fmt.Errorf("builder blocked: %s %s", reason.Message, reason.Hint)
+		checkErr = fmt.Errorf("builder %s: %s %s", report.Builder.Health, reason.Message, reason.Hint)
 	}
 
 	return errors.Join(checkErr, report.write(out, asJSON))
@@ -77,7 +81,17 @@ func (report *doctorReport) record(snapshot model.QueueSnapshot) {
 	report.Paused = &snapshot.Paused
 	report.ReadyToEdit = readyToEdit(snapshot)
 	report.Maintenance = snapshot.Maintenance != nil
-	report.ActiveJobID = model.ActiveJobReference(snapshot)
+	if len(snapshot.Slots) != 0 {
+		report.SchemaVersion = model.PoolStatusSchemaVersion
+		report.Builders, report.ActiveJobIDs, report.DispatchHeld = poolStatus(snapshot)
+		verified := true
+		for _, slot := range snapshot.Slots {
+			verified = verified && slot.CheckoutVerified
+		}
+		report.CheckoutVerified = &verified
+	} else {
+		report.ActiveJobID = model.ActiveJobReference(snapshot)
+	}
 }
 
 func (report doctorReport) write(out io.Writer, asJSON bool) error {
@@ -89,7 +103,7 @@ func (report doctorReport) write(out io.Writer, asJSON bool) error {
 		fmt.Fprintf(&text, "Queue state at %s\n", report.StateDir)
 	}
 	if report.Builder != nil {
-		fmt.Fprintf(&text, "Builder %s (%s) at %s\n", report.Builder.Health, report.Builder.Mode, report.Builder.Path)
+		describeQueueBuilders(&text, *report.Builder, report.Builders, report.DispatchHeld)
 		fmt.Fprintf(&text, "Queue paused: %t\nCheckout verified: %t\nReady to edit: %t\n",
 			*report.Paused, *report.CheckoutVerified, report.ReadyToEdit)
 		if report.ActiveJobID != "" {
