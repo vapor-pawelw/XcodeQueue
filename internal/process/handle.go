@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -234,28 +233,39 @@ wait:
 		unverified(DiagIdentityFailed, "%s", abortMsg)
 	}
 
-	// Processes that inherited the job marker but left the session.
-	var escaped []procInfo
+	// Processes that inherited the job marker, or may belong to the job, but
+	// left the session.
+	var escaped, unknown []procInfo
 	since := h.start
+	var leader *model.ProcessIdentity
 	if since == (startTime{}) {
 		since = startTimeOf(h.mono.Add(-time.Second))
+	} else {
+		leader = &h.identity
 	}
-	found, unreadable, err := markedProcesses(h.spec.Log.JobID, since)
+	scan, err := scanJob(h.spec, since, leader)
 	if err != nil {
 		errs = append(errs, err)
 		unverified(DiagInspectionFailed, "could not scan for escaped processes: %v", err)
-	} else if len(unreadable) > 0 {
-		unverified(DiagInspectionFailed, "could not inspect processes started after launch: %s", strings.Join(unreadable, ", "))
 	}
-	for _, p := range found {
+	for _, p := range scan.marked {
 		if !containsPID(remaining, p.PID) {
 			escaped = append(escaped, p)
+		}
+	}
+	for _, p := range scan.unknown {
+		if !containsPID(remaining, p.PID) {
+			unknown = append(unknown, p)
 		}
 	}
 	if len(escaped) > 0 {
 		// Independently observed activity; no tool verdict can clear it.
 		unverified(DiagEscapedProcesses, "processes left the process group and are still running: %s", describe(escaped))
 		h.log.note("processes outside the process group are still running: %s", describe(escaped))
+	}
+	if len(unknown) > 0 {
+		unverified(DiagEscapedProcesses, "processes that may belong to the job are running outside the process group: %s", scan.describeUnknown())
+		h.log.note("processes that may belong to the job are running outside the process group: %s", scan.describeUnknown())
 	}
 	if h.evidenceErr != nil {
 		errs = append(errs, h.evidenceErr)

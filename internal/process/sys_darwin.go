@@ -133,7 +133,7 @@ func listGroup(pgid int) ([]procInfo, error) { return listProcs(kernProcPGRP, in
 // listSession filters the process table with getsid because XNU rejects the
 // KERN_PROC_SESSION sysctl filter with ENOENT.
 func listSession(sid int) ([]procInfo, error) {
-	all, err := listProcs(kernProcAll, 0)
+	all, err := listAll()
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +147,8 @@ func listSession(sid int) ([]procInfo, error) {
 }
 
 func listUser(uid int) ([]procInfo, error) { return listProcs(kernProcUID, int32(uid)) }
+
+func listAll() ([]procInfo, error) { return listProcs(kernProcAll, 0) }
 
 func argMax() (int, error) {
 	buf := make([]byte, 4)
@@ -222,4 +224,50 @@ func fileBirth(info os.FileInfo) time.Time {
 		return time.Unix(st.Birthtimespec.Unix())
 	}
 	return info.ModTime()
+}
+
+// proc_info constants from <sys/proc_info.h>. struct proc_vnodepathinfo holds
+// two struct vnode_info_path values (a 152-byte struct vnode_info followed by
+// a MAXPATHLEN path), the current and the root directory.
+const (
+	procInfoCallPIDInfo  = 2
+	procPIDVnodePathInfo = 9
+	vnodeInfoSize        = 152
+	maxPathLen           = 1024
+	vnodePathInfoSize    = 2 * (vnodeInfoSize + maxPathLen)
+	errProcInfoNoProcess = syscall.ESRCH
+)
+
+// processCwd returns a process's current working directory as an absolute,
+// symlink-free path. Unlike its exec environment, the kernel reports it for
+// platform binaries of the same user.
+func processCwd(pid int) (string, error) {
+	buf := make([]byte, vnodePathInfoSize)
+	n, _, errno := syscall.Syscall6(syscall.SYS_PROC_INFO, procInfoCallPIDInfo, uintptr(pid),
+		procPIDVnodePathInfo, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if errno == errProcInfoNoProcess {
+		return "", errNoProcess
+	}
+	if errno != 0 {
+		return "", fmt.Errorf("read working directory of process %d: %w", pid, errno)
+	}
+	if int(n) != len(buf) {
+		return "", fmt.Errorf("read working directory of process %d: unexpected size %d", pid, n)
+	}
+	path := buf[vnodeInfoSize : vnodeInfoSize+maxPathLen]
+	if i := bytes.IndexByte(path, 0); i >= 0 {
+		path = path[:i]
+	}
+	if len(path) == 0 || path[0] != '/' {
+		return "", fmt.Errorf("working directory of process %d is unknown", pid)
+	}
+	return string(path), nil
+}
+
+func processSession(pid int) (int, error) {
+	sid, err := syscall.Getsid(pid)
+	if errors.Is(err, syscall.ESRCH) {
+		return 0, errNoProcess
+	}
+	return sid, err
 }

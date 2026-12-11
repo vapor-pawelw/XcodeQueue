@@ -7,23 +7,25 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"xcodequeue/internal/model"
 )
 
-// TestXcodebuildCancellation runs a real xcodebuild of a generated Swift
-// package and cancels it mid-build. It is opt-in because it needs Xcode:
+// The Xcode tests are opt-in because they need Xcode:
 //
 //	XQ_TEST_XCODE=1 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 //	  go test ./internal/process -run Xcodebuild -v
+
+// TestXcodebuildCancellation runs a real xcodebuild of a generated Swift
+// package and cancels it mid-build.
 func TestXcodebuildCancellation(t *testing.T) {
-	if os.Getenv("XQ_TEST_XCODE") != "1" {
-		t.Skip("set XQ_TEST_XCODE=1 to run against the installed Xcode")
-	}
+	skipWithoutXcode(t)
 	dir := t.TempDir()
 	writeSwiftPackage(t, dir, 400)
 	opts := Options{GracePeriod: 15 * time.Second, PollPeriod: 50 * time.Millisecond}
@@ -67,6 +69,96 @@ func TestXcodebuildCancellation(t *testing.T) {
 	t.Logf("build service processes after cancel: %s", describe(buildServices(t)))
 	tail, _ := s.Tail(context.Background(), spec.Log, 2)
 	t.Logf("log tail:\n%s", tail)
+}
+
+func skipWithoutXcode(t *testing.T) {
+	t.Helper()
+	if os.Getenv("XQ_TEST_XCODE") != "1" {
+		t.Skip("set XQ_TEST_XCODE=1 to run against the installed Xcode")
+	}
+}
+
+func xcodebuildArgv(dir string) []string {
+	return []string{
+		"xcodebuild", "-scheme", "Heavy", "-destination", "platform=macOS",
+		"-derivedDataPath", filepath.Join(dir, "DerivedData"), "build",
+	}
+}
+
+// TestXcodebuildCleanBuild checks that a successful real build, with the
+// platform helpers xcodebuild starts and whose environments are redacted,
+// verifies as stopped instead of blocking the next job.
+func TestXcodebuildCleanBuild(t *testing.T) {
+	skipWithoutXcode(t)
+	s := New(Options{})
+	spec := newSpec(t, nil)
+	writeSwiftPackage(t, spec.Directory, 3)
+	spec.Argv = xcodebuildArgv(spec.Directory)
+	h := start(t, s, spec)
+	res := wait(t, h)
+	tail, _ := s.Tail(context.Background(), spec.Log, 5)
+	t.Logf("result: exit=%v activity=%s diag=%+v\n%s", deref(res.ExitCode), res.Activity, res.Diagnostic, tail)
+	if res.ExitCode == nil || *res.ExitCode != 0 || res.Activity != model.ActivityStopped {
+		t.Fatalf("unexpected result %+v", res)
+	}
+	identity := h.Identity()
+	for _, id := range []*model.ProcessIdentity{&identity, nil} {
+		if activity, err := s.Inspect(context.Background(), id, spec); err != nil || activity != model.ActivityStopped {
+			t.Fatalf("inspect after build (identity %v): %v %v", id, activity, err)
+		}
+	}
+}
+
+// TestXcodebuildWorkerKilledBeforeIdentityRecord is the recurrence test with
+// a real xcodebuild: the worker is SIGKILLed after launching the build and
+// before recording its identity. Output goes to a file because the log pipe
+// closes with the worker.
+func TestXcodebuildWorkerKilledBeforeIdentityRecord(t *testing.T) {
+	skipWithoutXcode(t)
+	for _, tc := range []struct {
+		name  string
+		setup string
+	}{
+		// The launch lock proves the build live.
+		{"lock_held", ""},
+		// Without the lock the scan must find the build: toolchain tools
+		// carry the marker, and platform binaries are tied by OS evidence.
+		{"lock_closed", "exec 3<&- && "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := newSpec(t, nil)
+			writeSwiftPackage(t, spec.Directory, 400)
+			out := filepath.Join(spec.Directory, "build.log")
+			spec.Argv = []string{"/bin/sh", "-c", tc.setup + `exec "$@" >build.log 2>&1`, "sh"}
+			spec.Argv = append(spec.Argv, xcodebuildArgv(spec.Directory)...)
+			pid := crashStart(t, spec)
+			waitOrphaned(t, pid)
+			for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(200 * time.Millisecond) {
+				data, _ := os.ReadFile(out)
+				if regexp.MustCompile(`(?m)^(SwiftCompile|SwiftDriver|CompileSwift|Compiling)`).Match(data) {
+					break
+				}
+				if time.Now().After(deadline) || !alive(pid) {
+					t.Fatalf("build did not start compiling:\n%s", data)
+				}
+			}
+			s := New(Options{})
+			activity, err := s.Inspect(context.Background(), nil, spec)
+			t.Logf("inspect during build: %v %v", activity, err)
+			if scan, err := scanJob(spec, startTimeOf(time.Now().Add(-10*time.Minute)), nil); err == nil {
+				t.Logf("scan: marked %s; opaque tied by OS evidence: %s", describe(scan.marked), scan.describeUnknown())
+			}
+			if activity == model.ActivityStopped {
+				t.Fatal("inspect reported a running build as stopped")
+			}
+			t.Logf("build service processes: %s", describe(buildServices(t)))
+			syscall.Kill(-pid, syscall.SIGKILL)
+			assertGone(t, pid)
+			begin := time.Now()
+			inspectUntilStopped(t, s, spec, nil)
+			t.Logf("verified stopped %v after killing the build", time.Since(begin))
+		})
+	}
 }
 
 func buildServices(t *testing.T) []procInfo {

@@ -1,6 +1,7 @@
 package process
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"xcodequeue/internal/ports"
 )
 
 // The test binary doubles as the child process fixture:
@@ -30,6 +33,11 @@ import (
 //	daemon-wait start a child in a new session, then sleep
 //	flood N    write N numbered lines
 //	env        print the working directory and environment
+//	apple-daemon start /bin/sleep (an Apple platform binary, whose exec
+//	           environment the kernel redacts) in a new session, exit 0
+//	crash-start STATE JOB DIR ARGV...
+//	           run Supervisor.Start and SIGKILL this worker right after the
+//	           child is launched, before its identity is recorded
 func TestMain(m *testing.M) {
 	if len(os.Args) > 2 && os.Args[1] == "xq-fixture" {
 		os.Exit(runFixture(os.Args[2], os.Args[3:]))
@@ -100,6 +108,29 @@ func runFixture(mode string, args []string) int {
 		for i := 1; i <= n; i++ {
 			fmt.Printf("line %07d %s\n", i, strings.Repeat("x", 40))
 		}
+	case "apple-daemon":
+		cmd := exec.Command("/bin/sleep", "30")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 90
+		}
+		fmt.Printf("pid %d\n", cmd.Process.Pid)
+	case "crash-start":
+		afterLaunchHook = func(pid int) {
+			fmt.Printf("pid %d\n", pid)
+			syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			time.Sleep(time.Hour)
+		}
+		spec := ports.ProcessSpec{
+			Argv:      args[3:],
+			Directory: args[2],
+			Log:       ports.LogLocation{StateDir: args[0], JobID: args[1]},
+		}
+		_, err := New(Options{}).Start(context.Background(), spec)
+		fmt.Fprintln(os.Stderr, "start returned", err)
+		return 98
 	case "env":
 		wd, _ := os.Getwd()
 		fmt.Println("cwd=" + wd)
