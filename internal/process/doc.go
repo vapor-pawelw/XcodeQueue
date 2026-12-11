@@ -49,14 +49,14 @@
 // (/bin/sh, /bin/sleep, xcodebuild and the tools it runs) the kernel reports
 // argv but redacts the environment, so marker absence there proves nothing.
 // Such an opaque process counts as possibly belonging to the job unless OS
-// evidence rules it out: its session leader started before the job, its
+// evidence rules it out: a member of its session started before the job, its
 // parent chain reaches an older process other than launchd, a newer ancestor
 // has a readable environment without the marker, or neither it nor a newer
 // ancestor works inside the job directory. A job process orphaned to launchd
 // still matches through the directory it started in, while launchd agents
 // and XPC services (which start in "/") and processes descending from older
 // shells and apps do not block jobs.
-
+//
 // # Identity
 //
 // ProcessIdentity.StartID is the kernel start time as "seconds.microseconds".

@@ -25,8 +25,8 @@ import (
 // so an opaque process counts as possibly belonging to the job unless OS
 // evidence ties it to something else:
 //
-//   - its session leader is a live process that started before the job, so
-//     it joined no session the job created;
+//   - a member of its session started before the job, so it joined no
+//     session the job created;
 //   - its parent chain reaches a process that started before the job (other
 //     than launchd, and other than the job's own worker while no leader is
 //     known), so it descends from an unrelated tree;
@@ -48,9 +48,10 @@ type jobScan struct {
 	dirs   []string               // Job directory, as given and resolved.
 	self   int
 
-	byPID  map[int]procInfo
-	envBuf []byte
-	envs   map[int]envState
+	byPID         map[int]procInfo
+	envBuf        []byte
+	envs          map[int]envState
+	olderSessions map[int]bool
 }
 
 type envState int
@@ -173,6 +174,29 @@ func (s *jobScan) proc(pid int) (procInfo, bool) {
 	return p, true
 }
 
+func (s *jobScan) olderSession(sid int) bool {
+	if leader, ok := s.proc(sid); ok {
+		return leader.Start.before(s.since)
+	}
+	if s.olderSessions == nil {
+		s.olderSessions = make(map[int]bool)
+		for _, p := range s.byPID {
+			if p.Zombie || !p.Start.before(s.since) {
+				continue
+			}
+			memberSID, err := processSession(p.PID)
+			if err != nil || memberSID <= 0 || s.olderSessions[memberSID] {
+				continue
+			}
+			// Confirm that getsid did not see a different owner of a reused PID.
+			if current, err := readProc(p.PID); err == nil && current.Start == p.Start {
+				s.olderSessions[memberSID] = true
+			}
+		}
+	}
+	return s.olderSessions[sid]
+}
+
 // related returns why an opaque process may belong to the job, or "" when OS
 // evidence rules it out.
 func (s *jobScan) related(p procInfo) string {
@@ -183,10 +207,8 @@ func (s *jobScan) related(p procInfo) string {
 	if err != nil {
 		return fmt.Sprintf("session unreadable: %v", err)
 	}
-	if sid > 0 && sid != p.PID {
-		if l, ok := s.proc(sid); ok && l.Start.before(s.since) {
-			return "" // A session older than the job, which the job cannot join.
-		}
+	if sid > 0 && sid != p.PID && s.olderSession(sid) {
+		return "" // A session older than the job, which the job cannot join.
 	}
 
 	var chain []procInfo
