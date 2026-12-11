@@ -77,8 +77,9 @@ hook adapters, and an optional template for your repository instructions.
 
 Supported direct build, test, generation, and launch commands get an
 `xq run` hint. See the [classifier coverage](internal/classifier/README.md)
-for supported tools, repository script rules, and shell syntax. Live agent
-interception and trust checks are tracked in [target Mac validation](docs/work-items/19-target-mac.md).
+for supported tools, repository script rules, and shell syntax. The
+[macOS validation report](docs/validation/target-mac.md) records the surrogate
+runs and pending live-client checks.
 
 ## State, logs, and cleanup
 
