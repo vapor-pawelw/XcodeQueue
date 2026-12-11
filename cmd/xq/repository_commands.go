@@ -1,0 +1,117 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"xcodequeue/integrations"
+	"xcodequeue/internal/cleanup"
+	"xcodequeue/internal/install"
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+)
+
+func runInstall(ctx context.Context, repo ports.Repository, cwd string, args []string, stdout, stderr io.Writer) int {
+	const usage = "Usage: xq install <claude|codex|opencode|all>"
+	if helpRequested(args) {
+		return printHelp(stdout, stderr, usage)
+	}
+	if len(args) != 1 || !validInstallTarget(args[0]) {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+
+	loc, err := discover(ctx, repo, cwd)
+	if err != nil {
+		fmt.Fprintf(stderr, "xq install: %v\n", err)
+		return 1
+	}
+	assets, manifests, err := integrations.Load()
+	if err != nil {
+		fmt.Fprintf(stderr, "xq install: %v\n", err)
+		return 1
+	}
+	installer := install.Installer{Assets: assets, Manifests: manifests}
+	report, err := installer.Install(loc.Worktree, args[0])
+	if err != nil {
+		fmt.Fprintf(stderr, "xq install: %v\n", err)
+	}
+	for _, conflict := range report.Conflicts {
+		fmt.Fprintf(stderr, "xq install: conflict at %q: %s\n%s\n", conflict.Path, conflict.Reason, conflict.Resolution)
+	}
+
+	var output strings.Builder
+	for _, name := range report.Changed {
+		fmt.Fprintf(&output, "Installed %s\n", name)
+	}
+	for _, name := range report.Unchanged {
+		fmt.Fprintf(&output, "Unchanged %s\n", name)
+	}
+	if len(report.TrustSteps) > 0 && (err != nil || len(report.Conflicts) > 0) {
+		fmt.Fprintln(&output, "Resolve the reported issues and rerun installation before following the trust steps.")
+	}
+	for _, step := range report.TrustSteps {
+		fmt.Fprintf(&output, "\n%s: %s\n", step.Target, step.Instruction)
+	}
+	if report.RepositoryInstructions != "" {
+		fmt.Fprintf(&output, "\nOptional template to add to your repository instructions\n\n%s", report.RepositoryInstructions)
+	}
+	if output.Len() > 0 {
+		if _, writeErr := io.WriteString(stdout, output.String()); writeErr != nil {
+			fmt.Fprintf(stderr, "xq install: write report: %v\n", writeErr)
+			return 1
+		}
+	}
+	if err != nil || len(report.Conflicts) > 0 {
+		return 1
+	}
+	return 0
+}
+
+func validInstallTarget(target string) bool {
+	switch model.InstallTarget(target) {
+	case model.InstallClaude, model.InstallCodex, model.InstallOpenCode, "all":
+		return true
+	default:
+		return false
+	}
+}
+
+func runClean(ctx context.Context, repo ports.Repository, supervisor ports.Process, cwd string, args []string, stdout, stderr io.Writer) int {
+	if helpRequested(args) {
+		return printHelp(stdout, stderr, "Usage: xq clean [--apply] [--json]")
+	}
+	reg, queueStore, err := registeredStore(ctx, repo, cwd)
+	if err != nil {
+		fmt.Fprintf(stderr, "xq clean: %v\n", err)
+		return 1
+	}
+	return cleanup.Run(ctx, args, reg, queueStore, supervisor.LookupIdentity, stdout, stderr)
+}
+
+func registeredStore(ctx context.Context, repo ports.Repository, cwd string) (model.Registration, ports.Store, error) {
+	loc, err := discover(ctx, repo, cwd)
+	if err != nil {
+		return model.Registration{}, nil, err
+	}
+	reg, err := repo.Registration(ctx, loc.Repository)
+	if errors.Is(err, ports.ErrUnregistered) {
+		err = fmt.Errorf("%w. Run xq init in this repository", err)
+	}
+	if err != nil {
+		return model.Registration{}, nil, err
+	}
+	queueStore, err := openStore(reg.Repository.StateDir)
+	return reg, queueStore, err
+}
+
+func discover(ctx context.Context, repo ports.Repository, cwd string) (model.Location, error) {
+	loc, err := repo.Discover(ctx, cwd)
+	if errors.Is(err, ports.ErrNotRepository) {
+		err = fmt.Errorf("%w. Run this command from a Git working directory", err)
+	}
+	return loc, err
+}
