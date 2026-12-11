@@ -206,12 +206,16 @@ func TestWorkerDeathKeepsBuilderBlocked(t *testing.T) {
 	}
 	deadline := time.Now().Add(20 * time.Second)
 	for {
+		snap, err := st.Snapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
 		tail, _ := process.Logs{}.Tail(t.Context(), ports.LogLocation{StateDir: dir, JobID: "job-1"}, 5)
-		if strings.Contains(string(tail), "started") {
+		if snap.Active != nil && snap.Active.Journal.Process != nil && strings.Contains(string(tail), "started") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("job did not start")
+			t.Fatal("job did not start with a journaled process identity")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -219,11 +223,17 @@ func TestWorkerDeathKeepsBuilderBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(pidText)))
+	pid, err := strconv.Atoi(strings.TrimSpace(string(pidText)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("invalid worker PID %q", pidText)
+	}
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	for held, _ := lockHeld(dir); held; held, _ = lockHeld(dir) {
+		if time.Now().After(deadline) {
+			t.Fatal("killed worker did not release its lock")
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
 
@@ -261,5 +271,79 @@ func TestWorkerDeathKeepsBuilderBlocked(t *testing.T) {
 	}
 	if snap, _ := st.Snapshot(t.Context()); snap.Block != nil || !snap.CheckoutVerified {
 		t.Fatalf("not recovered: %+v", snap)
+	}
+}
+
+func TestWorkerDeathBeforeProcessIdentityKeepsBuilderBlocked(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("process supervision is implemented for macOS")
+	}
+	h := newHarness(t)
+	job := h.enqueue("job-1", func(req *model.JobRequest) {
+		// macOS can redact the environment of this Apple-signed binary.
+		req.Argv = []string{"/bin/sleep", "600"}
+	})
+	// Recreate the durable state after launch intent was written and the
+	// command was spawned, with no worker left to record its identity.
+	h.orphan(model.RecoveryJournal{
+		SavedCheckout: &model.SavedCheckout{Commit: baseCommit},
+		StageStarted:  true,
+		LaunchPending: true,
+	}, model.PhaseRunning, false)
+	supervisor := process.New(process.Options{
+		GracePeriod: time.Second, TermPeriod: time.Second, KillPeriod: time.Second,
+	})
+	h.r.deps.Process = supervisor
+	ctx := t.Context()
+	launch, err := supervisor.Start(ctx, jobSpec(h.reg, job))
+	handle := launch.Handle
+	stop := func() {
+		t.Helper()
+		handle.RequestStop()
+		select {
+		case <-handle.Done():
+		case <-time.After(10 * time.Second):
+			t.Fatal("test process did not stop")
+		}
+	}
+	if handle != nil {
+		t.Cleanup(stop)
+	}
+	if err != nil || handle == nil {
+		t.Fatalf("launch sleep: %v", err)
+	}
+	id := handle.Identity()
+	err = h.r.Recover(ctx, h.reg)
+	if live, lookupErr := supervisor.LookupIdentity(ctx, id.PID); lookupErr != nil || live != id {
+		t.Fatalf("test process did not survive recovery: got %+v, %v, want %+v", live, lookupErr, id)
+	}
+	snap := h.snapshot()
+	if !errors.Is(err, ports.ErrRecoveryUnsafe) || snap.Block == nil || snap.CheckoutVerified || h.co.callList() != "" {
+		t.Fatalf("recovery while sleep PID %d is live: err=%v block=%+v checkout verified=%v checkout calls=%q",
+			id.PID, err, snap.Block, snap.CheckoutVerified, h.co.callList())
+	}
+	if code := snap.Block.Diagnostic.Code; code != "process_unverified" && code != "process_live" {
+		t.Fatalf("unexpected block diagnostic: %+v", snap.Block.Diagnostic)
+	}
+	if !h.repo.pinned(job.ID) {
+		t.Fatal("source ref was released while the process was live")
+	}
+
+	stop()
+	if _, err := supervisor.LookupIdentity(ctx, id.PID); !errors.Is(err, ports.ErrProcessMissing) {
+		t.Fatalf("test process was not verified stopped: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if err := h.r.Recover(ctx, h.reg); err == nil {
+			break
+		} else if !errors.Is(err, ports.ErrRecoveryUnsafe) || time.Now().After(deadline) {
+			t.Fatalf("recover after sleep stopped: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if snap := h.snapshot(); snap.Block != nil || !snap.CheckoutVerified || h.co.callList() != "restore" || h.repo.pinned(job.ID) {
+		t.Fatalf("recovery after sleep stopped: block=%+v checkout verified=%v checkout calls=%q source pinned=%v",
+			snap.Block, snap.CheckoutVerified, h.co.callList(), h.repo.pinned(job.ID))
 	}
 }
