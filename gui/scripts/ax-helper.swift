@@ -33,9 +33,13 @@ let app = AXUIElementCreateApplication(pid)
 guard let window = (attribute(app, "AXWindows") as? [AXUIElement])?.first else { print("nowindow"); exit(0) }
 
 if action.hasPrefix("size:") {
-    let parts = action.dropFirst(5).split(separator: ",").compactMap { Double($0) }
-    var size = CGSize(width: parts[0], height: parts[1])
-    AXUIElementSetAttributeValue(window, "AXSize" as CFString, AXValueCreate(.cgSize, &size)!)
+    let parts = action.dropFirst(5).split(separator: ",", omittingEmptySubsequences: false)
+    guard parts.count == 2, let width = Double(parts[0]), let height = Double(parts[1]),
+          width.isFinite, height.isFinite, width > 0, height > 0 else { print("error"); exit(2) }
+    var size = CGSize(width: width, height: height)
+    guard let value = AXValueCreate(.cgSize, &size),
+          AXUIElementSetAttributeValue(window, "AXSize" as CFString, value) == .success
+    else { print("error"); exit(2) }
     print("ok"); exit(0)
 }
 guard let element = find(window, where: { attribute($0, "AXIdentifier") as? String == ident }) else {

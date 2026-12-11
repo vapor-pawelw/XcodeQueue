@@ -469,12 +469,26 @@ import Testing
 
     @Test func aRepositoryWithoutABuilderIsAnEmptyStateNotAnError() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
-        try cli.write("builder is not registered. Run xq init in this repository\n", as: "fail-status")
+        try cli.write("xq status: builder is not registered: \"/tmp/builder.json\". Run xq init in this repository\n", as: "fail-status")
         let model = cli.viewModel()
         await model.refresh()
         #expect(model.screen == .needsSetup(.noBuilder))
         #expect(model.diagnosticError == nil)
         #expect(model.connectionError?.isUnregisteredRepository == true, "the cause is still known")
+    }
+
+    @Test(arguments: [
+        "xq status: unsafe queue state: The file was left unchanged. Run xq doctor, confirm no build process is still running, then restore the file from a backup or move it aside and run xq init. Moving it aside discards queue history and recovery evidence.",
+        "xq status: queue state is missing: /tmp/state.json; run xq init",
+    ])
+    func damagedQueueStateIsNotFirstTimeSetup(message: String) async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.write(message + "\n", as: "fail-status")
+        let model = cli.viewModel()
+        await model.refresh()
+        let expected = XQError.commandFailed(command: "status", exitCode: 1, stderr: message)
+        #expect(model.screen == .unavailable(expected))
+        #expect(model.diagnosticError == expected)
     }
 
     @Test func genuineFailuresStayDiagnosticsWithAndWithoutAQueue() async throws {

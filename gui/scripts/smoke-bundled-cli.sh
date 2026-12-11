@@ -105,7 +105,7 @@ launch_gui() {
 
 # --- Accessibility helpers (find controls by identifier) ----------------------------
 ax_tool="$work/ax-helper"
-(cd "$here" && swiftc -O scripts/ax-helper.swift -o "$ax_tool" 2>/dev/null) || fail "could not build the Accessibility helper"
+(cd "$here" && swiftc -O scripts/ax-helper.swift -o "$ax_tool") || fail "could not build the Accessibility helper"
 ax() { # $1 identifier  $2 action: click | exists | enabled | value | set:TEXT | menu:ITEM
   "$ax_tool" "$gui_pid" "$1" "$2" 2>/dev/null || echo error
 }

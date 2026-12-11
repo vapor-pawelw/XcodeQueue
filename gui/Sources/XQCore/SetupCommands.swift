@@ -70,7 +70,13 @@ extension XQClient {
 extension XQError {
     /// `xq` reported the repository has no registered builder yet.
     public var isUnregisteredRepository: Bool {
-        if case .commandFailed(_, _, let stderr) = self { return stderr.contains("xq init") }
-        return false
+        guard case .commandFailed("status", 1, let stderr) = self else { return false }
+        let message = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hint = ". Run xq init in this repository"
+        // Other failures can mention xq init, including recovery instructions
+        // for state files. Only an absent builder is routine first-time setup.
+        return message == "builder is not registered" + hint
+            || message == "xq status: builder is not registered" + hint
+            || (message.hasPrefix("xq status: builder is not registered: \"") && message.hasSuffix("\"" + hint))
     }
 }
