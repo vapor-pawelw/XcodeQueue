@@ -59,6 +59,8 @@ func (w *worker) serve(ctx context.Context) error {
 				}
 				continue
 			}
+		} else if err := w.expireWaiting(ctx); err != nil && ctx.Err() == nil {
+			return err
 		}
 		snap, err := w.store.Snapshot(ctx)
 		if err != nil {
@@ -133,6 +135,7 @@ func (w *worker) claim(ctx context.Context) (*model.Job, string, error) {
 		if serr != nil {
 			return nil, "", errors.Join(err, serr)
 		}
+		w.sweepPins(ctx)
 		if a := snap.Active; a != nil && a.Token == token {
 			job := findJob(snap, a.JobID)
 			return job, token, nil
@@ -149,6 +152,52 @@ func (w *worker) claim(ctx context.Context) (*model.Job, string, error) {
 		w.unpin(ctx, j)
 	}
 	return res.Job, token, nil
+}
+
+// pollWaiting keeps queue deadlines moving while the worker is occupied with
+// a lease. Its lifetime includes cancellation cleanup and restoration.
+func (w *worker) pollWaiting(ctx context.Context) func() {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(w.opts().PollInterval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if err := w.expireWaiting(ctx); err != nil && ctx.Err() == nil {
+					w.logf("expire waiting jobs: %v", err)
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+func (w *worker) expireWaiting(ctx context.Context) error {
+	pollCtx, cancel := context.WithTimeout(ctx, w.opts().StoreTimeout)
+	defer cancel()
+	expired, err := w.store.ExpireWaiting(pollCtx, w.now())
+	if errors.Is(err, ports.ErrCommitUncertain) {
+		// Read back terminal state before releasing any pins.
+		sweepCtx, cancel := w.durable(ctx)
+		defer cancel()
+		w.sweepPins(sweepCtx)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, job := range expired {
+		w.unpin(ctx, job)
+	}
+	return nil
 }
 
 // update journals evidence durably. UpdateActive is idempotent for the same

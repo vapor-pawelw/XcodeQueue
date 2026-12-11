@@ -94,6 +94,96 @@ func TestFailureAndTimeoutOutcomes(t *testing.T) {
 	}
 }
 
+func TestWaitingDeadlineExpiresWhileBuilderIsLeased(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		phase       model.JobPhase
+		orphan      bool
+		wantOutcome model.JobOutcome
+	}{
+		{"running", model.PhaseRunning, false, model.OutcomeSucceeded},
+		{"restoring after cancellation", model.PhaseRestoring, false, model.OutcomeCancelled},
+		{"restoring an orphaned lease", model.PhaseRestoring, true, model.OutcomeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			restoring, releaseRestore := make(chan struct{}), make(chan struct{})
+			var clockOffset atomic.Int64
+			h := newHarness(t, func(o *Options) {
+				o.Now = func() time.Time { return time.Now().Add(time.Duration(clockOffset.Load())) }
+				if tc.phase == model.PhaseRestoring {
+					o.Checkpoint = func(ctx context.Context, id string, cp Checkpoint) {
+						if id == "job-1" && cp == CheckpointRestore {
+							close(restoring)
+							select {
+							case <-releaseRestore:
+							case <-t.Context().Done():
+							case <-ctx.Done():
+							}
+						}
+					}
+				}
+			})
+			h.proc.set(func(p *fakeProcess) { p.behave = waitForever })
+			h.enqueue("job-1", func(req *model.JobRequest) { req.WaitTimeout = time.Hour })
+			if tc.orphan {
+				h.orphan(model.RecoveryJournal{
+					SavedCheckout: &model.SavedCheckout{Commit: baseCommit},
+					StageStarted:  true,
+				}, model.PhaseRestoring, false)
+			}
+			h.activate()
+			wantLaunches := 0
+			if !tc.orphan {
+				h.proc.handle(0)
+				wantLaunches = 1
+				if tc.phase == model.PhaseRestoring {
+					if _, err := h.store.Cancel(t.Context(), "job-1", time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tc.phase == model.PhaseRestoring {
+				select {
+				case <-restoring:
+				case <-time.After(5 * time.Second):
+					t.Fatal("job did not reach restoration")
+				}
+			}
+			queued := h.enqueue("job-2", func(req *model.JobRequest) { req.WaitTimeout = time.Hour })
+			if queued.Phase != model.PhaseQueued || !h.repo.pinned("job-2") {
+				t.Fatalf("job was not admitted as queued with a pin: %+v", queued)
+			}
+			clockOffset.Store(int64(2 * time.Hour))
+			snap := h.waitFor("queued timeout and pin release with builder leased", func(s model.QueueSnapshot) bool {
+				return findJob(s, "job-2").Outcome != "" && !h.repo.pinned("job-2")
+			})
+			timedOut := findJob(snap, "job-2")
+			if timedOut.Outcome != model.OutcomeTimedOut || timedOut.ClaimedAt != nil ||
+				timedOut.Diagnostic == nil || timedOut.Diagnostic.Code != "wait_timeout" {
+				t.Fatalf("unexpected waiting job: %+v", timedOut)
+			}
+			active := findJob(snap, "job-1")
+			if snap.Active == nil || snap.Active.JobID != active.ID || active.Phase != tc.phase ||
+				!h.repo.pinned(active.ID) || h.proc.launches() != wantLaunches {
+				t.Fatalf("expiry changed the active job or dispatched a second job: %+v", snap)
+			}
+
+			if tc.phase == model.PhaseRestoring {
+				close(releaseRestore)
+			} else {
+				h.proc.handle(0).exit(0)
+			}
+			if job := h.waitTerminal("job-1"); job.Outcome != tc.wantOutcome {
+				t.Fatalf("unexpected active job outcome: %+v", job)
+			}
+			h.waitWorkers()
+			if h.proc.launches() != wantLaunches {
+				t.Fatal("expired job launched after the lease was released")
+			}
+		})
+	}
+}
+
 func TestCancellationBeforeLaunch(t *testing.T) {
 	cases := []struct {
 		name        string

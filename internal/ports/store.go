@@ -41,6 +41,10 @@ type Store interface {
 	// A candidate ID collision with a different job returns ErrJobIDConflict.
 	Enqueue(ctx context.Context, candidateID string, request model.JobRequest, now time.Time) (Admission, error)
 
+	// ExpireWaiting finalizes queued jobs whose wait deadline has arrived and
+	// returns those jobs for pin release. It does not claim work or alter a lease.
+	ExpireWaiting(ctx context.Context, now time.Time) ([]model.Job, error)
+
 	// Claim expires waiting deadlines, then checks pause, builder health and
 	// exclusive ownership and checkout verification before choosing the oldest
 	// surviving job. Job is nil when dispatch is unavailable. A successful

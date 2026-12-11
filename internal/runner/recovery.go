@@ -44,6 +44,7 @@ func (w *worker) recoverActive(ctx context.Context, snap model.QueueSnapshot, le
 	if job == nil {
 		return ports.SafetyResult{}, fmt.Errorf("%w: active lease names unknown job %s", ports.ErrInvalidState, lease.JobID)
 	}
+	defer w.pollWaiting(ctx)()
 	j := lease.Journal
 	w.logf("recovering job %s left by a stopped worker", job.ID)
 	if !j.StageStarted && !j.LaunchPending && j.Process == nil && job.StartedAt == nil {
