@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"xcodequeue/internal/model"
@@ -208,7 +209,7 @@ func TestCancellationDuringMaterialization(t *testing.T) {
 	dir := filepath.Join(request.Registration.Builder.Path, "Vendor")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	ctx = cancelDuringCopy{Context: ctx, cancel: cancel, dir: dir}
+	ctx = duringCopy{Context: ctx, onWrite: cancel, dir: dir}
 	if _, err := (Materializer{}).Materialize(ctx, request); err != context.Canceled {
 		t.Fatalf("mid-copy cancellation returned %v", err)
 	}
@@ -216,18 +217,36 @@ func TestCancellationDuringMaterialization(t *testing.T) {
 	assertNoTemporaryFiles(t, dir)
 }
 
-// Cancel only after at least one chunk of the verified copy was written.
-type cancelDuringCopy struct {
-	context.Context
-	cancel context.CancelFunc
-	dir    string
+func TestRecheckPointerAfterCopy(t *testing.T) {
+	payload := bytes.Repeat([]byte("offline data\n"), 16384)
+	raw := pointerFor(payload)
+	request := stagedRepo(t, map[string][]byte{vendorPath: raw})
+	seedCache(t, request, "lfs", raw, payload)
+	name := filepath.Join(request.Registration.Builder.Path, vendorPath)
+	modified := bytes.Repeat([]byte{'x'}, len(raw))
+	var once sync.Once
+	ctx := duringCopy{Context: t.Context(), dir: filepath.Dir(name), onWrite: func() {
+		once.Do(func() { write(t, name, modified) })
+	}}
+	if _, err := (Materializer{}).Materialize(ctx, request); err == nil {
+		t.Fatal("materialization overwrote a file modified during the copy")
+	}
+	assertFile(t, name, modified)
+	assertNoTemporaryFiles(t, filepath.Dir(name))
 }
 
-func (c cancelDuringCopy) Err() error {
+// Invoke onWrite only after at least one chunk of the copy was written.
+type duringCopy struct {
+	context.Context
+	onWrite func()
+	dir     string
+}
+
+func (c duringCopy) Err() error {
 	matches, _ := filepath.Glob(filepath.Join(c.dir, ".xq-lfs-*"))
 	for _, name := range matches {
 		if info, err := os.Stat(name); err == nil && info.Size() > 0 {
-			c.cancel()
+			c.onWrite()
 		}
 	}
 	return c.Context.Err()

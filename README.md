@@ -128,6 +128,7 @@ against the local object store. To select a subset, put one repo-relative
 path per line in the queue state's `lfs-required-paths` file. Blank lines
 and lines starting with `#` are ignored. An existing list with zero paths
 skips the LFS check.
+[Benchmark your build's queue and LFS timings](docs/validation/lfs-benchmark.md).
 
 Run `xq pause` and wait for an idle, verified dedicated builder before running
 `xq clean --json` to preview queue-owned outputs. With `--apply`, cleanup takes

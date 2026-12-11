@@ -36,7 +36,8 @@ def fixture(root, xq, count, repeats, scope_names):
     home.mkdir(parents=True)
     repo.mkdir()
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update(HOME=str(home), TMPDIR=str(root), GIT_CONFIG_NOSYSTEM="1")
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), TMPDIR=str(root),
+               GIT_CONFIG_NOSYSTEM="1")
 
     def git(*argv, cwd=repo):
         return run(env, cwd, "git", *argv).stdout.strip()
@@ -45,6 +46,9 @@ def fixture(root, xq, count, repeats, scope_names):
     git("config", "user.name", "XQ-26")
     git("config", "user.email", "xq26@example.invalid")
     git("config", "core.hooksPath", os.devnull)
+    for action in ("process", "smudge", "clean"):
+        git("config", "filter.lfs." + action, "")
+    git("config", "filter.lfs.required", "false")
     (repo / "App").mkdir()
     (repo / "App/source.txt").write_text("base\n")
     (repo / ".gitattributes").write_text("*.bin filter=lfs diff=lfs merge=lfs -text\n")
@@ -97,7 +101,7 @@ def fixture(root, xq, count, repeats, scope_names):
                                         for name, (oid, pointer, _) in assets.items()}))
         measurement = run(env, task, sys.executable, str(BENCHMARK), "--xq", xq,
                           "--runs", str(repeats), "--timeout-seconds", "300", "--",
-                          sys.executable, str(verifier), str(manifest), "two words", "--literal-flag", check=False)
+                          sys.executable, "-I", str(verifier), str(manifest), "two words", "--literal-flag", check=False)
         print(f"# {label}, {count} LFS paths", flush=True)
         print(measurement.stdout, end="", flush=True)
         report = re.search(r"Private benchmark files are in (.+)", measurement.stderr)

@@ -30,23 +30,24 @@ func RestorePointers(ctx context.Context, builder, commonDir, commit string, pat
 		return err
 	}
 	defer root.Close()
+	buffer := make([]byte, copyBufferSize)
 	for _, p := range pointers {
 		cachePath := filepath.Join(objectDir, p.oid[:2], p.oid[2:4], p.oid)
-		if err := restorePointer(ctx, root, cachePath, p); err != nil {
+		if err := restorePointer(ctx, root, cachePath, p, buffer); err != nil {
 			return fmt.Errorf("restore LFS pointer %q: %w", p.path, err)
 		}
 	}
 	return nil
 }
 
-func restorePointer(ctx context.Context, root *os.Root, cachePath string, p pointer) error {
+func restorePointer(ctx context.Context, root *os.Root, cachePath string, p pointer, buffer []byte) error {
 	// Retain the working copy if it may be the only copy of this payload.
 	cache, _, err := openRegular(os.Lstat, os.Open, cachePath)
 	if err != nil {
 		return fmt.Errorf("inspect cached LFS payload: %w", err)
 	}
 	defer cache.Close()
-	if err := verifyCopy(ctx, io.Discard, cache, p); err != nil {
+	if err := verifyCopy(ctx, io.Discard, cache, p, buffer); err != nil {
 		return fmt.Errorf("verify cached LFS payload: %w", err)
 	}
 
@@ -63,7 +64,7 @@ func restorePointer(ctx context.Context, root *os.Root, cachePath string, p poin
 	if (before.Mode()&0100 != 0) != p.executable {
 		return errors.New("working file executable bit differs from the commit")
 	}
-	if err := verifyCopy(ctx, io.Discard, file, p); err != nil {
+	if err := verifyCopy(ctx, io.Discard, file, p, buffer); err != nil {
 		return err
 	}
 
@@ -72,7 +73,12 @@ func restorePointer(ctx context.Context, root *os.Root, cachePath string, p poin
 	if err != nil {
 		return err
 	}
-	defer dir.Remove(tempName)
+	replaced := false
+	defer func() {
+		if !replaced {
+			_ = dir.Remove(tempName)
+		}
+	}()
 	_, writeErr := temp.Write(p.raw)
 	if err := errors.Join(writeErr, temp.Chmod(before.Mode().Perm()), temp.Close()); err != nil {
 		return err
@@ -88,5 +94,9 @@ func restorePointer(ctx context.Context, root *os.Root, cachePath string, p poin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return dir.Rename(tempName, name)
+	if err := dir.Rename(tempName, name); err != nil {
+		return err
+	}
+	replaced = true
+	return nil
 }
