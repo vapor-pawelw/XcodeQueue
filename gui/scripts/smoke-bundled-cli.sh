@@ -24,7 +24,8 @@
 # and shell files are not read or written.
 #
 # Needs: macOS, Go, Git, Xcode toolchain, and Accessibility permission for the
-# terminal running this script (System Settings > Privacy & Security).
+# terminal running this script (System Settings > Privacy & Security). The
+# Accessibility calls go through scripts/ax-helper.swift, compiled for the run.
 # Usage: scripts/smoke-bundled-cli.sh      KEEP=1 keeps the temporary directory.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -103,44 +104,10 @@ launch_gui() {
 }
 
 # --- Accessibility helpers (find controls by identifier) ----------------------------
+ax_tool="$work/ax-helper"
+(cd "$here" && swiftc -O scripts/ax-helper.swift -o "$ax_tool" 2>/dev/null) || fail "could not build the Accessibility helper"
 ax() { # $1 identifier  $2 action: click | exists | enabled | value | set:TEXT | menu:ITEM
-  osascript - "$gui_pid" "$1" "$2" <<'AS' 2>/dev/null || echo error
-on run argv
-  set thePid to (item 1 of argv) as integer
-  set ident to item 2 of argv
-  set act to item 3 of argv
-  tell application "System Events"
-    set p to first application process whose unix id is thePid
-    if (count of windows of p) is 0 then return "nowindow"
-    set els to entire contents of window 1 of p
-    repeat with e in els
-      try
-        if (value of attribute "AXIdentifier" of e) is ident then
-          if act is "click" then
-            click e
-            return "ok"
-          else if act is "exists" then
-            return "yes"
-          else if act is "enabled" then
-            return (enabled of e) as text
-          else if act is "value" then
-            return (value of e) as text
-          else if act starts with "set:" then
-            set value of e to (text 5 thru -1 of act)
-            return "ok"
-          else if act starts with "menu:" then
-            click e
-            delay 0.4
-            click menu item (text 6 thru -1 of act) of menu 1 of e
-            return "ok"
-          end if
-        end if
-      end try
-    end repeat
-  end tell
-  return "notfound"
-end run
-AS
+  "$ax_tool" "$gui_pid" "$1" "$2" 2>/dev/null || echo error
 }
 wait_for() { # $1 description  $2 identifier  $3 action  $4 expected  [$5 tries]
   n=0
@@ -165,6 +132,22 @@ hash_tree() { (cd "$1" && find . -type f -not -path './.git/*' -print0 | sort -z
 launch_gui
 wait_for "the setup sheet" setup-repository exists yes 80
 echo "ok: first launch shows setup (no executable was ever chosen)"
+
+# The Terminal row is an optional step: on, with what happens next, nothing written yet.
+[ "$(ax setup-terminal value)" = 1 ] || fail "the Terminal option is not on by default for a first install"
+ax setup-terminal click >/dev/null
+wait_for "the Terminal option to turn off" setup-terminal value 0 20
+ax setup-terminal click >/dev/null
+wait_for "the Terminal option to turn on" setup-terminal value 1 20
+echo "ok: the Terminal option can be skipped and chosen again"
+
+# Skipping leaves one clear action in the middle of the window, and no diagnostic.
+ax setup-close click >/dev/null
+wait_for "the empty state's Set Up action" empty-setup exists yes 40
+[ ! -e "$home/.zshenv" ] && [ ! -e "$home/.local/bin/xq" ] || fail "skipping setup wrote something"
+echo "ok: skipping first-run setup leaves the empty state with its Set Up action"
+ax empty-setup click >/dev/null
+wait_for "setup to reopen from the empty state" setup-repository exists yes 40
 
 ax setup-repository "set:$task" >/dev/null
 set_toggle setup-client-claude 1

@@ -178,7 +178,9 @@ public struct GUISettings: Equatable, Sendable {
     }
 
     public func makeClient(runner: any CommandRunning = ProcessCommandRunner()) throws -> XQClient {
-        guard isComplete else { throw XQError.notConfigured }
+        // The executable first: a broken or missing xq must not look like routine setup.
+        guard !cliPath.isEmpty else { throw XQError.executableUnavailable(path: "") }
+        guard !repositoryPath.isEmpty else { throw XQError.notConfigured }
         return XQClient(
             executable: URL(fileURLWithPath: cliPath),
             repository: URL(fileURLWithPath: repositoryPath, isDirectory: true), runner: runner)

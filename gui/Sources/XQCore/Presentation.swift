@@ -118,3 +118,45 @@ public enum Display {
         }
     }
 }
+
+/// What the main window shows in place of the queue. Routine first-time setup
+/// (nothing chosen yet, or a repository without a builder) is an empty state
+/// with one action. Everything else that stops the queue stays a diagnostic.
+public enum QueueScreen: Equatable, Sendable {
+    case reading
+    case queue
+    case needsSetup(SetupReason)
+    /// A real failure, with no last-known queue to show.
+    case unavailable(XQError)
+
+    public enum SetupReason: Equatable, Sendable {
+        case noRepository
+        case noBuilder
+
+        public var title: String {
+            switch self {
+            case .noRepository: "Set up XcodeQueue"
+            case .noBuilder: "No queue for this repository yet"
+            }
+        }
+
+        public var message: String {
+            switch self {
+            case .noRepository:
+                "Choose a repository and XcodeQueue prepares a build queue for it. Nothing changes until you confirm."
+            case .noBuilder:
+                "XcodeQueue creates a builder for this repository, so queued builds have somewhere to run. Nothing changes until you confirm."
+            }
+        }
+    }
+}
+
+extension QueueScreen {
+    public init(snapshot: QueueSnapshot?, error: XQError?) {
+        if snapshot != nil { self = .queue; return }
+        guard let error else { self = .reading; return }
+        if error == .notConfigured { self = .needsSetup(.noRepository) }
+        else if error.isUnregisteredRepository { self = .needsSetup(.noBuilder) }
+        else { self = .unavailable(error) }
+    }
+}

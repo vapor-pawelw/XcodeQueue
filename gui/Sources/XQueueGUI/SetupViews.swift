@@ -137,15 +137,24 @@ private struct ChoosePage: View {
                 Text("Added inside this worktree only. Detected is a suggestion, not proof hooks are active.")
             }
             Section("Terminal") {
-                Toggle(isOn: $setup.installTerminalCommand) {
+                if setup.terminalStatus.isChoice {
+                    Toggle(isOn: $setup.installTerminalCommand) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Use xq in Terminal")
+                            TerminalStatusLine(status: setup.terminalStatus, selected: setup.installTerminalCommand)
+                        }
+                    }
+                    .accessibilityIdentifier("setup-terminal")
+                    .help("Lets you and your agents run xq from new Terminal windows. The app always uses its own copy.")
+                } else {
+                    // Nothing to choose: installed, or something else is in the way.
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Use xq in Terminal")
-                        TerminalStatusLine(status: setup.terminalStatus)
+                        TerminalStatusLine(status: setup.terminalStatus, selected: false)
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("setup-terminal-status")
                 }
-                .disabled(!setup.terminalStatus.canRepair)
-                .accessibilityIdentifier("setup-terminal")
-                .help("Lets you and your agents run xq from new Terminal windows. The app always uses its own copy.")
             }
             Section {
                 DisclosureGroup("Advanced") {
@@ -166,17 +175,20 @@ private struct ChoosePage: View {
 
 private struct TerminalStatusLine: View {
     let status: TerminalCommandStatus
+    let selected: Bool
 
     var body: some View {
+        let detail = status.choiceDetail(selected: selected)
         switch status.command {
         case .conflict:
-            Label(status.summary, systemImage: "exclamationmark.triangle.fill")
+            Label(detail, systemImage: "exclamationmark.triangle.fill")
                 .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
         case .current:
-            Label(status.summary, systemImage: status.isCurrent ? "checkmark.circle.fill" : "exclamationmark.circle")
+            Label(detail, systemImage: status.isCurrent ? "checkmark.circle.fill" : "exclamationmark.circle")
                 .font(.caption).foregroundStyle(status.isCurrent ? .green : .orange)
         default:
-            Text(status.summary).font(.caption).foregroundStyle(.secondary)
+            // A normal first install is a plain, optional step. No warning colour.
+            Text(detail).font(.caption).foregroundStyle(.secondary)
         }
     }
 }
