@@ -28,6 +28,10 @@ type run struct {
 	journal model.RecoveryJournal
 	ctx     context.Context // Cancelled by persisted cancellation or worker shutdown.
 	cancel  context.CancelCauseFunc
+
+	checkoutTime time.Duration
+	assetsTime   time.Duration
+	restoreTime  time.Duration
 }
 
 // end describes how a job finishes after it may have touched the builder.
@@ -123,6 +127,7 @@ func (r *run) execute() (bool, error) {
 	if r.stopped() {
 		return false, r.requeue(r.cancelDiag())
 	}
+	started := time.Now()
 	snapshot, err := w.snapshotCheckout(r.ctx, r.job)
 	var saved model.SavedCheckout
 	if err == nil {
@@ -132,6 +137,7 @@ func (r *run) execute() (bool, error) {
 			saved, err = w.deps().Checkout.Preflight(r.ctx, r.builder(), r.commit())
 		}
 	}
+	r.checkoutTime = time.Since(started)
 	if r.cancelled() {
 		return false, r.requeue(r.cancelDiag())
 	}
@@ -167,12 +173,14 @@ func (r *run) execute() (bool, error) {
 		return false, r.finish(end{outcome: model.OutcomeFailed, staged: true, diag: stateDiag(err)})
 	}
 	// Staging is not interrupted part way; cancellation is honored after it.
+	started = time.Now()
 	stageCtx := context.WithoutCancel(r.ctx)
 	if snapshot != nil {
 		err = snapshot.StageSnapshot(stageCtx, r.builder(), r.job.Request.Source, saved)
 	} else {
 		err = w.deps().Checkout.Stage(stageCtx, r.builder(), r.commit(), saved)
 	}
+	r.checkoutTime += time.Since(started)
 	if err != nil {
 		return false, r.finish(end{outcome: model.OutcomeFailed, staged: true, diag: &model.Diagnostic{
 			Code:    "stage_failed",
@@ -201,7 +209,10 @@ func (r *run) execute() (bool, error) {
 			}})
 		}
 	}
-	if e, ok := r.materialize(); !ok {
+	started = time.Now()
+	e, ok := r.materialize()
+	r.assetsTime = time.Since(started)
+	if !ok {
 		return false, r.finish(e)
 	}
 	if snapshot == nil {
@@ -359,13 +370,21 @@ func (r *run) finish(e end) error {
 		safety = blocked(processDiag(r.job, r.journal.Process, e.process))
 	case e.staged:
 		_ = r.record(ports.ActiveUpdate{Phase: model.PhaseRestoring})
-		if err := w.restore(r.ctx, r.job, *r.journal.SavedCheckout); err != nil {
+		started := time.Now()
+		err := w.restore(r.ctx, r.job, *r.journal.SavedCheckout)
+		r.restoreTime = time.Since(started)
+		if err != nil {
 			safety = blocked(restoreDiag(r.builder(), *r.journal.SavedCheckout, err))
 		}
 	}
 	if e.outcome == "" {
 		e.outcome = model.OutcomeFailed
 	}
+	// Publish before finalization so a waiting client can read the sample as
+	// soon as it sees a terminal job. Zero means the phase wasn't measured.
+	w.logf("xq_phase_timing_v1 job=%s admitted_at=%s checkout_ns=%d assets_ns=%d restore_ns=%d",
+		model.JobReference(r.job.Sequence), r.job.AdmittedAt.UTC().Format(time.RFC3339Nano),
+		r.checkoutTime.Nanoseconds(), r.assetsTime.Nanoseconds(), r.restoreTime.Nanoseconds())
 	job, err := w.finalize(r.ctx, r.token, r.job.ID, ports.Completion{
 		Outcome:          e.outcome,
 		FinishedAt:       w.now(),

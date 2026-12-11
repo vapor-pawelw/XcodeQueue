@@ -20,7 +20,9 @@ var (
 	errPayload      = errors.New("LFS payload does not match the pointer")
 )
 
-func materialize(ctx context.Context, root *os.Root, cachePath string, p pointer) error {
+const copyBufferSize = 32 << 10
+
+func materialize(ctx context.Context, root *os.Root, cachePath string, p pointer, buffer []byte) error {
 	dir, base, err := openAssetDir(root, p.path)
 	if err != nil {
 		return err
@@ -32,11 +34,8 @@ func materialize(ctx context.Context, root *os.Root, cachePath string, p pointer
 	}
 	defer current.Close()
 	if info.Size() == p.size {
-		err := verifyCopy(ctx, io.Discard, current, p)
+		err := verifyCopy(ctx, io.Discard, current, p, buffer)
 		if !errors.Is(err, errPayload) {
-			return err
-		}
-		if _, err := current.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
 	}
@@ -61,9 +60,14 @@ func materialize(ctx context.Context, root *os.Root, cachePath string, p pointer
 	if err != nil {
 		return err
 	}
-	defer dir.Remove(tempName)
+	replaced := false
+	defer func() {
+		if !replaced {
+			_ = dir.Remove(tempName)
+		}
+	}()
 	defer temp.Close()
-	err = verifyCopy(ctx, temp, cache, p)
+	err = verifyCopy(ctx, temp, cache, p, buffer)
 	if errors.Is(err, errPayload) {
 		return errCacheInvalid
 	}
@@ -78,21 +82,24 @@ func materialize(ctx context.Context, root *os.Root, cachePath string, p pointer
 	}
 
 	// Recheck the staged file before replacing it after a potentially large copy.
-	staged, latest, err := openRegular(root.Lstat, root.Open, filepath.FromSlash(p.path))
+	latest, err := root.Lstat(filepath.FromSlash(p.path))
 	if err != nil {
 		return err
 	}
-	defer staged.Close()
 	if !os.SameFile(info, latest) || info.Mode() != latest.Mode() {
 		return errors.New("staged file changed during LFS materialization")
 	}
-	if err := matchPointer(staged, latest, p); err != nil {
+	if err := matchPointer(current, latest, p); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return dir.Rename(tempName, base)
+	if err := dir.Rename(tempName, base); err != nil {
+		return err
+	}
+	replaced = true
+	return nil
 }
 
 func openAssetDir(root *os.Root, name string) (*os.Root, string, error) {
@@ -151,18 +158,19 @@ func openRegular(lstat func(string) (os.FileInfo, error), open func(string) (*os
 
 func matchPointer(file *os.File, info os.FileInfo, p pointer) error {
 	if info.Size() == int64(len(p.raw)) {
-		data, err := io.ReadAll(io.LimitReader(file, int64(len(p.raw)+1)))
-		if err != nil {
+		var data [pointerLimit]byte
+		n, err := file.ReadAt(data[:len(p.raw)+1], 0)
+		if err != nil && err != io.EOF {
 			return err
 		}
-		if bytes.Equal(data, p.raw) {
+		if n == len(p.raw) && bytes.Equal(data[:n], p.raw) {
 			return nil
 		}
 	}
 	return errors.New("working file differs from both the staged pointer and its expected payload")
 }
 
-func verifyCopy(ctx context.Context, dst io.Writer, src io.Reader, p pointer) error {
+func verifyCopy(ctx context.Context, dst io.Writer, src io.Reader, p pointer, buffer []byte) error {
 	hash := sha256.New()
 	writer := io.MultiWriter(dst, hash)
 	var small bytes.Buffer
@@ -170,7 +178,7 @@ func verifyCopy(ctx context.Context, dst io.Writer, src io.Reader, p pointer) er
 		writer = io.MultiWriter(dst, hash, &small)
 	}
 	reader := contextReader{ctx: ctx, src: src}
-	count, err := io.Copy(writer, io.LimitReader(reader, p.size))
+	count, err := io.CopyBuffer(writer, io.LimitReader(reader, p.size), buffer)
 	if err != nil {
 		return err
 	}
@@ -181,11 +189,16 @@ func verifyCopy(ctx context.Context, dst io.Writer, src io.Reader, p pointer) er
 		}
 		return errPayload
 	}
-	if count != p.size || hex.EncodeToString(hash.Sum(nil)) != p.oid {
+	var digest [sha256.Size]byte
+	var encoded [sha256.Size * 2]byte
+	hex.Encode(encoded[:], hash.Sum(digest[:0]))
+	if count != p.size || string(encoded[:]) != p.oid {
 		return errPayload
 	}
-	if _, found, _ := parsePointer(small.Bytes()); found {
-		return errPayload
+	if p.size < pointerLimit {
+		if _, found, _ := parsePointer(small.Bytes()); found {
+			return errPayload
+		}
 	}
 	return nil
 }

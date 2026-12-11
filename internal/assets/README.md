@@ -12,6 +12,10 @@ blobs in an automatic scan already carry their entire content. Pointer extension
 that require transforms fail preflight. The cache uses the registered common Git
 directory and honors `lfs.storage` from Git configuration.
 
+Small explicit selections use literal Git pathspecs to reduce tree traversal.
+Large lists use one full tree walk and exact path lookup, keeping Git's argument
+size and the cost of matching many pathspecs bounded.
+
 Preflight verifies size and SHA-256 before atomically replacing each staged pointer.
 A later error or cancellation can leave previously verified payloads in place.
 
@@ -37,6 +41,9 @@ switching back. The normalizer does not write the Git index.
 Run `go test -v ./internal/assets`. The fixtures use genuine v1 pointer bytes
 and seed cache objects offline. `TestGitStatusAfterMaterialization` uses a local
 stand-in clean filter.
+
+See the [LFS benchmark](../../docs/validation/lfs-benchmark.md) for phase timings,
+the synthetic fixture and instructions for running your build on the target Mac.
 
 Real Git LFS validation is pending on the target Mac. In an isolated test repo,
 commit an LFS-tracked asset with real Git LFS installed and stage it in the linked
