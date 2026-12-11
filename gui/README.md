@@ -77,8 +77,8 @@ banner. The last good state stays visible during a failure.
 
 ## Setup (XQ-23)
 
-Setup opens on first launch and from the toolbar's More menu, the empty state and
-the banner shown when the repository has no builder. It has two pages, **Choose**
+Setup opens on first launch and can be reopened from the toolbar's More menu or
+the empty state when a repository or its builder has yet to be set up. It has two pages, **Choose**
 and **Review**. Move between them with Back/Continue, the page dots or a horizontal
 two-finger swipe in either direction. A swipe that starts over an editable field or
 sideways-scrolling output is left to that control.

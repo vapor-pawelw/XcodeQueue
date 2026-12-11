@@ -65,6 +65,15 @@ public final class QueueViewModel {
     // MARK: Derived state
 
     public var status: QueueStatus? { snapshot?.status }
+    public var screen: QueueScreen { QueueScreen(snapshot: snapshot, error: connectionError) }
+    /// The error to show as a diagnostic bar. Routine first-time setup has its own
+    /// empty state and needs none, but a failure stays visible, with or without
+    /// a last-known queue.
+    public var diagnosticError: XQError? {
+        guard let connectionError else { return nil }
+        if case .needsSetup = screen { return nil }
+        return connectionError
+    }
     public var editSafety: EditSafety? { status.map(EditSafety.init) }
     public var selectedJob: Job? { status?.jobs.first { $0.id == selectedJobID } }
     public var isMainWorktree: Bool { status?.builder.mode == .mainWorktree }
