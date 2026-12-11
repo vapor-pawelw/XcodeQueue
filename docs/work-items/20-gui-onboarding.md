@@ -13,6 +13,9 @@ supported client manually. Availability is a suggestion, not proof of hook
 activation. Show the selected worktree before executing the user's explicit
 choice. Offer explicit queue setup with the default dedicated builder if the
 repository is not registered, leaving a separate action for agent integration.
+Let the user move between onboarding pages with a horizontal trackpad swipe
+in either direction. Keep Back and Continue available. Page changes must not
+initiate builder setup or installation.
 
 Run the existing `xq install <target>` through the GUI's CLI client. Report
 changed files, conflicts and trust steps from CLI output. Preserve partial
@@ -20,5 +23,6 @@ results and continue offering independent client choices. Do not write agent
 configuration or register a builder merely by opening or skipping onboarding.
 
 **Accept** · Verify first launch, reopening setup, client detection with and
-without PATH entries, manual selection, argument arrays, conflict handling and
-idempotent installation from the GUI into the selected temporary worktree.
+without PATH entries, manual selection, argument arrays, conflict handling,
+left and right page navigation, and idempotent installation from the GUI into
+the selected temporary worktree.
