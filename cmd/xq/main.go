@@ -22,7 +22,7 @@ const (
 	workerCommand = "__worker"
 	usage         = `Usage:
   xq init [--use-main-worktree]
-  xq run [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
+  xq run [--snapshot [--include PATH]...] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
   xq status [JOB] [--json]
   xq logs JOB [--tail N]
   xq wait JOB [--timeout DURATION]

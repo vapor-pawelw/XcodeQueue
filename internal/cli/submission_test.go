@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +71,40 @@ func TestAdmissionPreservesPotentiallyOwnedPins(t *testing.T) {
 			checkPin(t, f.cwd, candidate, commit)
 		})
 	}
+}
+
+func TestSnapshotUncertainAdmissionCanBeReplayed(t *testing.T) {
+	f := newFixture(t)
+	f.mustRun(t, "init")
+	writeFile(t, filepath.Join(f.cwd, "app", "README"), "snapshot input\n")
+	const first, retry = "snapshot-first", "snapshot-retry"
+	f.cli.candidateID = func() string { return first }
+	f.cli.openStore = func(string) (ports.Store, error) {
+		return enqueueStore{Store: f.state, enqueue: func(ctx context.Context, id string, req model.JobRequest, now time.Time) (ports.Admission, error) {
+			if _, err := f.state.Enqueue(ctx, id, req, now); err != nil {
+				t.Fatal(err)
+			}
+			return ports.Admission{}, ports.ErrCommitUncertain
+		}}, nil
+	}
+	args := []string{"run", "--snapshot", "--request-id", "snapshot-uncertain", "--", "build"}
+	got := invoke(t.Context(), f.cli, f.cwd, args...)
+	if got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, "uncertain") ||
+		!strings.Contains(got.stderr, "--request-id") {
+		t.Fatalf("run: %+v", got)
+	}
+	commit := git(t, f.cwd, "rev-parse", "refs/xcodequeue/jobs/"+first)
+	if source := git(t, f.cwd, "show", commit+":app/README"); source != "snapshot input" {
+		t.Fatalf("uncertain pin points to %q", source)
+	}
+	f.cli.candidateID = func() string { return retry }
+	f.cli.openStore = func(string) (ports.Store, error) { return f.state, nil }
+	got = invoke(t.Context(), f.cli, f.cwd, args...)
+	if got.code != 0 || got.stdout != "job-1\n" || !strings.Contains(got.stderr, "Selected commit "+commit) {
+		t.Fatalf("run replay: %+v", got)
+	}
+	checkPin(t, f.cwd, first, commit)
+	checkPin(t, f.cwd, retry, "")
 }
 
 func TestCandidateAlreadyInHistoryIsRejectedBeforePinning(t *testing.T) {

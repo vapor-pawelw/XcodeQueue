@@ -35,6 +35,11 @@ type Repository interface {
 	// unborn HEAD or unavailable source returns an error before admission.
 	ResolveSource(ctx context.Context, loc model.Location) (model.SourceSelection, error)
 
+	// ResolveSnapshot makes a deterministic child of HEAD from the caller's
+	// worktree bytes. Includes are exact untracked paths relative to its root.
+	// The returned commit needs the same admission pin as any other source.
+	ResolveSnapshot(ctx context.Context, loc model.Location, builder model.Builder, includes []string) (model.SourceSelection, error)
+
 	// Pin creates the queue-owned ref refs/xcodequeue/jobs/<jobID> at commit.
 	// The operation is idempotent for the same ID and commit.
 	Pin(ctx context.Context, repo model.Repository, jobID, commit string) error

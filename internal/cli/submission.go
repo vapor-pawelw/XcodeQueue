@@ -11,11 +11,18 @@ import (
 	"xcodequeue/internal/ports"
 )
 
-func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot, loc model.Location, request model.JobRequest, out, stderr io.Writer) error {
-	selection, err := c.repository.ResolveSource(ctx, loc)
+func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot, loc model.Location, cmd *command, out, stderr io.Writer) error {
+	var selection model.SourceSelection
+	var err error
+	if cmd.capture {
+		selection, err = c.repository.ResolveSnapshot(ctx, loc, q.reg.Builder, cmd.includes)
+	} else {
+		selection, err = c.repository.ResolveSource(ctx, loc)
+	}
 	if err != nil {
 		return err
 	}
+	request := cmd.request
 	request.Source = selection.Source
 	id := c.candidateID()
 	if findStoredJob(snapshot, id) != nil {
@@ -50,7 +57,9 @@ func (c *CLI) submit(ctx context.Context, q queue, snapshot model.QueueSnapshot,
 	reference := model.JobReference(job.Sequence)
 	_, writeErr := fmt.Fprintln(out, reference)
 	fmt.Fprintf(stderr, "Selected commit %s\n", job.Request.Source.Commit)
-	if selection.HasExcluded {
+	if cmd.capture && selection.HasExcluded {
+		fmt.Fprintln(stderr, "Other untracked files were excluded from the snapshot.")
+	} else if selection.HasExcluded {
 		fmt.Fprintln(stderr, "Uncommitted changes were excluded.")
 	}
 	if job.Outcome == "" {

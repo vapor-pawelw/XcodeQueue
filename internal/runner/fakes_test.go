@@ -256,6 +256,10 @@ func (r *fakeRepo) ResolveSource(context.Context, model.Location) (model.SourceS
 	return model.SourceSelection{}, fmt.Errorf("unused")
 }
 
+func (r *fakeRepo) ResolveSnapshot(context.Context, model.Location, model.Builder, []string) (model.SourceSelection, error) {
+	panic("not used by the runner")
+}
+
 func (r *fakeRepo) Pin(_ context.Context, _ model.Repository, id, commit string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

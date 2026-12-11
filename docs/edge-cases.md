@@ -57,7 +57,7 @@ the submitting branch moves or its worktree has local changes. If the builder is
 the main worktree, cover staged and unstaged edits, untracked-file collisions,
 pause/resume, and changes that prevent restoring the original checkout.
 
-The checks below apply when adding support for uncommitted snapshots.
+Check these cases for opt-in snapshots.
 
 - Cover clean, staged-only, unstaged-only, mixed, rename, deletion, file mode, symlink,
   and untracked-file changes.
@@ -65,8 +65,8 @@ The checks below apply when adding support for uncommitted snapshots.
   secrets, caches, local credentials, and large irrelevant assets.
 - If a source file changes after job submission, the current job must remain bound to
   the captured content and report that later edits were not included.
-- Source state includes submodule gitlinks and the content/state of initialized
-  submodules if the build consumes them.
+- Retain unchanged, unpopulated submodule gitlinks. Refuse snapshots of populated
+  submodules or changed gitlinks until the builder can stage those contents.
 - Generated files, project generation, resource scripts, and repository tooling may
   consult branch name, commit SHA, or Git status. Preserve or explicitly emulate that
   metadata in the builder.
@@ -74,8 +74,8 @@ The checks below apply when adding support for uncommitted snapshots.
 - Detect source changes that happen during capture or verify capture by manifest/hash.
 - A job must not cause another queued job to inherit uncommitted files or generated
   inputs from the prior build.
-- Do not mutate the submitting worktree's index, branch, refs, or working tree just to
-  prepare a build.
+- Preserve the submitting worktree's index, branch and working files. The
+  snapshot uses the usual queue-owned pin until the job is finalized.
 
 ## Git LFS and other assets
 
@@ -83,8 +83,8 @@ The checks below apply when adding support for uncommitted snapshots.
   configured fetch source is reachable; do not feed pointer text to a build silently.
 - LFS object present in shared object storage but not materialized in builder: verify
   that checkout/sync uses the shared object locally and materializes the content.
-- LFS payload changed in the source worktree but not committed: define whether that is
-  allowed and ensure the snapshot captures a valid pointer/object pair.
+- Refuse snapshots of new or changed LFS content. Unchanged payloads must match
+  the committed pointer, which the builder uses for its existing preflight.
 - Git LFS smudge/fetch failure or partial transfer: retain an actionable failed state;
   a retry must be idempotent and must not corrupt builder files.
 - Vendor directories and generated frameworks may be LFS-managed or read-only. Validate

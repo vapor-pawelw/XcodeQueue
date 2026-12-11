@@ -43,7 +43,7 @@ Observed in the `buyers-app-ios` checkout on 2026-12-10:
 2. The first useful version runs one top-level local verification job at a time. Bazel
    and Xcode retain their own internal parallelism within that job.
 3. Each build request pins a commit from the submitting worktree. Local commits work
-   without a push. Support for uncommitted changes is a later extension.
+   without a push. Use `xq run --snapshot` to capture worktree edits on demand.
 4. Required Git LFS assets are materialized in the stable build workspace, while all
    worktrees continue to share the Git LFS object store.
 5. Queue instructions in `AGENTS.md` are useful but advisory. Where the agent harness

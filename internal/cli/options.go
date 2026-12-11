@@ -13,7 +13,7 @@ import (
 
 const usage = `Usage:
   xq init [--use-main-worktree]
-  xq run [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
+  xq run [--snapshot [--include PATH]...] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
   xq status [JOB] [--json]
   xq logs JOB [--tail N]
   xq wait JOB [--timeout DURATION]
@@ -36,6 +36,8 @@ type command struct {
 	tail     int
 	timeout  time.Duration
 	request  model.JobRequest
+	capture  bool
+	includes []string
 }
 
 func parse(args []string) (command, error) {
@@ -59,6 +61,14 @@ func parse(args []string) (command, error) {
 		flags.StringVar(&cmd.request.RequestID, "request-id", "", "")
 		flags.DurationVar(&cmd.request.WaitTimeout, "wait-timeout", 0, "")
 		flags.DurationVar(&cmd.request.RunTimeout, "run-timeout", 0, "")
+		flags.BoolVar(&cmd.capture, "snapshot", false, "")
+		flags.Func("include", "", func(path string) error {
+			if path == "" {
+				return errors.New("path is empty")
+			}
+			cmd.includes = append(cmd.includes, path)
+			return nil
+		})
 	case "status", "doctor":
 		flags.BoolVar(&cmd.json, "json", false, "")
 	case "logs":
@@ -104,6 +114,8 @@ func parse(args []string) (command, error) {
 		return command{}, fmt.Errorf("xq %s: unexpected argument %q", cmd.name, rest[0])
 	}
 	switch {
+	case len(cmd.includes) != 0 && !cmd.capture:
+		return command{}, errors.New("xq run: --include requires --snapshot")
 	case cmd.ifActive != "" && !cmd.abort:
 		return command{}, errors.New("xq pause: --if-active requires --abort")
 	case cmd.request.WaitTimeout < 0 || cmd.request.RunTimeout < 0:

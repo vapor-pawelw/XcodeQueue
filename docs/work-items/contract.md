@@ -8,10 +8,13 @@ compose them at the CLI entry point. The numbered work items refine
 
 ## Repository and builder
 
-- One queue per canonical Git common directory. A task worktree supplies its local
-  `HEAD` commit, branch and working directory at submission. The CLI reports
-  uncommitted changes as excluded. Local commits need no push. Protect the SHA with
-  a queue-owned local ref until the job is finalized.
+- One queue per canonical Git common directory. A task worktree supplies its
+  branch and working directory at submission. By default the CLI selects local
+  `HEAD` and reports excluded edits. With `--snapshot` it selects a synthetic
+  child of `HEAD` built from the current worktree bytes of indexed paths and
+  exact nonignored untracked files named by `--include`. The real index remains
+  untouched. Local commits need no push. Protect the selected SHA with a
+  queue-owned local ref until the job is finalized.
 - `xq init` creates a dedicated linked worktree at
   `~/.local/share/xcodequeue/builders/<repo-id>`. `xq init --use-main-worktree`
   explicitly registers the repository's main worktree. Setup is idempotent. Changing
@@ -29,7 +32,7 @@ compose them at the CLI entry point. The numbered work items refine
 | Command | Contract |
 | --- | --- |
 | `xq init [--use-main-worktree]` | Register a builder for the current repository. |
-| `xq run [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...` | Save an argv array and pinned commit, return a numbered job reference after admission. The worker runs it from the equivalent directory within the builder. |
+| `xq run [--snapshot [--include PATH]...] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...` | Save an argv array and pinned commit, return a numbered job reference after admission. The worker runs it from the equivalent directory within the builder. |
 | `xq status [JOB] [--json]` | Return queue state or one job. JSON uses a versioned top-level envelope. |
 | `xq logs JOB [--tail N]` | Read a bounded tail of captured output. |
 | `xq wait JOB [--timeout DURATION]` | Return the terminal outcome. A client timeout leaves the job queued or running. |
@@ -41,7 +44,8 @@ compose them at the CLI entry point. The numbered work items refine
 | `xq clean [--apply] [--json]` | Preview dedicated builder cleanup by default. Apply only on explicit request. |
 
 - Admit in durable FIFO order. `--request-id` retries return the same reference for
-  the same request and reject reuse with different input. Queue timeout starts at
+  the same request and reject reuse with different input. Snapshot source identity
+  is deterministic for the same parent and captured tree. Queue timeout starts at
   admission and expires only a waiting job. The worker publishes the timeout on
   its next poll, even while another job holds the builder lease. Run timeout
   starts at child launch.

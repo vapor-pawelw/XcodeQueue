@@ -69,16 +69,20 @@ idempotency key scoped to the submitting client/request.
 
 ## Source selection
 
-The first version resolves the submitting worktree's `HEAD` to a full commit SHA
+By default, the CLI resolves the submitting worktree's `HEAD` to a full commit SHA
 when the job is submitted. The commit can be on a local branch. Later commits, staged
 or unstaged changes, and untracked files are excluded from the build. The CLI reports
 the selected SHA and tells the caller when their worktree has excluded local changes.
 The runner checks out that SHA in the configured builder, including when a branch has
 moved since submission.
 
-Support for uncommitted source snapshots can follow if needed. Candidate approaches
-include a temporary Git tree built with a private index and a filesystem snapshot
-with a verified manifest.
+`xq run --snapshot` builds a Git tree from the indexed paths' current worktree
+bytes and any exact nonignored untracked paths named by `--include`. It
+builds the tree with a private Git index and rechecks the captured inputs
+before admission. The synthetic commit has the submitting `HEAD` as parent
+and a stable identity for the same parent and tree, so request-ID replay uses
+the same admission contract. Edits can continue after the queue pins the
+snapshot. The user index, branch and working files retain their state.
 
 ## Queue and locking model
 

@@ -80,6 +80,37 @@ Share the reference, repository, and selected commit with the submitting
 agent so it can check the same job. The CLI also accepts the exact opaque IDs
 printed by older versions. A client timeout from `xq wait` leaves the job
 with the queue.
+
+### Build current worktree edits
+
+Use `--snapshot` to queue the bytes currently on disk for Git-indexed files.
+A staged new file is included. When a file has both staged and unstaged edits,
+the working file supplies the bytes. A file missing from disk or removed from
+the index is excluded. The branch and staging area keep their current state.
+
+```sh
+xq run --snapshot -- xcodebuild -scheme 'App Tests' test
+xq run --snapshot --include 'App/Local Fixture.json' -- ./scripts/run-tests
+```
+
+Repeat `--include PATH` for individual nonignored untracked files or symlinks.
+Use literal paths relative to the worktree root, even when submitting from a
+subdirectory. Ignored files and unselected untracked files stay out of the
+snapshot. The queue pins a synthetic child of the submitting `HEAD` with
+XcodeQueue as its author and reports the snapshot commit. Keep the same
+`HEAD`, source bytes and command when retrying with the same request ID.
+Later edits leave an admitted job's source unchanged. If capture sees a
+concurrent edit, wait for the edits to finish and submit again.
+
+Use a task worktree separate from the builder when submitting edits. Snapshot
+capture refuses sparse index entries, conflicts, populated or changed
+submodules, and Git filters or checkout conversions that could change the
+captured bytes. An unchanged Git LFS pointer or a matching local payload
+reuses the committed pointer and the worker's regular LFS preflight. Commit
+new or changed LFS inputs and submit with the default `xq run` workflow.
+
+### Queue controls
+
 `--wait-timeout` caps the time spent queued. A running worker records the
 expired job even while another job holds the builder. If a builder block has
 stopped the worker, it checks waiting deadlines when dispatch resumes.

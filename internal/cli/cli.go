@@ -143,7 +143,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 
 	switch cmd.name {
 	case "run":
-		return c.submit(ctx, q, snapshot, loc, cmd.request, stdout, stderr)
+		return c.submit(ctx, q, snapshot, loc, cmd, stdout, stderr)
 	case "status":
 		return writeStatus(stdout, snapshot, job, cmd.json, c.now())
 	case "logs":

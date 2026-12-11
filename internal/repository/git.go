@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,17 @@ import (
 // git runs against either a specific checkout or the shared Git directory.
 // Ignore inherited per-repository overrides, such as a hook's GIT_INDEX_FILE.
 func git(ctx context.Context, dir, commonDir string, args ...string) ([]byte, error) {
+	return runGitCommand(ctx, dir, commonDir, gitOptions{}, args...)
+}
+
+type gitOptions struct {
+	input io.Reader
+	env   []string
+	// Match the worker's checkout environment when validating snapshot inputs.
+	clearGitEnv bool
+}
+
+func runGitCommand(ctx context.Context, dir, commonDir string, invocation gitOptions, args ...string) ([]byte, error) {
 	options := []string{"--no-optional-locks", "--no-replace-objects"}
 	if commonDir != "" {
 		options = append(options, "--git-dir="+commonDir)
@@ -23,6 +35,9 @@ func git(ctx context.Context, dir, commonDir string, args ...string) ([]byte, er
 	cmd.Dir = dir
 	for _, entry := range cmd.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
+		if invocation.clearGitEnv && strings.HasPrefix(key, "GIT_") {
+			continue
+		}
 		switch key {
 		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_IMPLICIT_WORK_TREE", "GIT_CONFIG",
 			"GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -32,6 +47,8 @@ func git(ctx context.Context, dir, commonDir string, args ...string) ([]byte, er
 		cmd.Env = append(cmd.Env, entry)
 	}
 	cmd.Env = append(cmd.Env, "LC_ALL=C", "GIT_NO_LAZY_FETCH=1")
+	cmd.Env = append(cmd.Env, invocation.env...)
+	cmd.Stdin = invocation.input
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
