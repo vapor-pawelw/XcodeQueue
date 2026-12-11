@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -137,20 +136,27 @@ func (s *Supervisor) Start(ctx context.Context, spec ports.ProcessSpec) (ports.L
 		log.close()
 		return notLaunched, fmt.Errorf("launch %q: %w", spec.Argv[0], err)
 	}
+	rec, err := createLaunchRecord(spec.Log)
+	if err != nil {
+		return failLaunch(err)
+	}
 
 	r, w, err := os.Pipe()
 	if err != nil {
+		rec.close()
 		return failLaunch(err)
 	}
 	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
 	if cmd.Err != nil {
 		r.Close()
 		w.Close()
+		rec.close()
 		return failLaunch(cmd.Err)
 	}
 	cmd.Dir = spec.Directory
 	cmd.Env = buildEnv(s.opts.Environ, s.opts.ExtraEnvNames, spec.Log.JobID)
 	cmd.Stdout, cmd.Stderr = w, w
+	cmd.ExtraFiles = []*os.File{rec.lock} // Descriptor 3 holds the launch lock.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	// exec.Cmd.Start reaps a child whose exec failed, so an error here
 	// verifies that nothing is running.
@@ -158,22 +164,39 @@ func (s *Supervisor) Start(ctx context.Context, spec ports.ProcessSpec) (ports.L
 	w.Close()
 	if err != nil {
 		r.Close()
+		rec.close()
 		return failLaunch(err)
+	}
+	if afterLaunchHook != nil {
+		afterLaunchHook(cmd.Process.Pid)
 	}
 	started := s.opts.Now()
 	h := newHandle(s, spec, cmd, r, log, started)
+	fail := func(msg string, err error) (ports.LaunchResult, error) {
+		h.abort(fmt.Sprintf("%s: %v", msg, err))
+		go h.supervise()
+		return ports.LaunchResult{Handle: h}, fmt.Errorf("%s: %w", msg, err)
+	}
 	p, err := readProc(cmd.Process.Pid)
 	if err != nil {
+		rec.close()
 		h.identity = model.ProcessIdentity{PID: cmd.Process.Pid, GroupID: cmd.Process.Pid}
-		h.abort(fmt.Sprintf("could not read launched process identity: %v", err))
-		go h.supervise()
-		return ports.LaunchResult{Handle: h}, fmt.Errorf("read launched process identity: %w", err)
+		return fail("could not read launched process identity", err)
 	}
 	h.identity = model.ProcessIdentity{PID: p.PID, GroupID: p.PGID, StartID: p.Start.String()}
 	h.start = p.Start
+	// Output stays in the pipe until supervision starts, so the log cannot
+	// rotate before the identity is durable.
+	if err := rec.commit(h.identity); err != nil {
+		return fail("could not record launched process identity", err)
+	}
 	go h.supervise()
 	return ports.LaunchResult{Handle: h}, nil
 }
+
+// afterLaunchHook lets tests kill the worker between launch and the durable
+// identity record. It is nil outside tests.
+var afterLaunchHook func(pid int)
 
 func validateSpec(spec ports.ProcessSpec) error {
 	if len(spec.Argv) == 0 || spec.Argv[0] == "" {
@@ -196,11 +219,13 @@ func validateSpec(spec ports.ProcessSpec) error {
 	return err
 }
 
-// Inspect looks for the identified session and process group, for any process
-// that inherited the job's environment marker, and, for daemon tools named by
-// argv[0] or recorded in the job's daemon evidence, for a ToolCheck verdict.
-// With a nil identity the marker scan is bounded by the log's creation, and a
-// missing log verifies that nothing was launched.
+// Inspect looks for the identified session and process group, for processes
+// that carry the job's environment marker or may belong to the job (see
+// scanJob), and, for daemon tools named by argv[0] or recorded in the job's
+// daemon evidence, for a ToolCheck verdict. With a nil identity it uses the
+// identity from the launch record; a launch lock that is still held proves a
+// live launch, and otherwise the scan is bounded by the record's or the log's
+// creation. A missing log verifies that nothing was launched.
 // Recovery calls Inspect under exclusive worker ownership because it records
 // newly observed daemon tools before reporting live activity.
 func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentity, spec ports.ProcessSpec) (model.ProcessActivity, error) {
@@ -219,6 +244,41 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 		return model.ActivityUnverified, err
 	}
 	var since startTime
+	if identity == nil {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			if len(tools) > 0 {
+				return model.ActivityUnverified, errors.New("daemon evidence exists but the launch log is missing")
+			}
+			// Start creates the record only after the log.
+			if launch, err := readLaunchRecord(spec.Log); err != nil || launch.present {
+				return model.ActivityUnverified, errors.Join(errors.New("a launch record exists but the launch log is missing"), err)
+			}
+			return model.ActivityStopped, nil
+		}
+		if err != nil {
+			return model.ActivityUnverified, fmt.Errorf("inspect launch log: %w", err)
+		}
+		launch, err := readLaunchRecord(spec.Log)
+		if err != nil {
+			return model.ActivityUnverified, err
+		}
+		switch {
+		case launch.identity != nil:
+			identity = launch.identity
+		case launch.locked:
+			return model.ActivityLive, nil
+		case launch.present:
+			// Launched or about to launch when the worker died, and the
+			// child, if any, closed descriptor 3. Allow for coarse file
+			// timestamps relative to process start times.
+			since = startTimeOf(launch.birth.Add(-time.Second))
+		default:
+			// Nothing was launched after the log was created, or the log
+			// predates launch records: scan conservatively.
+			since = startTimeOf(fileBirth(info).Add(-time.Second))
+		}
+	}
 	if identity != nil {
 		start, err := parseStartID(identity.StartID)
 		if err != nil {
@@ -232,32 +292,22 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 		if len(members) > 0 {
 			return s.recordLiveTools(spec.Log, tools, members)
 		}
-	} else {
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			if len(tools) > 0 {
-				return model.ActivityUnverified, errors.New("daemon evidence exists but the launch log is missing")
-			}
-			return model.ActivityStopped, nil
-		}
-		if err != nil {
-			return model.ActivityUnverified, fmt.Errorf("inspect launch log: %w", err)
-		}
-		// Allow for coarse file timestamps relative to process start times.
-		since = startTimeOf(fileBirth(info).Add(-time.Second))
 	}
 	if tool, ok := s.daemonTool(spec.Argv[0]); ok {
 		tools = addTool(tools, tool)
 	}
-	escaped, unreadable, err := markedProcesses(spec.Log.JobID, since)
+	scan, err := scanJob(spec, since, identity)
 	switch {
 	case err != nil:
 		return model.ActivityUnverified, err
-	case len(escaped) > 0:
+	case len(scan.marked) > 0:
 		// Independently observed activity; no tool verdict can clear it.
-		return s.recordLiveTools(spec.Log, tools, escaped)
-	case len(unreadable) > 0:
-		return model.ActivityUnverified, fmt.Errorf("processes started after launch could not be inspected: %s", strings.Join(unreadable, ", "))
+		return s.recordLiveTools(spec.Log, tools, scan.marked)
+	case len(scan.unknown) > 0:
+		if _, err := s.recordLiveTools(spec.Log, tools, scan.unknown); err != nil {
+			return model.ActivityUnverified, err
+		}
+		return model.ActivityUnverified, fmt.Errorf("processes that may belong to the job are running: %s", scan.describeUnknown())
 	case len(tools) == 0:
 		return model.ActivityStopped, nil
 	}
@@ -357,63 +407,4 @@ func liveMembers(identity *model.ProcessIdentity) ([]procInfo, error) {
 		live = append(live, p)
 	}
 	return live, nil
-}
-
-// markedProcesses finds the caller's live processes started no earlier than
-// since whose exec environment carries the job marker. Live processes whose
-// exec environment cannot be read are returned as unreadable.
-func markedProcesses(jobID string, since startTime) ([]procInfo, []string, error) {
-	procs, err := listUser(os.Geteuid())
-	if err != nil {
-		return nil, nil, err
-	}
-	size, err := argMax()
-	if err != nil {
-		return nil, nil, err
-	}
-	buf := make([]byte, size)
-	marker := JobEnvVar + "=" + jobID
-	self := os.Getpid()
-	var found []procInfo
-	var unreadable []string
-	for _, p := range procs {
-		if p.Zombie || p.PID == self || p.Start.before(since) {
-			continue
-		}
-		env, err := readMarkedEnv(p, buf)
-		if errors.Is(err, errNoProcess) {
-			continue
-		}
-		if err != nil {
-			unreadable = append(unreadable, fmt.Sprintf("%d (%s): %v", p.PID, p.Comm, err))
-			continue
-		}
-		if slices.Contains(env, marker) {
-			found = append(found, p)
-		}
-	}
-	return found, unreadable, nil
-}
-
-// readMarkedEnv reads a process's exec environment. The kernel refuses while a
-// process is exiting or between exec stages, so it retries briefly and
-// returns errNoProcess for one that exited or is exiting, which can no longer
-// do build work.
-func readMarkedEnv(p procInfo, buf []byte) ([]string, error) {
-	var err error
-	for attempt := 0; attempt < 5; attempt++ {
-		if attempt > 0 {
-			time.Sleep(time.Duration(attempt) * 5 * time.Millisecond)
-		}
-		var env []string
-		if env, err = processEnv(p.PID, buf); err == nil {
-			return env, nil
-		}
-		now, rerr := readProc(p.PID)
-		if errors.Is(rerr, errNoProcess) ||
-			(rerr == nil && (now.Zombie || now.Exiting || now.Start != p.Start)) {
-			return nil, errNoProcess
-		}
-	}
-	return nil, err
 }

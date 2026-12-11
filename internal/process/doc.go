@@ -28,10 +28,35 @@
 //   - A handle returned with an error is still supervised and is being
 //     stopped. Wait reports the outcome.
 //
-// After an interruption before identity was saved, Inspect(nil, spec) scans
-// the user's processes started after the log was created for the job marker
-// in their exec environment, which the kernel exposes unchanged.
+// Start also keeps its own durable launch record, <StateDir>/logs/<JobID>.launch,
+// so the runner's journal is not the only copy of the identity. The record is
+// created after the log and before launch, and an exclusive flock is taken on
+// an open file description the child inherits as descriptor 3. flock locks
+// belong to the description, so the lock survives the worker. Start writes
+// and syncs the identity into the record before it returns and before any
+// output is copied, and only then releases the lock.
 //
+// After an interruption before the runner saved identity, Inspect(nil, spec)
+// uses the record's identity. Without one, a held lock proves a live launch.
+// Otherwise (the worker died between launch and commit and the child closed
+// descriptor 3, or the log predates launch records) Inspect scans processes
+// started after the record or log was created, as described below.
+//
+// # Job process scan
+//
+// Every child carries JobEnvVar in its exec environment, which the kernel
+// exposes unchanged for ordinary binaries. For Apple platform binaries
+// (/bin/sh, /bin/sleep, xcodebuild and the tools it runs) the kernel reports
+// argv but redacts the environment, so marker absence there proves nothing.
+// Such an opaque process counts as possibly belonging to the job unless OS
+// evidence rules it out: its session leader started before the job, its
+// parent chain reaches an older process other than launchd, a newer ancestor
+// has a readable environment without the marker, or neither it nor a newer
+// ancestor works inside the job directory. A job process orphaned to launchd
+// still matches through the directory it started in, while launchd agents
+// and XPC services (which start in "/") and processes descending from older
+// shells and apps do not block jobs.
+
 // # Identity
 //
 // ProcessIdentity.StartID is the kernel start time as "seconds.microseconds".
@@ -54,8 +79,8 @@
 // # Uncertain termination
 //
 // The result is ActivityUnverified when members survive SIGKILL, when
-// processes carrying the job marker remain outside the session, when process
-// state cannot be read, or when a daemon tool was involved and the job was
+// processes carrying the job marker, or opaque processes the scan cannot rule
+// out, remain outside the session, when process state cannot be read, or when a daemon tool was involved and the job was
 // stopped, killed by a signal or left group members that had to be signalled.
 // Daemon tools (DefaultDaemonTools: bazel, bazelisk, steve) are matched on
 // argv[0] and by sampling session and group members while the job runs and
@@ -74,7 +99,8 @@
 // ActivityUnverified (wrapping ErrToolActivityUnverified) until every such
 // tool has at least one ToolCheck that applies to it and all applicable
 // checks report stopped. A check never clears a live process carrying the job
-// marker or unreadable process state.
+// marker, an opaque process the scan could not rule out, or unreadable
+// process state.
 //
 // # Logs
 //

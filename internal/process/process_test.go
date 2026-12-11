@@ -549,34 +549,51 @@ func TestDaemonEvidence(t *testing.T) {
 }
 
 func TestInterruptedLaunchInspection(t *testing.T) {
-	s := New(fastOptions())
-	spec := newSpec(t, fixtureArgv("sleep"))
-	// No log: Start never reached launch.
-	if activity, err := s.Inspect(context.Background(), nil, spec); err != nil || activity != model.ActivityStopped {
-		t.Fatalf("inspect without log: %v %v", activity, err)
-	}
-	// Simulate a child launched by a worker that died before saving identity.
-	path, _ := LogPath(spec.Log)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
-	cmd.Env = []string{JobEnvVar + "=" + spec.Log.JobID}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	if activity, err := s.Inspect(context.Background(), nil, spec); err != nil || activity != model.ActivityLive {
-		t.Fatalf("inspect with orphan: %v %v", activity, err)
-	}
-	cmd.Process.Kill()
-	cmd.Wait()
-	if activity, err := s.Inspect(context.Background(), nil, spec); err != nil || activity != model.ActivityStopped {
-		t.Fatalf("inspect after orphan exit: %v %v", activity, err)
+	// The Go fixture exposes its exec environment, so the job marker proves it
+	// live. /bin/sleep is an Apple platform binary whose environment the kernel
+	// redacts, so marker absence proves nothing and OS evidence must keep it
+	// from being reported stopped.
+	for _, tc := range []struct {
+		name string
+		argv []string
+		want model.ProcessActivity
+	}{
+		{"marked", fixtureArgv("sleep"), model.ActivityLive},
+		{"apple_binary", []string{"/bin/sleep", "5"}, model.ActivityUnverified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(fastOptions())
+			spec := newSpec(t, tc.argv)
+			// No log: Start never reached launch.
+			if activity, err := s.Inspect(context.Background(), nil, spec); err != nil || activity != model.ActivityStopped {
+				t.Fatalf("inspect without log: %v %v", activity, err)
+			}
+			// Simulate a child launched by a worker that died before saving identity.
+			path, _ := LogPath(spec.Log)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
+			cmd.Dir = spec.Directory
+			cmd.Env = []string{JobEnvVar + "=" + spec.Log.JobID}
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+			time.Sleep(100 * time.Millisecond) // Let exec complete.
+			if activity, _ := s.Inspect(context.Background(), nil, spec); activity != tc.want {
+				t.Fatalf("inspect with orphan: %v, want %v", activity, tc.want)
+			}
+			cmd.Process.Kill()
+			cmd.Wait()
+			if activity, err := s.Inspect(context.Background(), nil, spec); err != nil || activity != model.ActivityStopped {
+				t.Fatalf("inspect after orphan exit: %v %v", activity, err)
+			}
+		})
 	}
 }
 
