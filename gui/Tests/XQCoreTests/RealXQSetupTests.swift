@@ -107,4 +107,70 @@ private struct RealRepo {
         #expect(setup.registration == .registered(.dedicated))
         #expect(!repo.exists(".claude", in: repo.main), "queue setup is separate from agent installation")
     }
+
+    // MARK: Streamlined setup with the real binary
+
+    private func shell(_ repo: RealRepo, in directory: URL, _ script: String) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-l", "-c", script]
+        process.environment = ["HOME": repo.home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TERM": "dumb"]
+        process.currentDirectoryURL = directory
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @Test func oneConfirmationSetsUpTheSelectedWorktreeAndTheTerminalCommand() async throws {
+        let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
+        let terminal = TerminalCommandInstaller(
+            home: repo.home, source: URL(fileURLWithPath: realXQ!), shell: .zsh, environment: [:],
+            extraSearchDirectories: [])
+        let setup = SetupViewModel(
+            settings: GUISettings(cliPath: repo.wrapper.path, repositoryPath: repo.linked.path, cliSource: .bundled),
+            locator: ExecutableLocator(environment: [:], home: repo.home.path) { _ in false },
+            terminal: terminal, bundled: repo.wrapper)
+        setup.selectedClients = [.claude, .opencode]
+        #expect(try shell(repo, in: repo.linked, "command -v xq").isEmpty, "no xq on PATH before setup")
+
+        await setup.checkQueue()
+        #expect(setup.registration == .unregistered)
+        #expect(!FileManager.default.fileExists(atPath: repo.home.appendingPathComponent(".local").path), "planning writes nothing")
+        await setup.confirm()
+
+        #expect(setup.queueSetupError == nil, "\(setup.queueSetupError ?? "")")
+        #expect(setup.registration == .registered(.dedicated), "the queue was refreshed after setup")
+        #expect(setup.outcomes[.claude]?.isSuccess == true && setup.outcomes[.opencode]?.isSuccess == true)
+        #expect(repo.exists(".claude/skills/xcodequeue/SKILL.md", in: repo.linked))
+        #expect(repo.exists(".opencode/plugins/xcodequeue.js", in: repo.linked))
+        #expect(!repo.exists(".codex", in: repo.linked), "unselected client untouched")
+        #expect(!repo.exists(".claude", in: repo.main), "other worktree untouched")
+        #expect(setup.terminalOutcome?.isSuccess == true, "\(String(describing: setup.terminalOutcome))")
+
+        // A new login shell with no xq on PATH finds the installed copy, and it works on its own.
+        let found = try shell(repo, in: repo.linked, "command -v xq")
+        #expect(URL(fileURLWithPath: found).resolvingSymlinksInPath().path
+                == repo.home.appendingPathComponent(".local/bin/xq").resolvingSymlinksInPath().path, "\(found)")
+        let fromShell = try shell(repo, in: repo.linked, "xq status --json")
+        #expect(fromShell.contains("\"schema_version\""), "\(fromShell)")
+        let fromGUI = try await setup.settings.makeClient().queueStatus()
+        #expect(fromShell.contains(fromGUI.builder.path), "terminal and GUI see the same queue")
+
+        // Repeating changes nothing; deleting the command leaves the GUI working until an explicit restore.
+        let zshenv = try String(contentsOf: repo.home.appendingPathComponent(".zshenv"), encoding: .utf8)
+        await setup.confirm()
+        #expect(try String(contentsOf: repo.home.appendingPathComponent(".zshenv"), encoding: .utf8) == zshenv)
+        try FileManager.default.removeItem(at: repo.home.appendingPathComponent(".local/bin/xq"))
+        #expect(try shell(repo, in: repo.linked, "command -v xq").isEmpty)
+        #expect(try await setup.settings.makeClient().queueStatus().builder.mode == .dedicated)
+        let model = TerminalCommandModel(installer: terminal)
+        #expect(model.needsRestore)
+        await model.install()
+        #expect(try shell(repo, in: repo.linked, "xq status --json").contains("\"schema_version\""))
+        #expect(try String(contentsOf: repo.home.appendingPathComponent(".zshenv"), encoding: .utf8) == zshenv)
+    }
 }

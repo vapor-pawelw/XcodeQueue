@@ -4,27 +4,68 @@ import XQCore
 
 struct SettingsView: View {
     let model: QueueViewModel
+    let terminal: TerminalCommandModel
     @Environment(\.dismiss) private var dismiss
     @State private var draft: GUISettings
 
-    init(model: QueueViewModel) {
+    init(model: QueueViewModel, terminal: TerminalCommandModel) {
         self.model = model
+        self.terminal = terminal
         _draft = State(initialValue: model.settings)
     }
 
     var body: some View {
         Form {
+            if let notice = draft.cliNotice {
+                Section {
+                    Label(notice, systemImage: "arrow.uturn.backward.circle.fill")
+                        .foregroundStyle(.orange).textSelection(.enabled)
+                    if let previous = draft.previousCLIPath {
+                        // An earlier version's automatic choice: switching is deliberate either way.
+                        HStack {
+                            Button("Use \(previous)") { draft.useCustomCLI(previous) }
+                            Button("Keep the Bundled xq") { draft.useDefaultCLI() }
+                        }
+                    }
+                }
+            }
             Section {
-                PathField(title: "xq executable", path: $draft.cliPath, chooseFiles: true)
                 PathField(title: "Repository", path: $draft.repositoryPath, chooseFiles: false)
             } footer: {
                 Text("xq runs inside the repository folder with an argument array and no shell. This app only reads status and sends cancel, pause and resume through it.")
                     .foregroundStyle(.secondary)
             }
+            Section {
+                Text(terminal.summary).font(.callout).foregroundStyle(.secondary)
+                if terminal.status.canRepair {
+                    Button(terminal.actionTitle) {
+                        Task { await terminal.install() }
+                    }
+                    .disabled(terminal.isWorking)
+                }
+                if let outcome = terminal.lastOutcome {
+                    ForEach(outcome.changed, id: \.self) { Text("＋ \($0)").font(.caption.monospaced()) }
+                    ForEach(outcome.errors + outcome.warnings + (outcome.conflict.map { [$0] } ?? []), id: \.self) {
+                        Text($0).font(.caption).foregroundStyle(.orange)
+                    }
+                }
+            } header: {
+                Text("Terminal command")
+            } footer: {
+                Text("Installs xq for new Terminal windows and agent hooks. The app keeps using its own xq either way.")
+            }
+            Section {
+                DisclosureGroup("Advanced") {
+                    ExecutableChooser(
+                        path: draft.cliPath, source: draft.cliSource, notice: nil,
+                        choose: { draft.useCustomCLI($0) }, useBundled: { draft.useDefaultCLI() })
+                }
+            }
         }
         .formStyle(.grouped)
         .frame(width: 560)
         .padding(.bottom, 8)
+        .onAppear { terminal.refresh() }
         HStack {
             Spacer()
             Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -37,14 +78,59 @@ struct SettingsView: View {
     }
 }
 
+/// Advanced only: which `xq` the app runs. The default is the copy inside the app.
+struct ExecutableChooser: View {
+    let path: String
+    let source: CLISource
+    let notice: String?
+    let choose: (String) -> Void
+    let useBundled: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("xq used by this app").font(.subheadline.bold())
+            Text(sourceLabel).font(.caption).foregroundStyle(.secondary)
+            if !path.isEmpty {
+                Text(path).font(.caption.monospaced()).textSelection(.enabled)
+                    .lineLimit(2).truncationMode(.middle)
+            }
+            if let notice { Text(notice).font(.caption).foregroundStyle(.orange) }
+            HStack {
+                Button("Choose a Different xq…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = true
+                    panel.canChooseDirectories = false
+                    panel.allowsMultipleSelection = false
+                    if panel.runModal() == .OK, let url = panel.url { choose(url.path) }
+                }
+                if source == .custom {
+                    Button("Use the Bundled xq", action: useBundled)
+                }
+            }
+        }
+    }
+
+    private var sourceLabel: String {
+        switch source {
+        case .bundled: "The copy bundled with the app (default)."
+        case .custom: "A custom executable you chose."
+        case .launchOverride: "Set by a launch argument or environment variable for this run."
+        case .conventional: "Found in a standard location. This build has no bundled copy."
+        case .none: "No xq was found. Choose one."
+        }
+    }
+}
+
 struct PathField: View {
     let title: String
     @Binding var path: String
     let chooseFiles: Bool
+    var identifier = ""
 
     var body: some View {
         HStack {
             TextField(title, text: $path).textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier(identifier)
             Button("Choose…") {
                 let panel = NSOpenPanel()
                 panel.canChooseFiles = chooseFiles

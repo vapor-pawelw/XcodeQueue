@@ -47,7 +47,7 @@ public struct ExecutableLocator: Sendable {
 
     public init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        home: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        home: String = UserHome.path(),
         isExecutable: @escaping @Sendable (String) -> Bool = ExecutableLocator.fileIsExecutable
     ) {
         self.environment = environment; self.home = home; self.isExecutable = isExecutable

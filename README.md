@@ -16,6 +16,11 @@ go build -o "$HOME/.local/bin/xq" ./cmd/xq
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
+The macOS app (`gui/`) packages this same `xq` and can set it up for you: it adds
+`xq` to new Terminal windows, creates the builder and installs the agent
+integrations from one confirmation. The built app needs no Go toolchain or
+manual PATH change. See the [app build instructions](gui/README.md).
+
 In the project repository, commit the source you want to build and choose a
 builder mode.
 
