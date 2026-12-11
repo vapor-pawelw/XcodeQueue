@@ -1,0 +1,303 @@
+# XQ-19 target Mac validation
+
+Validated on 2026-12-11 against XcodeQueue `346a74f1822354d1494a74701f224db2f398ebd5`.
+`buyers-app-ios` is unavailable on this Mac. The jobs below use disposable
+surrogate repositories. They cover linked-worktree submission in both builder
+modes, offline LFS gating, real iOS Simulator build and XCTest, cancellation
+and restoration, and real Bazel batch builds. Steve is a local stand-in.
+Agent interception was exercised with event fixtures against the installed
+adapters and the real classifier.
+
+| Component | Version used |
+| --- | --- |
+| Host | macOS 27.0 (`26A428`), arm64 |
+| Xcode | 27.3 beta 2 (`27C5035i`), `DEVELOPER_DIR=/Applications/Xcode-27.3.0-Beta.2.app/Contents/Developer` |
+| Simulator | iPhone 17, iOS 27.3 runtime (`24C5049d`), iOS Simulator SDK 27.3 |
+| Build and fixture tools | Go 1.26.4, Apple Git 2.50.1 (Apple Git-155), Python 3.14.6 |
+| Temporary official tools | Git LFS 3.8.1 darwin/arm64, Bazel 7.6.1 darwin/arm64, OpenCode 2.5.1 darwin/arm64 |
+| Local clients and adapters | Claude Code 2.1.330, codex-cli 0.171.0, jq 1.7.1-apple, Node 26.7.0 |
+
+## Reproduce the build and queue checks
+
+From the XcodeQueue checkout, fetch the two temporary tools into a private
+directory. The SHA-256 values pin the official release artifacts used here.
+Keep the directory until the detached fixture workers have exited.
+
+```sh
+tools_dir=$(mktemp -d)
+go build -o "$tools_dir/xq" ./cmd/xq
+curl -fsSL -o "$tools_dir/lfs.zip" \
+  https://github.com/git-lfs/git-lfs/releases/download/v3.8.1/git-lfs-darwin-arm64-v3.8.1.zip
+curl -fsSL -o "$tools_dir/bazel" \
+  https://releases.bazel.build/7.6.1/release/bazel-7.6.1-darwin-arm64
+(
+  cd "$tools_dir" || exit
+  printf '%s\n' \
+    '0ba10e897e0496412cd86eacaed4ed554c97ddc29bc5c709d28faa5eaaa2222c  lfs.zip' \
+    '45cca81a839d7495258b19ee8371c7b891f350586ef37b9940f7b531eb654cc8  bazel' |
+    shasum -a 256 -c &&
+  unzip -q lfs.zip &&
+  chmod +x bazel
+) || exit 1
+python3 -u docs/validation/target-mac-fixture.py \
+  --xq "$tools_dir/xq" \
+  --git-lfs "$tools_dir/git-lfs-3.8.1/git-lfs" \
+  --bazel "$tools_dir/bazel"
+```
+
+[The fixture](target-mac-fixture.py) emits the exact submissions, job statuses,
+tool output and paths. It retains the private fixture directory and deletes
+only the one simulator UUID it creates. It uses a fresh `HOME`, `TMPDIR`,
+queue state, per-mode DerivedData and Bazel output bases. The Objective-C
+Xcode project contains app target `Probe`, scheme `Probe` and unit test
+`ProbeTests/testUsesLocalCommit`. It builds with generated Info.plists,
+signing disabled and no external dependencies. The shell phase is a no-op
+during normal builds and writes a bounded heartbeat only when
+`XQ19_TICKS` is supplied. The Bazel fixture has workspace `xq19` and targets
+`//:probe` and `//:cancel_probe`.
+
+Each submission starts in `task/App` in a linked worktree with a local-only
+commit and an uncommitted edit to the same header. The XCTest checks the
+value in the local commit. The builder reads from its own `App` directory.
+The dedicated builder starts and restores detached at the base SHA. The
+main-worktree builder starts and restores on `refs/heads/main` in its
+disposable checkout. After verified restoration, the script checks that the
+builder is clean, the task edit and ignored main-worktree file are intact,
+the job pins are released, and `ready_to_edit` becomes true on pause.
+
+Git LFS uses `git lfs install --local --skip-smudge --skip-repo` and
+`git lfs track Vendor/payload.bin`. The real clean filter puts the 34-byte
+fixture payload into the common Git object cache and writes a valid v1 LFS
+pointer into the index. The OID is
+`9888a5816a2075f2716d55b0e3869fb7c1caa9a7beb2ea453dcb8cf9164f0eca`.
+In both cached task worktrees,
+`git show HEAD:Vendor/payload.bin | git lfs pointer --check --strict --stdin`
+returned exit 0.
+`xq` checks the committed pointer and materializes the cached bytes
+before launching `/usr/bin/shasum -a 256 ../Vendor/payload.bin`. Both modes
+returned the expected SHA-256. The builder showed the exact pointer bytes
+again after restoration. In each mode a separate repository had its object
+removed after commit, before registration. Those jobs returned wait exit 1,
+`assets_missing` and `missing_lfs_object` for the expected path and OID,
+with no start timestamp, log or launch marker. The missing builders restored
+cleanly and kept the pointer.
+
+### Xcode, LFS and Bazel results
+
+The final fixture run used simulator UUID
+`A14CA998-5800-4E85-8B28-52A26E692479`. It was deleted after the run. Paths
+below are relative to the printed fixture root
+`/private/var/folders/z8/p_wv8fhj5vz_y5t9bd_c1vwc0000gp/T/xq19-h2_j7lrj`.
+
+| Fixture | Base SHA | Local task SHA |
+| --- | --- | --- |
+| Dedicated, cached | `25597e87db3162b43593c12c9e6bb434ad752ad9` | `99ab4482e39598642795b8be25ff6bc1fd6c195a` |
+| Dedicated, missing | `9ad89af1a69373e64ae797afdb913be1c8562348` | `b6996962dde1e95a30767c6425502ea898f628c9` |
+| Main worktree, cached | `5cb20a2253d1a07393d3d81207ee4318c1ef4b26` | `2c4d9bcfa74e1841b0103b17410ada27b5f8b78e` |
+| Main worktree, missing | `9951a6dc91cd867279ce78e1093cad302b4a8fe0` | `d53e8ec729e9445c7156bd837531f655bee8694a` |
+
+| Check | Dedicated job | Main-worktree job |
+| --- | --- | --- |
+| Cached Vendor SHA-256 | `job-NM57ZZ5DDFH4PS53F2N6FUXI33` | `job-7IDKF3RQIJG2XVPDUKKTQTOOKI` |
+| Missing-Vendor gate | `job-6CZDB6MNY54MWKTUY7MYLUXJ6R` | `job-T3PT2MNLCWBG6VSX7QLYT4KZ5M` |
+| Xcode build, fresh DerivedData | `job-TIX5K23LEENUUSAFBIHYQ6X6SH`, 1.168 s | `job-3FUNHSC6FJUYYEZX7AEFIGONHL`, 1.117 s |
+| Xcode repeat, same DerivedData | `job-Z477DRWHN47IWIWB6IYGSMXLBF`, 1.115 s | `job-47DP25HCZFLJODDILL5AB44NEA`, 1.071 s |
+| XCTest, 1 passed | `job-3U27VEKLWNISWT2CUKASLXB3UW`, 9.872 s | `job-GRVOYE5UOA2WE473DQARGIUA7E`, 7.631 s |
+| Xcode cancel during build phase | `job-JFCINDJDK35T65IBU2HIT5BZHP` | `job-VCYZPLDU62PNSYDB5P6JGWNDKN` |
+| Xcode build after cancellation | `job-4RELTKZ53H62BUAYC4QF57F3ZH`, 1.043 s | `job-E6RG6E67IXTWMDXJU3S6IWFSJV`, 1.005 s |
+| Steve stand-in argv and working directory, two runs | `job-KNCG7VBTQPR57QFFBI6YOK6ISA`, `job-JVKUIZ7I36DROFAGPQXYPJFLID` | `job-5JIJHS6X4FVCRHGITYCVVT6MDZ`, `job-LCN5DEMD6PXAKE7TSMPE2PRL3N` |
+| Bazel `info workspace` and `info output_base` | `job-6O7QQBM2ZEQQRVYKDJBQOP2J5B`, `job-N4F3ZN5XBCG7YF3RAYV6XVTOTW` | `job-C4PISYUOL5W4DFUFOCPTTWTOUD`, `job-Z6O4A4K6N6RYIZETS5HNIEAL6U` |
+| Bazel `build //:probe` | `job-2WTKCKF7XFTEGA7WBXYL4KVSCY` | `job-FUAWRUUDLYIVYA7FQIJ2M3RCG5` |
+| Cancel with daemon-tool name detected | Steve stand-in `job-4JBAQP44SEE3A7YDVXN3CISL33` | Real Bazel `job-4V27SJVAQJMBHSMTRNRSKBRQNT` |
+
+The successful jobs returned exit 0. The build timings are queue
+`run_seconds`, which measure the child process and exclude admission and
+checkout. Both the fresh and repeat Xcode builds had two `CompileC` phases.
+The two-run timings show little reuse for this fixture.
+
+Steve printed the literal argument `spaces "quotes" $HOME; *` and the
+empty argument in both runs. It reported the same `App` directory in
+each run for each builder. Bazel also reported those workspaces. The
+private output bases were selected explicitly to keep build outputs outside
+the checkouts. `//:probe` built successfully in both modes and produced
+`execroot/xq19/bazel-out/darwin_arm64-fastbuild/bin/probe.txt` under each
+output base with the content `xq19` followed by a newline.
+
+| Mode | Observed Bazel workspace | Observed output base |
+| --- | --- | --- |
+| Dedicated | `home/.local/share/xcodequeue/builders/1b441554831cef535159e2d2108cc4ffd0fadac7a2f7f81157b8325b958beddb/App` | `dedicated-cached/BazelOutput` |
+| Main worktree | `main_worktree-cached/repo/App` | `main_worktree-cached/BazelOutput` |
+
+### Cancellation and restoration
+
+- **Xcode restored both builders.** The fixture waited for a live build
+  phase to write a heartbeat, then called `xq cancel JOB`. Both jobs
+  ended `cancelled` with wait exit 1 and child exit 65. The recorded
+  `xcodebuild` and heartbeat PIDs were gone after terminal publication
+  (dedicated 62167 and 62241, main 68322 and 68380), with no heartbeat
+  writes during the following 3 s. Both Xcode logs reported an unexpected
+  build-system service error during cancellation. The next queued build in
+  each builder succeeded with the same DerivedData. Shared service impact
+  on concurrent Xcode sessions was outside this fixture.
+- **Steve and Bazel stopped, but checkout restoration was blocked.**
+  The Steve stand-in ran `steve build "$ticks"`. The real Bazel 7.6.1
+  batch job ran `build --noenable_bzlmod --symlink_prefix=/` with
+  `--define=XQ19_TICKS="$ticks" //:cancel_probe`. The two jobs ended
+  `cancelled` with wait exit 1. The Steve leader 66085 terminated by
+  SIGINT. Bazel leader 76522 exited 8 after interruption and its heartbeat
+  PID 76772 was gone. Neither heartbeat changed in the 3 s after the
+  terminal result. Both jobs recorded `tool_activity_unverified`. The
+  builder status reported `process_unverified`. The builder stayed at
+  the affected task SHA and kept the job ref. In each case `xq recover`
+  returned exit 1 because no tool-specific check was configured, even
+  after the recorded processes exited. The fixture leaves both disposable
+  builders in that state so the report can be reproduced.
+
+
+## Agent hooks
+
+I used an isolated home and configuration paths for all three clients.
+`claude auth status --text` and `codex login status` returned exit 1 and
+reported no login. The temporary OpenCode 2.5.1 binary reported no
+authenticated integrations with `opencode auth list --standalone`.
+`opencode debug config --standalone` found the fixture's `.opencode`
+directory. `opencode plugin list --standalone --print-logs --log-level debug`
+logged `loading plugin` for the installed `xcodequeue.js` entrypoint and
+returned `No plugins found`. This observed discovery and left completed
+activation unverified. The shell route in OpenCode's API is distinct from
+the model tool hook this adapter subscribes to. Live model-issued shell and
+interactive trust checks remain pending. [OpenCode API](https://opencode.ai/docs/build/api),
+[OpenCode server plugin hooks](https://opencode.ai/docs/build/plugins/server/)
+
+For each installed adapter below, the build event returned a denial with
+the `xq run` hint and `git status --short` passed. Claude and Codex
+returned exit 0 with a `permissionDecision: "deny"` response on build and
+empty output on pass. The OpenCode callbacks threw on build and resolved
+on pass in both API shapes. All events used the linked worktree's `App`
+directory, and the queue had zero jobs after the replay.
+
+To reproduce, use the built `xq` above. To repeat the OpenCode client
+prerequisite check, unpack the
+[official 2.5.1 archive](https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-darwin-arm64.zip)
+into a temporary directory after checking SHA-256
+`f24bb17c7176a9064827b5098d953583aed4df89b01432ae99abfe3e6068e5ca`
+and link its executable into `$probe/bin`.
+
+```sh
+probe=$(mktemp -d)
+mkdir -p "$probe/home/.codex" "$probe/tmp" "$probe/bin" "$probe/repo"
+ln -s "$tools_dir/xq" "$probe/bin/xq"
+for name in claude codex node python3; do
+  binary=$(command -v "$name") || continue
+  ln -s "$binary" "$probe/bin/$name"
+done
+(
+  cd "$probe/repo" || exit
+  env -i HOME="$probe/home" TMPDIR="$probe/tmp" \
+    PATH="$probe/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+    CLAUDE_CONFIG_DIR="$probe/home/.claude" CODEX_HOME="$probe/home/.codex" \
+    XDG_CONFIG_HOME="$probe/home/.config" XDG_DATA_HOME="$probe/home/.local/share" \
+    XDG_CACHE_HOME="$probe/home/.cache" /bin/bash
+)
+```
+
+In that shell, create the fixture and run the installed commands with
+their documented hook input. Run the authentication commands above before
+the replay to repeat the isolated client checks.
+
+```sh
+set -eu
+git init -q -b main
+git config user.name XQ19
+git config user.email xq19@example.invalid
+mkdir App
+touch App/.keep
+git add .
+git commit -qm base
+xq install all
+xq init
+git add .
+git commit -qm hooks
+git worktree add -qb task ../task
+cd ../task/App
+task=$(git rev-parse --show-toplevel)
+cwd=$(pwd -P)
+export CLAUDE_PROJECT_DIR="$task"
+codex_hook=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$task/.codex/hooks.json")
+claude_hook=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$task/.claude/settings.json")
+for command in 'xcodebuild -scheme __xq_hook_probe__ build' 'git status --short'; do
+  event=$(jq -nc --arg cwd "$cwd" --arg command "$command" \
+    '{hook_event_name:"PreToolUse", tool_name:"Bash", $cwd, tool_input:{$command}}')
+  for client in Claude Codex; do
+    hook=$claude_hook
+    if [ "$client" = Codex ]; then hook=$codex_hook; fi
+    result=$(printf '%s\n' "$event" | /bin/sh -c "$hook")
+    if [ "$command" = 'git status --short' ]; then
+      test -z "$result"
+      printf '%s allowed (%s), empty output\n' "$client" "$command"
+    else
+      printf '%s\n' "$result" | jq -e \
+        '.hookSpecificOutput | .permissionDecision == "deny" and (.permissionDecisionReason | contains("xq run"))'
+      printf '%s denied (%s): %s\n' "$client" "$command" "$result"
+    fi
+  done
+done
+node --input-type=module - "$task" <<'JS'
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+const task = process.argv[2];
+const { default: plugin } = await import(pathToFileURL(task + "/.opencode/plugins/xcodequeue.js"));
+const v1 = await plugin.server({ directory: task });
+let v2;
+await plugin.setup({
+  location: { directory: task },
+  tool: { hook: (name, callback) => {
+    assert.equal(name, "execute.before");
+    v2 = callback;
+  } },
+});
+for (const [label, invoke] of [
+  ["V1", command => v1["tool.execute.before"]({ tool: "bash" }, { args: { command, workdir: "App" } })],
+  ["V2", command => v2({ tool: "shell", input: { command, workdir: "App" } })],
+]) {
+  await assert.rejects(() => invoke("xcodebuild -scheme __xq_hook_probe__ build"), /xq run/);
+  await assert.doesNotReject(() => invoke("git status --short"));
+  console.log("OpenCode", label, "denied xcodebuild with xq run hint and allowed git status");
+}
+JS
+xq status --json | jq -e '.jobs == []'
+```
+
+## Acceptance and GUI evidence
+
+- `go test -count=1 -timeout 15m ./...` passed on the base, including
+  XQ-18 end-to-end tests in 50.399 s.
+- The independent XQ-16 live GUI smoke used the real `xq` binary. Closing
+  and reopening the app during a live job preserved the job ID, worker PID,
+  child PID and lease, with continuous logs. The confirmation fix was
+  independently exercised with real `xq` and merged as `f56d0fd`.
+  [GUI smoke instructions](../../gui/README.md#build-and-test).
+
+## Remaining findings and coverage
+
+- **Queue timeout publication diverges from the contract.** In the same
+  registered hook fixture, `xq run -- /bin/sleep 8` was followed by
+  `xq run --wait-timeout 1s -- /usr/bin/true`. After `sleep 3`,
+  `xq status --json` still reported the second job as `queued` while the
+  first ran. The second job
+  `job-QXNMFWZ3IBSMXXS5CXND2F2ML4` reached `timed_out` with
+  `wait_timeout` at 8.366 s without a start timestamp. The contract requires
+  publication on a worker poll during the active job. This confirms the
+  behavior previously described in the XQ-18 acceptance record.
+  [Shared contract](../work-items/contract.md).
+- **Daemon-tool cancellation can leave the builder blocked.** See the
+  cancellation results above. Tool-specific process verification remains
+  pending.
+- The buyers repository's Xcode and Bazel entry points, Vendor assets,
+  generated inputs, local configuration, cache and timing behavior remain
+  pending. The synthetic timing measurements apply to `Probe`.
+- Model-issued shell events, Claude and Codex trust behavior, OpenCode
+  plugin activation and actual enforcement in a model session, and
+  authenticated client or login-session exit remain pending. Real Steve
+  generation and cancellation and long-lived Bazel server behavior also
+  remain pending.
