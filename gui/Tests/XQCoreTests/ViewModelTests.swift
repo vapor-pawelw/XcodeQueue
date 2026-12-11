@@ -524,13 +524,85 @@ private actor RepositorySwitchRunner: CommandRunning {
         #expect(cli.calls().allSatisfy { readOnly.contains($0.first ?? "") })
     }
 
-    @Test func selectionClearsWhenJobDisappears() async throws {
+    @Test func selectionFallsBackToTheActiveJobWhenTheSelectedJobDisappears() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         try cli.setStatus("active")
         let model = cli.viewModel()
         model.selectedJobID = "job-gone"
         await model.refresh()
+        #expect(model.selectedJobID == "job-1")
+        #expect(cli.calls().filter { $0.first == "logs" } == [["logs", "job-1", "--tail", "200"]])
+    }
+
+    @Test func selectsTheActiveJobAsItAppearsAndKeepsAManualSelection() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("idle") { $0["jobs"] = [] }
+        let model = cli.viewModel()
+        await model.refresh()
         #expect(model.selectedJobID == nil)
+
+        try cli.setStatus("active")
+        await model.refresh()
+        #expect(model.selectedJobID == "job-1")
+        model.selectedJobID = "job-2"
+        await model.refresh()
+        #expect(model.selectedJobID == "job-2")
+
+        try cli.setStatus("paused") { $0["active_job_id"] = "missing" }
+        await model.refresh()
+        #expect(model.selectedJobID == "job-2")
+        model.selectedJobID = nil
+        await model.refresh()
+        #expect(model.selectedJobID == nil)
+        #expect(cli.calls().allSatisfy { !$0.contains("missing") })
+    }
+
+    @Test func outputDistinguishesMissingLogsAndDisconnectionFromLoading() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active") { object in
+            var jobs = object["jobs"] as! [[String: Any]]
+            jobs[0].removeValue(forKey: "last_output_at")
+            object["jobs"] = jobs
+        }
+        let missing = "xq logs: job log is unavailable. Check xq status job-1 for the job phase and diagnostics\n"
+        try cli.write(missing, as: "fail-logs")
+        let model = cli.viewModel()
+        await model.refresh()
+        #expect(model.selectedJobOutput == .waitingForOutput)
+        model.selectedJobID = "job-2"
+        #expect(model.selectedJobOutput == .loading)
+        await model.refresh()
+        #expect(model.selectedJobOutput == .waitingToStart)
+
+        model.selectedJobID = "job-1"
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-logs"))
+        try cli.write("first line\n", as: "logs.txt")
+        await model.refresh()
+        #expect(model.selectedJobOutput == .captured("first line\n", refreshIssue: nil))
+        try cli.write("cannot read log file\n", as: "fail-logs")
+        await model.refresh()
+        guard case .captured("first line\n", .some(let logIssue)) = model.selectedJobOutput else {
+            Issue.record("Existing output should remain when a log read fails"); return
+        }
+        #expect(logIssue.contains("cannot read log file"))
+
+        try cli.write("database is locked\n", as: "fail-status")
+        await model.refresh()
+        guard case .captured("first line\n", .some(_)) = model.selectedJobOutput else {
+            Issue.record("Existing output should remain when the queue disconnects"); return
+        }
+        model.selectedJobID = "job-2"
+        guard case .unavailable = model.selectedJobOutput else {
+            Issue.record("A different disconnected job should immediately show output as unavailable"); return
+        }
+
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-logs"))
+        try cli.setStatus("idle")
+        try cli.write("", as: "logs.txt")
+        model.selectedJobID = "job-1"
+        await model.refresh()
+        #expect(model.selectedJobOutput == .empty)
     }
 
     @Test func pollingRefreshesUntilStopped() async throws {

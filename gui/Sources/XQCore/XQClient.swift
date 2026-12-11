@@ -48,6 +48,13 @@ public enum XQError: Error, Equatable, Sendable, LocalizedError {
     case malformedOutput(command: String, detail: String)
     case invalidJobID(String)
 
+    /// xq emits this specific result before a job has created a log file.
+    var isMissingJobLog: Bool {
+        guard case .commandFailed(let command, 1, let stderr) = self, command.hasPrefix("logs ") else { return false }
+        return stderr.hasPrefix("xq logs: job log is unavailable. Check xq status ")
+            && stderr.hasSuffix(" for the job phase and diagnostics")
+    }
+
     public var errorDescription: String? {
         switch self {
         case .notConfigured:

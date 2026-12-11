@@ -25,15 +25,26 @@ struct ContentView: View {
                         .accessibilityIdentifier(model.settings.cliSource == .bundled && model.connectionError == nil
                                                  ? "queue-using-bundled-xq" : "queue-builder-status")
                     Divider()
-                    NavigationSplitView {
-                        JobSidebar(model: model)
-                            .navigationSplitViewColumnWidth(min: 280, ideal: 320)
-                    } detail: {
-                        if let job = model.selectedJob {
-                            JobDetail(model: model, job: job)
-                        } else {
-                            ContentUnavailableView("Select a job", systemImage: "list.bullet.rectangle",
-                                                   description: Text("Choose a job to see its commit, timing and captured output."))
+                    if snapshot.status.jobs.isEmpty {
+                        ContentUnavailableView {
+                            Label("No jobs yet", systemImage: "tray")
+                        } description: {
+                            if model.connectionError == nil && snapshot.status.builder.health == .healthy {
+                                Text("Submit a build through an agent or use `xq run -- <command>` from your worktree.")
+                            }
+                        }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .accessibilityIdentifier("empty-queue")
+                    } else {
+                        NavigationSplitView {
+                            JobSidebar(model: model)
+                                .navigationSplitViewColumnWidth(min: 280, ideal: 320)
+                        } detail: {
+                            if let job = model.selectedJob, let output = model.selectedJobOutput {
+                                JobDetail(model: model, job: job, output: output).id(job.id)
+                            } else {
+                                ContentUnavailableView("Select a job", systemImage: "list.bullet.rectangle")
+                            }
                         }
                     }
                 }
@@ -137,17 +148,24 @@ struct ControlsToolbar: ToolbarContent {
             if let snapshot = model.snapshot {
                 if recovery == nil {
                     if model.canResume {
-                        Button { Task { await model.resume() } } label: { Label("Resume", systemImage: "play.fill") }
+                        Button { Task { await model.resume() } } label: {
+                            Label("Resume", systemImage: "play.fill").labelStyle(.titleAndIcon)
+                        }
+                            .accessibilityIdentifier("queue-resume")
                             .help("Resume dispatching queued jobs")
                     } else {
-                        Button { Task { await model.pause() } } label: { Label("Pause", systemImage: "pause.fill") }
+                        Button { Task { await model.pause() } } label: {
+                            Label("Pause", systemImage: "pause.fill").labelStyle(.titleAndIcon)
+                        }
+                            .accessibilityIdentifier("queue-pause")
                             .disabled(!model.canPause)
                             .help("Pause before the next job. The active job finishes normally")
                     }
                     if model.isMainWorktree && model.canAbortAndPause {
                         Button(role: .destructive) { model.requestAbortAndPause() } label: {
-                            Label("Abort and Pause", systemImage: "stop.circle")
+                            Label("Cancel and Pause…", systemImage: "stop.circle").labelStyle(.titleAndIcon)
                         }
+                        .accessibilityIdentifier("queue-cancel-and-pause")
                         .help("Cancel the active job and pause so you can edit the main worktree")
                     }
                 }
@@ -155,7 +173,7 @@ struct ControlsToolbar: ToolbarContent {
                     if recovery != .setup { Button("Set Up Queue and Agents…", action: openSetup) }
                     if recovery == nil {
                         if !model.isMainWorktree && model.canAbortAndPause {
-                            Button("Cancel Active Job and Pause…") { model.requestAbortAndPause() }
+                            Button("Cancel and Pause…") { model.requestAbortAndPause() }
                         }
                         if model.isDedicated {
                             Button("Clean Builder…") { Task { await model.previewCleanup() } }

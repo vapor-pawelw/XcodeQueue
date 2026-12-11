@@ -123,6 +123,17 @@ import Testing
         #expect(legacy.hasPrefix("job-aB3xyz, queue number 42, running, xcodebuild test Team App"))
     }
 
+    @Test(arguments: ["failed", "cancelled", "timed_out"])
+    func completedJobsWithoutARunTimeShowHowLongTheyWaited(outcome: String) throws {
+        let completed = try job({
+            $0.removeValue(forKey: "phase")
+            $0["outcome"] = outcome
+        }, index: 1)
+        let now = Date()
+        #expect(Display.sidebarTiming(for: completed, fetchedAt: now, now: now) == "Waited 10s")
+        #expect(Display.accessibilityLabel(for: completed, timing: "").contains(Display.label(for: completed.state)))
+    }
+
     @Test func completionNotePrefersDiagnosticThenExitCode() throws {
         let failed = try job(fixture: "job", index: 0)
         #expect(failed.completionNote == failed.diagnostic?.message.split(whereSeparator: \.isNewline).first.map(String.init))

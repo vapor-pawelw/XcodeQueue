@@ -23,6 +23,15 @@ public enum PendingConfirmation: Equatable, Sendable {
     case abortAndPause
 }
 
+public enum JobOutput: Equatable, Sendable {
+    case loading
+    case waitingToStart
+    case waitingForOutput
+    case empty
+    case unavailable(String)
+    case captured(String, refreshIssue: String?)
+}
+
 /// Holds no queue state of its own. Every value is a projection of the last
 /// `xq status --json` result, so closing and reopening the GUI during a job
 /// reattaches by polling again and cannot affect the job.
@@ -78,6 +87,18 @@ public final class QueueViewModel {
     /// Only a current queue can verify that the checkout is safe to edit.
     public var editSafety: EditSafety? { connectionError == nil ? status.map(EditSafety.init) : nil }
     public var selectedJob: Job? { status?.jobs.first { $0.id == selectedJobID } }
+    public var selectedJobOutput: JobOutput? {
+        guard let job = selectedJob else { return nil }
+        let issue = connectionError == nil ? logError : "Output is unavailable while the queue is disconnected."
+        if let logText, !logText.isEmpty { return .captured(logText, refreshIssue: issue) }
+        if let issue { return .unavailable(issue) }
+        guard logText != nil else { return .loading }
+        switch job.phase {
+        case .queued: return .waitingToStart
+        case .staging, .checkingAssets, .running: return job.lastOutputAt == nil ? .waitingForOutput : .empty
+        default: return .empty
+        }
+    }
     public var isMainWorktree: Bool { status?.builder.mode == .mainWorktree }
     public var isDedicated: Bool { status?.builder.mode == .dedicated }
     public var activeJob: Job? { status?.activeJob }
@@ -161,7 +182,7 @@ public final class QueueViewModel {
             snapshot = QueueSnapshot(status: status, fetchedAt: now(), worktreePath: worktree)
             lastSuccessfulRefresh = now()
             connectionError = nil
-            if let id = selectedJobID, !status.jobs.contains(where: { $0.id == id }) { selectedJobID = nil }
+            if selectedJob == nil { selectedJobID = status.activeJob?.id }
             await refreshLogs(client: client)
         } catch let error as XQError {
             if requestedSettings == settings { connectionError = error }
@@ -171,15 +192,18 @@ public final class QueueViewModel {
     }
 
     private func refreshLogs(client: XQClient) async {
-        guard let id = selectedJobID else { return }
+        guard let job = selectedJob else { return }
         let requestedSettings = settings
         do {
-            // The id the CLI returned, the same text an agent is given.
-            let text = try await client.logs(selectedJob?.reference ?? id, tail: logTail)
-            if selectedJobID == id, settings == requestedSettings { logText = text; logError = nil }
+            let text = try await client.logs(job.reference, tail: logTail)
+            if selectedJobID == job.id, settings == requestedSettings { logText = text; logError = nil }
         } catch {
-            if selectedJobID == id, settings == requestedSettings {
-                logError = (error as? XQError)?.errorDescription ?? error.localizedDescription
+            guard selectedJobID == job.id, settings == requestedSettings else { return }
+            if (error as? XQError)?.isMissingJobLog == true, job.lastOutputAt == nil, (logText ?? "").isEmpty {
+                logText = ""
+                logError = nil
+            } else {
+                logError = error.localizedDescription
             }
         }
     }

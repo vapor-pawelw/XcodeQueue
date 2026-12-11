@@ -51,6 +51,7 @@ struct BuilderHeader: View {
         switch safety {
         case .notPaused: "Ready for jobs"
         case .busy where paused: "Build in progress · Queue paused"
+        case .stopping where paused, .restoring where paused: "\(safety.headline) · Queue paused"
         default: safety.headline
         }
     }

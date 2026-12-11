@@ -200,7 +200,8 @@ also verifies the real home folder was not touched.
 - Each job is titled from its argv, for example `xcodebuild test Team App`
   (configuration and simulator name on a second line), `bazel test //app:tests`
   or `ci.sh --lane ios`. Launch wrappers such as `env` and `xcrun` are skipped.
-  The full argv stays in the detail, with the full commit, branch and source.
+- The active job opens when there is no selection. Selecting another job keeps
+  that job open across refreshes and phase changes while it remains in the queue.
 - The public `job-N` reference is shown on every row and in the detail. Its
   copy button, the row's context menu and Command-C on a selected row put that
   text on the clipboard so it can be sent to the agent that submitted the job
@@ -210,8 +211,9 @@ also verifies the real home folder was not touched.
   copied and passed to logs and cancel unchanged. Only then is the human
   admission number shown beside it (`#7`, "queue #7" in the detail), never
   used as a command argument.
-- A very long command folds to three lines; Show more reveals it in a scrollable
-  area of bounded height so diagnostics and output stay visible.
+- **Job Details** opens a bounded, scrollable area with the complete command,
+  branch, commit and source path. Captured output keeps its own scrollback,
+  and **Jump to Latest** returns to the tail.
 - Branch and short commit are on one line (`Detached HEAD` when there is no
   branch). Completed jobs stay under History with their outcome, exit code,
   diagnostics and captured output.
@@ -221,10 +223,10 @@ also verifies the real home folder was not touched.
 - "Safe to edit" appears only when `ready_to_edit` is true. Stopping, restoring,
   a blocked builder and "paused but not yet verified" are shown separately, and a
   blocked builder always wins.
-- Output age is informational. A running job with no output for 60 s is labelled
-  stale; the GUI never cancels because of it.
-- Abort-and-pause is a toolbar button in main-worktree mode and a menu item in
-  dedicated mode. It and cancelling the active job ask for confirmation.
+- Output age is informational. The output pane shows when 60 seconds pass
+  without a new line from a running job.
+- **Cancel and Pause…** is a toolbar button in main-worktree mode and a menu
+  item in dedicated mode. Both it and cancelling the active job ask for confirmation.
 - Cleanup is offered only for a dedicated builder. The sheet shows the preview
   (`xq clean --json`) and estimated bytes. `--apply` runs only after an explicit
   confirmation of that preview. The CLI stays authoritative for refusals.
