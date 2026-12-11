@@ -41,7 +41,9 @@ compose them at the CLI entry point. The numbered work items refine
 
 - Admit in durable FIFO order. `--request-id` retries return the same job ID for
   the same request and reject reuse with different input. Queue timeout starts at
-  admission and expires only a waiting job. Run timeout starts at child launch.
+  admission and expires only a waiting job. The worker publishes the timeout on
+  its next poll, even while another job holds the builder lease. Run timeout
+  starts at child launch.
 - Phases are `queued`, `staging`, `checking_assets`, `running`, `stopping` and
   `restoring`. Terminal job outcomes are `succeeded`, `failed`, `cancelled` and
   `timed_out`. Builder health is a separate field. A job can be cancelled and its
