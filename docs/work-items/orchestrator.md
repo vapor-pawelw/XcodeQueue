@@ -49,6 +49,10 @@ and job presentation against the composed binary after integration.
 [24](24-setup-status-ux.md) refines the setup and empty-state presentation after 23.
 [25](25-gui-design-iterations.md) improves the native app in four reviewed
 iterations after 24.
+[26](26-lfs-performance.md), [27](27-source-snapshot.md) and
+[28](28-builder-pool.md) address the target-Mac feedback on LFS cost, local
+edits and concurrency. Develop in isolated branches. Integrate 26 and 27
+before the pool, and check their behavior together against the composed CLI.
 
 ## Assignment and integration protocol
 
