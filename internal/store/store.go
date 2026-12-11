@@ -2,7 +2,8 @@
 //
 // A state directory holds two files:
 //
-//   - state.json: versioned state (format "xcodequeue-state", version 1),
+//   - state.json: versioned state (format "xcodequeue-state", version 1 for
+//     single builders and version 2 for pools),
 //     replaced atomically on each committed mutation by writing and syncing a
 //     private temporary file, renaming it over the old file and syncing the
 //     directory.
@@ -11,7 +12,7 @@
 //     it; reads take a shared lock. The kernel drops the lock if the holder
 //     dies, so a crash cannot leave a stale lock.
 //
-// The store never resets or repairs a file it cannot read as version 1: it
+// The store never resets or repairs a file it cannot validate: it
 // returns a *StateError wrapping ports.ErrInvalidState and leaves the file
 // unchanged. No transaction calls Git or starts a child process.
 package store
@@ -29,7 +30,10 @@ import (
 	"xcodequeue/internal/ports"
 )
 
-var _ ports.Store = (*Store)(nil)
+var (
+	_ ports.Store     = (*Store)(nil)
+	_ ports.PoolStore = (*Store)(nil)
+)
 
 // Store implements ports.Store for one repository's state directory.
 // It is safe for concurrent use by goroutines and processes.
@@ -119,9 +123,9 @@ func (s *Store) Initialize(ctx context.Context, reg model.Registration) error {
 		return &state{
 			nextSequence: 1,
 			snap: model.QueueSnapshot{
-				Registration:     reg,
-				CheckoutVerified: true,
-				Jobs:             []model.Job{},
+				Registration: reg,
+				Slots:        []model.BuilderSlot{{CheckoutVerified: true}},
+				Jobs:         []model.Job{},
 			},
 		}, true, nil
 	})
@@ -145,7 +149,13 @@ func (s *Store) Snapshot(ctx context.Context) (model.QueueSnapshot, error) {
 	if err != nil {
 		return model.QueueSnapshot{}, fmt.Errorf("%s: %w", op, err)
 	}
-	return st.snap, nil
+	snap := st.snap
+	if !st.pool {
+		slot := snap.Slots[0]
+		snap.Slots = nil
+		snap.CheckoutVerified, snap.Active, snap.Block = slot.CheckoutVerified, slot.Active, slot.Block
+	}
+	return snap, nil
 }
 
 // Enqueue implements ports.Store.
@@ -162,6 +172,9 @@ func (s *Store) Enqueue(ctx context.Context, candidateID string, request model.J
 	request = cloneRequest(request)
 	var result Admission
 	err := s.mutate(ctx, "enqueue", false, func(st *state) (*state, bool, error) {
+		if request.Isolated && !st.pool {
+			return nil, false, fmt.Errorf("%w: --isolated requires a builder pool; see xq init --builder-pool", ports.ErrInvalidTransition)
+		}
 		if request.RequestID != "" {
 			for i := range st.snap.Jobs {
 				j := &st.snap.Jobs[i]
@@ -212,6 +225,14 @@ func (s *Store) ExpireWaiting(ctx context.Context, now time.Time) ([]model.Job, 
 
 // Claim implements ports.Store.
 func (s *Store) Claim(ctx context.Context, token string, now time.Time) (ClaimResult, error) {
+	return s.claim(ctx, 0, token, now, false)
+}
+
+func (s *Store) ClaimSlot(ctx context.Context, index int, token string, now time.Time) (ClaimResult, error) {
+	return s.claim(ctx, index, token, now, true)
+}
+
+func (s *Store) claim(ctx context.Context, index int, token string, now time.Time, pool bool) (ClaimResult, error) {
 	if token == "" {
 		return ClaimResult{}, fmt.Errorf("claim: %w: a lease token is required", ports.ErrInvalidTransition)
 	}
@@ -219,25 +240,41 @@ func (s *Store) Claim(ctx context.Context, token string, now time.Time) (ClaimRe
 	var result ClaimResult
 	err := s.mutate(ctx, "claim", false, func(st *state) (*state, bool, error) {
 		snap := &st.snap
+		if st.pool != pool || index < 0 || index >= len(snap.Slots) {
+			return nil, false, fmt.Errorf("%w: claim does not match the queue's builder configuration", ports.ErrInvalidTransition)
+		}
 		if usedToken(snap, token) {
 			return nil, false, fmt.Errorf("%w: lease token is already in use", ports.ErrInvalidTransition)
 		}
 		result.Expired = expireWaiting(snap, now)
 		changed := len(result.Expired) != 0
 
-		if snap.Paused || snap.Block != nil || snap.Active != nil || snap.Maintenance != nil || !snap.CheckoutVerified {
+		slot := &snap.Slots[index]
+		if !slot.CheckoutVerified || !snap.CanDispatch() {
 			return st, changed, nil
+		}
+		active := false
+		for _, other := range snap.Slots {
+			if other.Active != nil {
+				active = true
+				if !findJob(st, other.Active.JobID).Request.Isolated {
+					return st, changed, nil
+				}
+			}
 		}
 		for i := range snap.Jobs {
 			j := &snap.Jobs[i]
 			if j.Phase != model.PhaseQueued {
 				continue
 			}
+			if active && !j.Request.Isolated {
+				return st, changed, nil // The FIFO head waits for all active work.
+			}
 			j.Phase = model.PhaseStaging
 			j.ClaimedAt = timePtr(now)
 			j.Diagnostic = nil // A requeue reason no longer applies.
-			snap.Active = &model.ActiveLease{Token: token, JobID: j.ID}
-			snap.CheckoutVerified = false
+			slot.Active = &model.ActiveLease{Token: token, JobID: j.ID}
+			slot.CheckoutVerified = false
 			claimed := *j
 			result.Job = &claimed
 			return st, true, nil
@@ -276,11 +313,11 @@ func (s *Store) UpdateActive(ctx context.Context, token string, update ActiveUpd
 		return fmt.Errorf("update active job: %w: phase %q is not an active phase", ports.ErrInvalidTransition, update.Phase)
 	}
 	return s.mutate(ctx, "update active job", false, func(st *state) (*state, bool, error) {
-		job, err := activeJob(st, token)
+		job, slot, err := activeJob(st, token)
 		if err != nil {
 			return nil, false, err
 		}
-		lease := st.snap.Active
+		lease := slot.Active
 		if update.Phase != "" {
 			if phaseRank(update.Phase) < phaseRank(job.Phase) {
 				return nil, false, fmt.Errorf("%w: job %s cannot move from %s back to %s",
@@ -308,17 +345,31 @@ func (s *Store) UpdateActive(ctx context.Context, token string, update ActiveUpd
 
 // Requeue implements ports.Store.
 func (s *Store) Requeue(ctx context.Context, token string, diagnostic model.Diagnostic, now time.Time) (model.Job, error) {
+	return s.requeue(ctx, token, diagnostic, now, nil)
+}
+
+func (s *Store) QuarantineSlot(ctx context.Context, token string, safety SafetyResult, now time.Time) (model.Job, error) {
+	if err := checkSafety(safety); err != nil || safety.CheckoutVerified {
+		return model.Job{}, fmt.Errorf("quarantine: %w: checkout requires a block reason", ports.ErrInvalidTransition)
+	}
+	return s.requeue(ctx, token, *safety.BlockReason, now, &safety)
+}
+
+func (s *Store) requeue(ctx context.Context, token string, diagnostic model.Diagnostic, now time.Time, quarantine *SafetyResult) (model.Job, error) {
 	if diagnostic.Code == "" {
 		return model.Job{}, fmt.Errorf("requeue: %w: a diagnostic code is required", ports.ErrInvalidTransition)
 	}
 	now = now.UTC()
 	var result model.Job
 	err := s.mutate(ctx, "requeue", false, func(st *state) (*state, bool, error) {
-		job, err := activeJob(st, token)
+		job, slot, err := activeJob(st, token)
 		if err != nil {
 			return nil, false, err
 		}
-		journal := st.snap.Active.Journal
+		if quarantine != nil && !st.pool {
+			return nil, false, fmt.Errorf("%w: slot quarantine requires a pool", ports.ErrInvalidTransition)
+		}
+		journal := slot.Active.Journal
 		if job.Phase != model.PhaseStaging || journal.StageStarted || journal.LaunchPending ||
 			journal.Process != nil || job.StartedAt != nil {
 			return nil, false, fmt.Errorf("%w: job %s already attempted staging or launch; finalize it instead",
@@ -334,8 +385,12 @@ func (s *Store) Requeue(ctx context.Context, token string, diagnostic model.Diag
 			diag := diagnostic
 			job.Diagnostic = &diag
 		}
-		st.snap.Active = nil
-		st.snap.CheckoutVerified = true // Staging never mutated the builder.
+		slot.Active = nil
+		if quarantine != nil {
+			applySafety(slot, *quarantine, token, nil, nil, quarantine.HoldPool)
+		} else {
+			slot.CheckoutVerified = true // Staging never mutated the builder.
+		}
 		result = *job
 		return st, true, nil
 	})
@@ -362,7 +417,7 @@ func (s *Store) Finalize(ctx context.Context, token string, c Completion) (model
 	}
 	var result model.Job
 	err := s.mutate(ctx, "finalize", false, func(st *state) (*state, bool, error) {
-		job, err := activeJob(st, token)
+		job, slot, err := activeJob(st, token)
 		if err != nil {
 			return nil, false, err
 		}
@@ -392,9 +447,14 @@ func (s *Store) Finalize(ctx context.Context, token string, c Completion) (model
 		}
 		job.AssetDiagnostics = append([]model.AssetDiagnostic(nil), c.AssetDiagnostics...)
 
-		lease := *st.snap.Active
-		st.snap.Active = nil
-		applySafety(&st.snap, c.Safety, lease.Token, &lease, nil)
+		lease := *slot.Active
+		if c.Process.Activity == model.ActivityStopped {
+			lease.Journal.ProcessStopped = true
+		}
+		slot.Active = nil
+		shared := st.pool && (c.Safety.HoldPool || !job.Request.Isolated || c.Process.Activity == model.ActivityLive ||
+			c.Process.Activity == model.ActivityUnverified)
+		applySafety(slot, c.Safety, lease.Token, &lease, nil, shared)
 		result = *job
 		return st, true, nil
 	})
@@ -452,11 +512,24 @@ func (s *Store) pause(ctx context.Context, abort bool, expectedJobID string, now
 	now = now.UTC()
 	var aborted string
 	err := s.mutate(ctx, "pause", false, func(st *state) (*state, bool, error) {
+		var target *model.Job
+		if abort {
+			for _, slot := range st.snap.Slots {
+				a := slot.Active
+				if a == nil || (expectedJobID != "" && a.JobID != expectedJobID) {
+					continue
+				}
+				if target != nil {
+					return st, false, fmt.Errorf("%w: multiple jobs are active. Use xq pause --abort --if-active JOB", ports.ErrInvalidTransition)
+				}
+				target = findJob(st, a.JobID)
+			}
+		}
 		if expectedJobID != "" {
-			if st.snap.Active == nil || st.snap.Active.JobID != expectedJobID {
+			if target == nil {
 				return st, false, fmt.Errorf("%w: the active job changed. Check xq status and try again", ports.ErrInvalidTransition)
 			}
-			switch findJob(st, expectedJobID).Phase {
+			switch target.Phase {
 			case model.PhaseStaging, model.PhaseCheckingAssets, model.PhaseRunning:
 			default:
 				return st, false, fmt.Errorf("%w: the active job can no longer be cancelled. Check xq status and try again", ports.ErrInvalidTransition)
@@ -464,11 +537,10 @@ func (s *Store) pause(ctx context.Context, abort bool, expectedJobID string, now
 		}
 		changed := !st.snap.Paused
 		st.snap.Paused = true
-		if abort && st.snap.Active != nil {
-			job := findJob(st, st.snap.Active.JobID)
-			aborted = job.ID
-			if job.CancelRequestedAt == nil {
-				job.CancelRequestedAt = timePtr(now)
+		if target != nil {
+			aborted = target.ID
+			if target.CancelRequestedAt == nil {
+				target.CancelRequestedAt = timePtr(now)
 				changed = true
 			}
 		}
@@ -492,8 +564,16 @@ func (s *Store) Resume(ctx context.Context) error {
 // AcquireMaintenance implements ports.Store. Retrying with the lease that is
 // already held succeeds, so a caller can retry after an uncertain commit.
 func (s *Store) AcquireMaintenance(ctx context.Context, lease model.MaintenanceLease) error {
-	if lease.Token == "" {
-		return fmt.Errorf("acquire maintenance: %w: a lease token is required", ports.ErrInvalidTransition)
+	return s.acquireMaintenance(ctx, lease, false)
+}
+
+func (s *Store) AcquirePoolSetup(ctx context.Context, lease model.MaintenanceLease) error {
+	return s.acquireMaintenance(ctx, lease, true)
+}
+
+func (s *Store) acquireMaintenance(ctx context.Context, lease model.MaintenanceLease, setup bool) error {
+	if lease.Token == "" || setup != (lease.PoolSetupLock.Inode != 0) {
+		return fmt.Errorf("acquire maintenance: %w: a lease token and matching setup evidence are required", ports.ErrInvalidTransition)
 	}
 	return s.mutate(ctx, "acquire maintenance", false, func(st *state) (*state, bool, error) {
 		snap := &st.snap
@@ -504,18 +584,17 @@ func (s *Store) AcquireMaintenance(ctx context.Context, lease model.MaintenanceL
 		switch {
 		case snap.Registration.Builder.Mode != model.BuilderDedicated:
 			reason = "maintenance requires a dedicated builder"
-		case !snap.Paused:
+		case setup && st.pool:
+			reason = "the builder pool is already enabled"
+		case !snap.Paused && (!setup || len(snap.Jobs) != 0):
 			reason = "the queue must be paused"
-		case snap.Block != nil:
-			reason = "the builder is blocked: " + snap.Block.Diagnostic.Message
-		case snap.Active != nil:
-			reason = "job " + snap.Active.JobID + " holds the builder"
 		case snap.Maintenance != nil:
 			reason = "another maintenance operation holds the builder"
-		case !snap.CheckoutVerified:
-			reason = "the builder checkout is not verified"
 		case usedToken(snap, lease.Token):
 			return nil, false, fmt.Errorf("%w: lease token is already in use", ports.ErrInvalidTransition)
+		}
+		if reason == "" {
+			reason = unavailableBuilder(snap.Slots)
 		}
 		if reason != "" {
 			return nil, false, fmt.Errorf("%w: %s", ports.ErrMaintenanceDenied, reason)
@@ -538,7 +617,7 @@ func (s *Store) EndMaintenance(ctx context.Context, token string, result SafetyR
 		}
 		lease := *m
 		st.snap.Maintenance = nil
-		applySafety(&st.snap, result, lease.Token, nil, &lease)
+		applySafety(&st.snap.Slots[0], result, lease.Token, nil, &lease, st.pool)
 		return st, true, nil
 	})
 }
@@ -546,13 +625,15 @@ func (s *Store) EndMaintenance(ctx context.Context, token string, result SafetyR
 // ClearBlock implements ports.Store.
 func (s *Store) ClearBlock(ctx context.Context, blockToken string) error {
 	return s.mutate(ctx, "clear builder block", false, func(st *state) (*state, bool, error) {
-		b := st.snap.Block
-		if b == nil || b.Token != blockToken {
-			return nil, false, fmt.Errorf("%w: builder block %q is not current", ports.ErrLeaseConflict, blockToken)
+		for i := range st.snap.Slots {
+			slot := &st.snap.Slots[i]
+			if slot.Block != nil && slot.Block.Token == blockToken {
+				slot.Block = nil
+				slot.CheckoutVerified = true
+				return st, true, nil
+			}
 		}
-		st.snap.Block = nil
-		st.snap.CheckoutVerified = true
-		return st, true, nil
+		return nil, false, fmt.Errorf("%w: builder block %q is not current", ports.ErrLeaseConflict, blockToken)
 	})
 }
 
@@ -574,22 +655,41 @@ func findJob(st *state, id string) *model.Job {
 	return nil
 }
 
-func activeJob(st *state, token string) (*model.Job, error) {
-	a := st.snap.Active
-	if a == nil || token == "" || a.Token != token {
-		return nil, fmt.Errorf("%w: lease %q does not own the builder", ports.ErrLeaseConflict, token)
+func activeJob(st *state, token string) (*model.Job, *model.BuilderSlot, error) {
+	for i := range st.snap.Slots {
+		slot := &st.snap.Slots[i]
+		if slot.Active != nil && slot.Active.Token == token {
+			return findJob(st, slot.Active.JobID), slot, nil
+		}
 	}
-	return findJob(st, a.JobID), nil
+	return nil, nil, fmt.Errorf("%w: lease %q does not own a builder", ports.ErrLeaseConflict, token)
 }
 
 func usedToken(s *model.QueueSnapshot, token string) bool {
-	return s.Active != nil && s.Active.Token == token ||
-		s.Maintenance != nil && s.Maintenance.Token == token ||
-		s.Block != nil && s.Block.Token == token
+	for _, slot := range s.Slots {
+		if (slot.Active != nil && slot.Active.Token == token) || (slot.Block != nil && slot.Block.Token == token) {
+			return true
+		}
+	}
+	return s.Maintenance != nil && s.Maintenance.Token == token
+}
+
+func unavailableBuilder(slots []model.BuilderSlot) string {
+	for _, slot := range slots {
+		switch {
+		case slot.Block != nil:
+			return "the builder is blocked: " + slot.Block.Diagnostic.Message
+		case slot.Active != nil:
+			return "job " + slot.Active.JobID + " holds the builder"
+		case !slot.CheckoutVerified:
+			return "the builder checkout is not verified"
+		}
+	}
+	return ""
 }
 
 func sameRequest(a, b model.JobRequest) bool {
-	return a.Source == b.Source && a.WaitTimeout == b.WaitTimeout &&
+	return a.Source == b.Source && a.Isolated == b.Isolated && a.WaitTimeout == b.WaitTimeout &&
 		a.RunTimeout == b.RunTimeout && reflect.DeepEqual(a.Argv, b.Argv)
 }
 
@@ -632,7 +732,7 @@ func checkJournal(old, next model.RecoveryJournal) error {
 
 func checkSafety(r SafetyResult) error {
 	switch {
-	case r.CheckoutVerified && r.BlockReason != nil:
+	case r.CheckoutVerified && (r.BlockReason != nil || r.HoldPool):
 		return errors.New("a verified checkout cannot also carry a block reason")
 	case !r.CheckoutVerified && (r.BlockReason == nil || r.BlockReason.Code == ""):
 		return errors.New("an unverified checkout requires a block reason with a code")
@@ -642,7 +742,7 @@ func checkSafety(r SafetyResult) error {
 
 // applySafety records the result of a released lease. An unverified result
 // blocks the builder and keeps the lease evidence for recovery.
-func applySafety(s *model.QueueSnapshot, r SafetyResult, token string, active *model.ActiveLease, maint *model.MaintenanceLease) {
+func applySafety(s *model.BuilderSlot, r SafetyResult, token string, active *model.ActiveLease, maint *model.MaintenanceLease, shared bool) {
 	if r.CheckoutVerified {
 		s.CheckoutVerified = true
 		return
@@ -653,6 +753,7 @@ func applySafety(s *model.QueueSnapshot, r SafetyResult, token string, active *m
 		Diagnostic:  *r.BlockReason,
 		Active:      active,
 		Maintenance: maint,
+		Shared:      shared,
 	}
 }
 

@@ -117,7 +117,7 @@ def benchmark(args, command, report_dir, summary):
         job = read_json(raw)["job"]
         health_code, raw = invoke(args.xq, report_dir, f"{i}-doctor", "doctor", "--json")
         health = read_json(raw).get("builder", {}).get("health", "unavailable")
-        if health not in {"healthy", "blocked"}:
+        if health not in {"healthy", "degraded", "blocked"}:
             health = "unavailable"
 
         outcome = job.get("outcome")

@@ -65,6 +65,42 @@ private actor RepositorySwitchRunner: CommandRunning {
         #expect(cli.calls() == [["status", "--json"], ["logs", "job-1", "--tail", "200"]])
     }
 
+    @Test func poolShowsBothActiveJobsAndTargetsTheSelectedJob() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active") { object in
+            var jobs = object["jobs"] as! [[String: Any]]
+            jobs[1]["phase"] = "running"
+            object["jobs"] = jobs
+            object["schema_version"] = 2
+            object["guarded_abort"] = true
+            object["active_job_id"] = nil
+            object["active_job_ids"] = ["job-1", "job-2"]
+            object["builder"] = ["mode": "dedicated_pool", "path": "/builder", "health": "healthy"]
+            object["builders"] = [
+                ["id": "slot-1", "path": "/builder", "health": "healthy",
+                 "checkout_verified": false, "active_job_id": "job-1"],
+                ["id": "slot-2", "path": "/builder-2", "health": "healthy",
+                 "checkout_verified": false, "active_job_id": "job-2"]
+            ]
+        }
+        let model = cli.viewModel()
+        model.selectedJobID = "job-2"
+        await model.refresh()
+        #expect(model.runningJobs.map(\.id) == ["job-1", "job-2"])
+        #expect(model.editSafety == .poolBusy(count: 2))
+        #expect(model.editSafety?.isSafeToEdit == false)
+        let selected = try #require(model.selectedJob)
+        await model.cancel(selected)
+        #expect(model.pendingConfirmation?.jobID == "job-2")
+        #expect(mutations(cli).isEmpty)
+        model.dismissConfirmation()
+        model.requestAbortAndPause()
+        let confirmation = try #require(model.pendingConfirmation)
+        #expect(confirmation.jobID == "job-2")
+        await model.confirm(confirmation)
+        #expect(mutations(cli) == [["pause", "--abort", "--if-active", "job-2"]])
+    }
+
     @Test func pausedQueueIsSafeToEditAndOffersResume() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         try cli.setStatus("paused")

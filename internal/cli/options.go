@@ -12,8 +12,8 @@ import (
 )
 
 const usage = `Usage:
-  xq init [--use-main-worktree]
-  xq run [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
+  xq init [--use-main-worktree | --builder-pool]
+  xq run [--isolated] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
   xq status [JOB] [--json]
   xq logs JOB [--tail N]
   xq wait JOB [--timeout DURATION]
@@ -23,6 +23,8 @@ const usage = `Usage:
   xq doctor [--json]
   xq recover
 
+--builder-pool enables two dedicated builders. --isolated asserts that the
+command avoids shared outputs, daemons, simulators and devices.
 Use a job reference such as job-1. Wait defaults to five minutes.
 Log tail defaults to the last 100 lines.`
 
@@ -30,6 +32,7 @@ type command struct {
 	name     string
 	jobRef   string
 	main     bool
+	pool     bool
 	json     bool
 	abort    bool
 	ifActive string
@@ -49,6 +52,7 @@ func parse(args []string) (command, error) {
 	switch cmd.name {
 	case "init":
 		flags.BoolVar(&cmd.main, "use-main-worktree", false, "")
+		flags.BoolVar(&cmd.pool, "builder-pool", false, "")
 	case "run":
 		end := slices.Index(args, "--")
 		if end < 0 || end+1 == len(args) || args[end+1] == "" {
@@ -56,6 +60,7 @@ func parse(args []string) (command, error) {
 		}
 		cmd.request.Argv = args[end+1:]
 		args = args[:end]
+		flags.BoolVar(&cmd.request.Isolated, "isolated", false, "")
 		flags.StringVar(&cmd.request.RequestID, "request-id", "", "")
 		flags.DurationVar(&cmd.request.WaitTimeout, "wait-timeout", 0, "")
 		flags.DurationVar(&cmd.request.RunTimeout, "run-timeout", 0, "")
@@ -104,6 +109,8 @@ func parse(args []string) (command, error) {
 		return command{}, fmt.Errorf("xq %s: unexpected argument %q", cmd.name, rest[0])
 	}
 	switch {
+	case cmd.main && cmd.pool:
+		return command{}, errors.New("xq init: --builder-pool requires dedicated worktrees")
 	case cmd.ifActive != "" && !cmd.abort:
 		return command{}, errors.New("xq pause: --if-active requires --abort")
 	case cmd.request.WaitTimeout < 0 || cmd.request.RunTimeout < 0:

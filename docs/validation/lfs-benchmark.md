@@ -9,8 +9,8 @@ run the script with Python 3 and put your usual executable and arguments after `
 ```
 
 Replace the example `xcodebuild` argv with your real build argv. The script runs
-each sample through the normal queue and stops on a failed job, a blocked builder,
-or a client wait timeout. The default wait limit is 7,200 seconds per job. Set
+each sample through the normal queue and stops on a failed job, a degraded or
+blocked builder, or a client wait timeout. The default wait limit is 7,200 seconds per job. Set
 `--timeout-seconds` to adjust it. A timeout exits with status 124 and leaves the
 admitted job in the queue. The private status file identifies that job.
 

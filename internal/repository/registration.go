@@ -67,6 +67,20 @@ func (r *Repository) readRegistration(repo model.Repository) (registrationRecord
 }
 
 func (r *Repository) Registration(ctx context.Context, repo model.Repository) (model.Registration, error) {
+	reg, err := r.ReadRegistration(ctx, repo)
+	if err != nil {
+		return model.Registration{}, err
+	}
+	if err := verifyBuilder(ctx, reg); err != nil {
+		return model.Registration{}, setupError(reg, err)
+	}
+	return reg, nil
+}
+
+func (r *Repository) ReadRegistration(ctx context.Context, repo model.Repository) (model.Registration, error) {
+	if err := ctx.Err(); err != nil {
+		return model.Registration{}, err
+	}
 	record, err := r.readRegistration(repo)
 	if err != nil {
 		return model.Registration{}, err
@@ -74,9 +88,6 @@ func (r *Repository) Registration(ctx context.Context, repo model.Repository) (m
 	reg := record.Registration
 	if record.Pending {
 		return model.Registration{}, setupError(reg, errors.New("dedicated builder setup is incomplete; rerun init to check the worktree"))
-	}
-	if err := verifyBuilder(ctx, reg); err != nil {
-		return model.Registration{}, setupError(reg, err)
 	}
 	return reg, nil
 }
@@ -133,7 +144,13 @@ func (r *Repository) setupLocked(ctx context.Context, reg model.Registration) er
 }
 
 func createBuilder(ctx context.Context, record registrationRecord) error {
-	repo, path := record.Registration.Repository, record.Registration.Builder.Path
+	return createBuilderAt(ctx, record.Registration.Repository, record.Registration.Builder.Path, true, func() error {
+		record.Pending = true
+		return writeRegistration(record)
+	})
+}
+
+func createBuilderAt(ctx context.Context, repo model.Repository, path string, checkout bool, recordIntent func() error) error {
 	if within(path, repo.StateDir) || within(repo.StateDir, path) {
 		return errors.New("builder and state directories must be separate")
 	}
@@ -165,22 +182,29 @@ func createBuilder(ctx context.Context, record registrationRecord) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	record.Pending = true
-	if err := writeRegistration(record); err != nil {
+	if err := recordIntent(); err != nil {
 		return err
 	}
 	if err := os.Mkdir(path, 0700); err != nil {
 		return err
 	}
-	// Disable only the LFS filter and checkout hooks for this setup command.
-	// The asset phase materializes LFS payloads explicitly.
-	_, err = git(ctx, repo.GitCommonDir, repo.GitCommonDir, "-c", "filter.lfs.process=",
-		"-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false", "-c", "core.hooksPath=/dev/null",
-		"worktree", "add", "--detach", "--", path, gitLine(commit))
+	args := []string{"worktree", "add", "--detach"}
+	if !checkout {
+		args = append(args, "--no-checkout")
+	}
+	args = append(args, "--", path, gitLine(commit))
+	_, err = git(context.WithoutCancel(ctx), repo.GitCommonDir, repo.GitCommonDir, builderGitArgs(args...)...)
 	if err != nil {
 		return fmt.Errorf("create dedicated worktree: %w", err)
 	}
 	return nil
+}
+
+// Disable only the LFS filter and checkout hooks. The asset phase
+// materializes LFS payloads explicitly.
+func builderGitArgs(args ...string) []string {
+	return append([]string{"-c", "filter.lfs.process=", "-c", "filter.lfs.smudge=",
+		"-c", "filter.lfs.required=false", "-c", "core.hooksPath=/dev/null"}, args...)
 }
 
 func verifyBuilder(ctx context.Context, reg model.Registration) error {
@@ -290,13 +314,16 @@ func acquireSetupLock(ctx context.Context, dir string) (*os.File, error) {
 }
 
 func writeRegistration(record registrationRecord) error {
-	dir := record.Registration.Repository.StateDir
+	return writeSetupRecord(record.Registration.Repository.StateDir, registrationName, record)
+}
+
+func writeSetupRecord(dir, name string, value any) error {
 	file, err := os.CreateTemp(dir, ".registration-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
-	if err := json.NewEncoder(file).Encode(record); err != nil {
+	if err := json.NewEncoder(file).Encode(value); err != nil {
 		file.Close()
 		return err
 	}
@@ -305,7 +332,7 @@ func writeRegistration(record registrationRecord) error {
 	if err := errors.Join(syncErr, closeErr); err != nil {
 		return err
 	}
-	if err := os.Rename(file.Name(), filepath.Join(dir, registrationName)); err != nil {
+	if err := os.Rename(file.Name(), filepath.Join(dir, name)); err != nil {
 		return err
 	}
 	directory, err := os.Open(dir)

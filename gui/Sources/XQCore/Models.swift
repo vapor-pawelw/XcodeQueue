@@ -1,14 +1,14 @@
 import Foundation
 
-/// The CLI status wire version this client understands.
-public let supportedStatusSchemaVersion = 1
+/// The CLI status versions for single builders and builder pools.
+public let supportedStatusSchemaVersions = 1...2
 
 public enum BuilderMode: Equatable, Sendable {
-    case dedicated, mainWorktree, unknown(String)
+    case dedicated, mainWorktree, pool, unknown(String)
 }
 
 public enum BuilderHealth: Equatable, Sendable {
-    case healthy, blocked, unknown(String)
+    case healthy, blocked, degraded, unknown(String)
 }
 
 public enum JobPhase: Equatable, Sendable {
@@ -27,6 +27,7 @@ extension BuilderMode: Codable {
     public var rawValue: String {
         switch self {
         case .dedicated: "dedicated"
+        case .pool: "dedicated_pool"
         case .mainWorktree: "main_worktree"
         case .unknown(let s): s
         }
@@ -35,6 +36,7 @@ extension BuilderMode: Codable {
         self = try decodeString(decoder) {
             switch $0 {
             case "dedicated": .dedicated
+            case "dedicated_pool": .pool
             case "main_worktree": .mainWorktree
             default: .unknown($0)
             }
@@ -49,6 +51,7 @@ extension BuilderHealth: Codable {
     public var rawValue: String {
         switch self {
         case .healthy: "healthy"
+        case .degraded: "degraded"
         case .blocked: "blocked"
         case .unknown(let s): s
         }
@@ -57,6 +60,7 @@ extension BuilderHealth: Codable {
         self = try decodeString(decoder) {
             switch $0 {
             case "healthy": .healthy
+            case "degraded": .degraded
             case "blocked": .blocked
             default: .unknown($0)
             }
@@ -217,6 +221,15 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct BuilderSlotStatus: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var path: String
+    public var health: BuilderHealth
+    public var checkoutVerified: Bool
+    public var activeJobId: String?
+    public var blockReason: Diagnostic?
+}
+
 public struct QueueStatus: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var guardedAbort: Bool?
@@ -224,11 +237,19 @@ public struct QueueStatus: Codable, Equatable, Sendable {
     public var builder: BuilderStatus
     public var readyToEdit: Bool
     public var activeJobId: String?
+    public var activeJobIds: [String]?
+    public var builders: [BuilderSlotStatus]?
+    public var dispatchHeld: Bool?
     public var jobs: [Job]
 
+    public var activeJobs: [Job] {
+        let ids = Set(activeJobIds ?? [activeJobId].compactMap { $0 })
+        return jobs.filter { ids.contains($0.id) }
+    }
+
     public var activeJob: Job? {
-        guard let activeJobId else { return nil }
-        return jobs.first { $0.id == activeJobId }
+        let jobs = activeJobs
+        return jobs.count == 1 ? jobs.first : nil
     }
 }
 

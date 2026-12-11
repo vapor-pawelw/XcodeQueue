@@ -21,8 +21,8 @@ import (
 const (
 	workerCommand = "__worker"
 	usage         = `Usage:
-  xq init [--use-main-worktree]
-  xq run [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
+  xq init [--use-main-worktree | --builder-pool]
+  xq run [--isolated] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
   xq status [JOB] [--json]
   xq logs JOB [--tail N]
   xq wait JOB [--timeout DURATION]
@@ -34,6 +34,8 @@ const (
   xq install <claude|codex|opencode|all>
   xq clean [--apply] [--json]
 
+--builder-pool enables two dedicated builders. --isolated asserts that the
+command avoids shared outputs, daemons, simulators and devices.
 Use a job reference such as job-1. Wait defaults to five minutes.
 Log tail defaults to the last 100 lines.`
 )
@@ -98,8 +100,6 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	switch command {
 	case "install":
 		return runInstall(ctx, repo, cwd, operands, stdout, stderr)
-	case "clean":
-		return runClean(ctx, repo, supervisor, cwd, operands, stdout, stderr)
 	case workerCommand:
 		if err := configureWorker(&opts); err != nil {
 			return fail(err)
@@ -109,6 +109,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	queueRunner, err := newRunner(repo, supervisor, opts)
 	if err != nil {
 		return fail(err)
+	}
+	if command == "clean" {
+		return runClean(ctx, repo, supervisor, queueRunner.VerifyPoolSlot, cwd, operands, stdout, stderr)
 	}
 	if command == workerCommand {
 		if err := queueRunner.Serve(ctx, operands[0]); err != nil {

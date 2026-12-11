@@ -97,7 +97,12 @@ func (q queue) snapshot(ctx context.Context) (model.QueueSnapshot, error) {
 }
 
 func (c *CLI) registeredQueue(ctx context.Context, loc model.Location) (queue, error) {
-	reg, err := c.repository.Registration(ctx, loc.Repository)
+	read := c.repository.Registration
+	poolRepo, supportsPool := c.repository.(ports.PoolRepository)
+	if supportsPool {
+		read = poolRepo.ReadRegistration
+	}
+	reg, err := read(ctx, loc.Repository)
 	if errors.Is(err, ports.ErrUnregistered) {
 		return queue{}, fmt.Errorf("%w. Run xq init in this repository", err)
 	}
@@ -105,7 +110,22 @@ func (c *CLI) registeredQueue(ctx context.Context, loc model.Location) (queue, e
 		return queue{}, err
 	}
 	state, err := c.openStore(reg.Repository.StateDir)
-	return queue{reg: reg, store: state}, err
+	if err != nil {
+		return queue{}, err
+	}
+	q := queue{reg: reg, store: state}
+	if supportsPool {
+		snapshot, err := q.snapshot(ctx)
+		if err != nil && !errors.Is(err, ports.ErrStateMissing) {
+			return queue{}, err
+		}
+		if len(snapshot.Slots) == 0 {
+			if _, err := c.repository.Registration(ctx, loc.Repository); err != nil {
+				return queue{}, err
+			}
+		}
+	}
+	return q, nil
 }
 
 func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, stderr io.Writer) error {
@@ -120,7 +140,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		return err
 	}
 	if cmd.name == "init" {
-		return c.init(ctx, loc, cmd.main, stdout)
+		return c.init(ctx, loc, cmd.main, cmd.pool, stdout)
 	}
 
 	q, err := c.registeredQueue(ctx, loc)
@@ -143,8 +163,14 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 
 	switch cmd.name {
 	case "run":
+		if cmd.request.Isolated && len(snapshot.Slots) == 0 {
+			return errors.New("--isolated requires a builder pool; see xq init --builder-pool")
+		}
 		return c.submit(ctx, q, snapshot, loc, cmd.request, stdout, stderr)
 	case "status":
+		if job == nil || !cmd.json {
+			c.inspectSlots(ctx, &snapshot)
+		}
 		return writeStatus(stdout, snapshot, job, cmd.json, c.now())
 	case "logs":
 		return c.tail(ctx, q, job, cmd.tail, stdout)
@@ -179,7 +205,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 	}
 }
 
-func (c *CLI) init(ctx context.Context, loc model.Location, main bool, out io.Writer) error {
+func (c *CLI) init(ctx context.Context, loc model.Location, main, pool bool, out io.Writer) error {
 	mode := model.BuilderDedicated
 	if main {
 		mode = model.BuilderMain
@@ -193,6 +219,26 @@ func (c *CLI) init(ctx context.Context, loc model.Location, main bool, out io.Wr
 		return err
 	}
 	if err := state.Initialize(ctx, reg); err != nil {
+		return err
+	}
+	if pool {
+		setup, ok := c.worker.(interface {
+			EnablePool(context.Context, model.Registration) error
+		})
+		if !ok {
+			return errors.New("this worker does not support a builder pool")
+		}
+		if err := setup.EnablePool(ctx, reg); err != nil {
+			return err
+		}
+	}
+	snapshot, err := state.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if len(snapshot.Slots) != 0 {
+		_, err = fmt.Fprintf(out, "Registered dedicated builder pool\n  %s\n  %s\nQueue state at %s\n",
+			reg.PoolBuilder(0).Path, reg.PoolBuilder(1).Path, reg.Repository.StateDir)
 		return err
 	}
 	_, err = fmt.Fprintf(out, "Registered %s builder at %s\nQueue state at %s\n", reg.Builder.Mode, reg.Builder.Path, reg.Repository.StateDir)

@@ -40,7 +40,7 @@ Keep output producers coordinated through queue ownership during apply.
 Discover the caller's repository, verify the existing registration through
 XQ-02, and bind XQ-03's store to that repository's state directory. Dispatch
 the arguments following `clean` to
-`cleanup.Run(ctx, args, registration, queueStore, process.LookupIdentity, stdout, stderr)`
+`cleanup.Run(ctx, args, registration, queueStore, process.LookupIdentity, verifyPoolSlot, stdout, stderr)`
 and propagate its exit status. Use the process supervisor's real
 `LookupIdentity` for the CLI's current PID so a persisted maintenance lease can
 be inspected during recovery. Preview requires no process lookup. Handle

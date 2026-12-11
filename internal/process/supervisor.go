@@ -155,6 +155,13 @@ func (s *Supervisor) Start(ctx context.Context, spec ports.ProcessSpec) (ports.L
 	}
 	cmd.Dir = spec.Directory
 	cmd.Env = buildEnv(s.opts.Environ, s.opts.ExtraEnvNames, spec.Log.JobID)
+	if spec.BuilderSlot != "" {
+		cmd.Env = append(cmd.Env,
+			"XQ_BUILDER_SLOT="+spec.BuilderSlot,
+			"XQ_BUILDER_ROOT="+spec.BuilderRoot,
+			"XQ_SLOT_OUTPUT_DIR="+spec.SlotOutputDir,
+		)
+	}
 	cmd.Stdout, cmd.Stderr = w, w
 	cmd.ExtraFiles = []*os.File{rec.lock} // Descriptor 3 holds the launch lock.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

@@ -74,6 +74,7 @@ func (c *CLI) wait(ctx context.Context, q queue, snapshot model.QueueSnapshot, j
 	defer ticker.Stop()
 	for {
 		if job.Outcome != "" {
+			c.inspectSlots(ctx, &snapshot)
 			if err := writeJobWithBuilder(out, toJobStatus(*job, c.now()), snapshot); err != nil {
 				return err
 			}

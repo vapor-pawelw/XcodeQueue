@@ -51,8 +51,9 @@ and job presentation against the composed binary after integration.
 iterations after 24.
 [26](26-lfs-performance.md), [27](27-source-snapshot.md) and
 [28](28-builder-pool.md) address the target-Mac feedback on LFS cost, local
-edits and concurrency. Develop in isolated branches. Integrate 26 and 27
-before the pool, and check their behavior together against the composed CLI.
+edits and concurrency. Develop in isolated branches. Integrate 26 first, then
+integrate 27 and 28 as their reviews pass. Check snapshot and pool storage
+compatibility and behavior against the composed CLI.
 
 ## Assignment and integration protocol
 

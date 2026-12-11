@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	workerLockName = "worker.lock"
-	workerPIDName  = "worker.pid"
+	workerLockName   = "worker.lock"
+	workerPIDName    = "worker.pid"
+	recoveryLockName = "recovery.lock"
 )
 
 // WorkerPIDPath returns an informational file naming the PID of the worker
@@ -53,10 +54,14 @@ func (l *workerLock) release() {
 
 // tryLock attempts the worker lock once without waiting.
 func tryLock(stateDir string) (*workerLock, bool, error) {
+	return tryNamedLock(stateDir, workerLockName)
+}
+
+func tryNamedLock(stateDir, name string) (*workerLock, bool, error) {
 	if !filepath.IsAbs(stateDir) {
 		return nil, false, fmt.Errorf("state directory %q is not absolute", stateDir)
 	}
-	path := WorkerLockPath(stateDir)
+	path := filepath.Join(stateDir, name)
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, false, fmt.Errorf("open worker lock %s: %w", path, err)
@@ -118,6 +123,12 @@ func lockHeld(stateDir string) (bool, error) {
 	}
 	lock.release()
 	return !ok, nil
+}
+
+func recoveryRequested(dir string) (bool, error) {
+	lock, available, err := tryNamedLock(dir, recoveryLockName)
+	lock.release()
+	return !available, err
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

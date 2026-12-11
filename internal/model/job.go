@@ -24,6 +24,7 @@ const (
 
 type JobRequest struct {
 	RequestID   string // Optional caller idempotency key.
+	Isolated    bool   // Caller attests that the complete command can overlap safely.
 	Source      Source
 	Argv        []string      // Direct invocation, including the executable.
 	WaitTimeout time.Duration // Zero disables the wait deadline.

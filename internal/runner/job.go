@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -18,6 +19,7 @@ var (
 	errJobCancelled   = errors.New("job cancellation was requested")
 	errWorkerStopping = errors.New("the queue worker is stopping")
 	errLeaseLost      = errors.New("the builder lease no longer belongs to this job")
+	errDispatchHeld   = errors.New("pool dispatch is held for recovery")
 )
 
 // run is one claimed job under its builder lease.
@@ -47,7 +49,9 @@ type end struct {
 // the recheck interval. An error means state could not be updated, so the
 // worker must stop dispatching; any lease left behind is recovered later.
 func (w *worker) runJob(parent context.Context, token string, job model.Job) (busy bool, err error) {
-	defer w.pollWaiting(parent)()
+	if w.slot == 0 {
+		defer w.pollWaiting(parent)()
+	}
 	ctx, cancel := context.WithCancelCause(context.WithoutCancel(parent))
 	stopParent := context.AfterFunc(parent, func() { cancel(errWorkerStopping) })
 	watchDone := make(chan struct{})
@@ -79,7 +83,7 @@ func (w *worker) watchCancellation(ctx context.Context, cancel context.CancelCau
 		if err != nil {
 			continue // Transient; the lease is still ours.
 		}
-		if a := snap.Active; a == nil || a.Token != token {
+		if snap.LeaseByToken(token) == nil {
 			cancel(errLeaseLost)
 			return
 		}
@@ -109,15 +113,17 @@ func (r *run) cancelled() bool {
 	if err != nil {
 		return r.stopped()
 	}
-	if a := snap.Active; a == nil || a.Token != r.token {
+	if snap.LeaseByToken(r.token) == nil {
 		r.cancel(errLeaseLost)
 	} else if job := findJob(snap, r.job.ID); job != nil && job.CancelRequestedAt != nil {
 		r.cancel(errJobCancelled)
+	} else if snap.DispatchHeld() {
+		r.cancel(errDispatchHeld)
 	}
 	return r.stopped()
 }
 
-func (r *run) builder() model.Builder { return r.w.reg.Builder }
+func (r *run) builder() model.Builder { return r.w.builder() }
 
 func (r *run) commit() string { return r.job.Request.Source.Commit }
 
@@ -126,6 +132,14 @@ func (r *run) execute() (bool, error) {
 	r.checkpoint(r.ctx, CheckpointClaimed)
 	if r.stopped() {
 		return false, r.requeue(r.cancelDiag())
+	}
+	if w.slot != 0 {
+		if err := w.prepareSlotOutput(); err != nil {
+			if r.cancelled() {
+				return false, r.requeue(r.cancelDiag())
+			}
+			return false, w.quarantine(r.ctx, r.token, r.job.ID, err)
+		}
 	}
 	started := time.Now()
 	saved, err := w.deps().Checkout.Preflight(r.ctx, r.builder(), r.commit())
@@ -147,7 +161,19 @@ func (r *run) execute() (bool, error) {
 			diag.Hint = fmt.Sprintf("Run xq doctor and fix the builder checkout. The queue rechecks every %s.",
 				w.opts().RecheckInterval)
 		}
-		return true, r.requeue(diag)
+		if w.slot == 0 {
+			return true, r.requeue(diag)
+		}
+		if errors.Is(err, checkoutlock.ErrUnverified) {
+			return false, w.quarantine(r.ctx, r.token, r.job.ID, err)
+		}
+		if slotErr := w.verifyIdleCheckout(r.ctx); slotErr != nil {
+			if r.cancelled() {
+				return false, r.requeue(r.cancelDiag())
+			}
+			return false, w.quarantine(r.ctx, r.token, r.job.ID, slotErr)
+		}
+		return false, r.finish(end{outcome: model.OutcomeFailed, diag: &diag})
 	}
 
 	r.journal = model.RecoveryJournal{SavedCheckout: &saved, StageStarted: true}
@@ -175,6 +201,9 @@ func (r *run) execute() (bool, error) {
 		return false, r.finish(r.cancelEnd())
 	}
 
+	if err := w.verifySlotBinding(r.ctx); err != nil {
+		return false, r.finish(slotBindingFailed(err))
+	}
 	started = time.Now()
 	e, ok := r.materialize()
 	r.assetsTime = time.Since(started)
@@ -193,7 +222,7 @@ func (r *run) materialize() (end, bool) {
 	var paths []string
 	if f := w.opts().RequiredPaths; f != nil {
 		var err error
-		if paths, err = f(r.ctx, w.reg, r.job); err != nil {
+		if paths, err = f(r.ctx, w.jobRegistration(), r.job); err != nil {
 			if r.stopped() {
 				return r.cancelEnd(), false
 			}
@@ -204,7 +233,7 @@ func (r *run) materialize() (end, bool) {
 		}
 	}
 	diags, err := w.deps().Assets.Materialize(r.ctx, ports.AssetRequest{
-		Registration: w.reg, Commit: r.commit(), RequiredPaths: paths,
+		Registration: w.jobRegistration(), Commit: r.commit(), RequiredPaths: paths,
 	})
 	switch {
 	case err == nil:
@@ -229,6 +258,17 @@ func (r *run) materialize() (end, bool) {
 
 func (r *run) launch() end {
 	w := r.w
+	if err := w.verifySlotBinding(r.ctx); err != nil {
+		return slotBindingFailed(err)
+	}
+	spec := r.spec()
+	if r.job.Request.Isolated {
+		if err := verifySlotWorkingDirectory(spec); err != nil {
+			return end{outcome: model.OutcomeFailed, staged: true, diag: &model.Diagnostic{
+				Code: "isolated_working_directory", Message: err.Error(),
+			}}
+		}
+	}
 	r.journal.LaunchPending = true
 	if err := r.record(ports.ActiveUpdate{Phase: model.PhaseRunning}); err != nil {
 		return end{outcome: model.OutcomeFailed, staged: true, diag: stateDiag(err),
@@ -239,7 +279,6 @@ func (r *run) launch() end {
 		e.process.Activity = model.ActivityStopped
 		return e
 	}
-	spec := r.spec()
 	res, err := w.deps().Process.Start(r.ctx, spec)
 	h := res.Handle
 	if h == nil {
@@ -338,7 +377,7 @@ func (r *run) finish(e end) error {
 		err := w.restore(r.ctx, r.job, *r.journal.SavedCheckout)
 		r.restoreTime = time.Since(started)
 		if err != nil {
-			safety = blocked(restoreDiag(r.builder(), *r.journal.SavedCheckout, err))
+			safety = checkoutFailure(r.builder(), r.journal.SavedCheckout, err)
 		}
 	}
 	if e.outcome == "" {
@@ -374,7 +413,11 @@ func (w *worker) restore(ctx context.Context, job model.Job, saved model.SavedCh
 	if f := w.opts().Checkpoint; f != nil {
 		f(ctx, job.ID, CheckpointRestore)
 	}
-	return w.deps().Checkout.Restore(ctx, w.reg.Builder, job.Request.Source.Commit, saved)
+	builder := w.builder()
+	if err := w.deps().Checkout.Restore(ctx, builder, job.Request.Source.Commit, saved); err != nil {
+		return err
+	}
+	return checkoutlock.VerifyIdle(ctx, builder)
 }
 
 func (r *run) requeue(diag model.Diagnostic) error {
@@ -392,7 +435,7 @@ func (r *run) record(u ports.ActiveUpdate) error {
 }
 
 func (r *run) spec() ports.ProcessSpec {
-	return jobSpec(r.w.reg, r.job)
+	return r.w.processSpec(r.job)
 }
 
 func jobSpec(reg model.Registration, job model.Job) ports.ProcessSpec {
@@ -408,6 +451,9 @@ func (r *run) cancelDiag() model.Diagnostic {
 	if errors.Is(context.Cause(r.ctx), errJobCancelled) {
 		return model.Diagnostic{Code: "cancelled_before_staging", Message: "Cancellation was requested before staging."}
 	}
+	if errors.Is(context.Cause(r.ctx), errDispatchHeld) {
+		return model.Diagnostic{Code: "pool_dispatch_held", Message: "Pool dispatch was held before staging; the job keeps its place in the queue."}
+	}
 	return model.Diagnostic{
 		Code:    "worker_stopped",
 		Message: "The queue worker stopped before staging; the job keeps its place in the queue.",
@@ -417,10 +463,36 @@ func (r *run) cancelDiag() model.Diagnostic {
 
 func (r *run) cancelEnd() end {
 	e := end{outcome: model.OutcomeCancelled, staged: true}
-	if !errors.Is(context.Cause(r.ctx), errJobCancelled) {
+	switch context.Cause(r.ctx) {
+	case errJobCancelled:
+	case errDispatchHeld:
+		e.outcome = model.OutcomeFailed
+		e.diag = &model.Diagnostic{Code: "pool_dispatch_held", Message: "Pool dispatch was held before the command was launched."}
+	default:
 		e.diag = &model.Diagnostic{Code: "worker_stopped", Message: "The queue worker stopped before the command was launched."}
 	}
 	return e
+}
+
+func slotBindingFailed(err error) end {
+	return end{outcome: model.OutcomeFailed, staged: true, diag: &model.Diagnostic{
+		Code: "slot_unverified", Message: err.Error(),
+	}}
+}
+
+func checkoutFailure(builder model.Builder, saved *model.SavedCheckout, err error) ports.SafetyResult {
+	if errors.Is(err, checkoutlock.ErrUnverified) {
+		safety := blocked(model.Diagnostic{
+			Code: "checkout_activity_unverified", Message: err.Error(),
+			Hint: "Wait for Git to finish or verify that its mutation has stopped, then run xq recover.",
+		})
+		safety.HoldPool = true
+		return safety
+	}
+	if saved != nil {
+		return blocked(restoreDiag(builder, *saved, err))
+	}
+	return blocked(model.Diagnostic{Code: "checkout_unverified", Message: err.Error()})
 }
 
 func blocked(d model.Diagnostic) ports.SafetyResult {

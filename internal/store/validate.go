@@ -17,19 +17,19 @@ func validateState(st *state) error {
 		return corrupt("registration: %v", err)
 	}
 
-	ids := make(map[string]bool, len(s.Jobs))
+	ids := make(map[string]*model.Job, len(s.Jobs))
 	requests := make(map[string]string)
 	var lastSeq uint64
-	var claimed []string
+	claimed := make(map[string]bool)
 	for i := range s.Jobs {
 		j := &s.Jobs[i]
 		if err := validJobID(j.ID); err != nil {
 			return corrupt("job %d: %v", i, err)
 		}
-		if ids[j.ID] {
+		if ids[j.ID] != nil {
 			return corrupt("job %s appears more than once", j.ID)
 		}
-		ids[j.ID] = true
+		ids[j.ID] = j
 		if j.Sequence == 0 || j.Sequence <= lastSeq {
 			return corrupt("job %s: sequence %d is not in ascending admission order", j.ID, j.Sequence)
 		}
@@ -39,6 +39,9 @@ func validateState(st *state) error {
 		lastSeq = j.Sequence
 		if err := validateRequest(j.Request); err != nil {
 			return corrupt("job %s: %v", j.ID, err)
+		}
+		if j.Request.Isolated && !st.pool {
+			return corrupt("job %s requests isolation without a builder pool", j.ID)
 		}
 		if rid := j.Request.RequestID; rid != "" {
 			if other, ok := requests[rid]; ok {
@@ -66,7 +69,7 @@ func validateState(st *state) error {
 				return corrupt("job %s has unknown phase %q", j.ID, j.Phase)
 			}
 			if j.Phase != model.PhaseQueued {
-				claimed = append(claimed, j.ID)
+				claimed[j.ID] = true
 			}
 		}
 		if err := validateDiagnostics(j); err != nil {
@@ -77,48 +80,84 @@ func validateState(st *state) error {
 		return corrupt("next_sequence must be positive")
 	}
 
-	if a := s.Active; a != nil {
-		if a.Token == "" {
-			return corrupt("the active lease has no token")
+	if st.pool {
+		if len(s.Slots) != model.PoolSize || s.Registration.Builder.Mode != model.BuilderDedicated {
+			return corrupt("pool state requires exactly %d dedicated slots", model.PoolSize)
 		}
-		if len(claimed) != 1 || claimed[0] != a.JobID {
-			return corrupt("the active lease names job %q but claimed jobs are %v", a.JobID, claimed)
+	} else if len(s.Slots) != 1 {
+		return corrupt("single-builder state requires one slot")
+	}
+
+	tokens := make(map[string]bool)
+	recordToken := func(token string) bool {
+		if token == "" || tokens[token] {
+			return false
 		}
-		if err := validateJournal(a.Journal); err != nil {
-			return corrupt("active journal: %v", err)
-		}
-		if s.CheckoutVerified {
-			return corrupt("the checkout cannot be verified while a job holds the builder")
-		}
-	} else if len(claimed) != 0 {
-		return corrupt("jobs %v are claimed without an active lease", claimed)
+		tokens[token] = true
+		return true
 	}
 	if m := s.Maintenance; m != nil {
-		if m.Token == "" {
-			return corrupt("the maintenance lease has no token")
-		}
-		if s.Active != nil {
-			return corrupt("the builder has both an active job and a maintenance lease")
+		if !recordToken(m.Token) || (st.pool && m.PoolSetupLock.Inode != 0) {
+			return corrupt("the maintenance lease has invalid token or setup evidence")
 		}
 	}
-	if b := s.Block; b != nil {
-		if b.Token == "" || b.Diagnostic.Code == "" {
-			return corrupt("the builder block needs a token and a diagnostic code")
+	active, exclusive := 0, false
+	blockedJobs := make(map[string]bool)
+	gitDirs := make(map[string]bool)
+	for _, slot := range s.Slots {
+		if st.pool {
+			id := slot.Identity
+			if !filepath.IsAbs(id.GitDir) || id.Root.Inode == 0 || id.Admin.Inode == 0 ||
+				id.Lock.Inode == 0 || gitDirs[id.GitDir] {
+				return corrupt("each pool slot requires a distinct registered worktree and checkout lock")
+			}
+			gitDirs[id.GitDir] = true
 		}
-		if s.Active != nil || s.Maintenance != nil {
-			return corrupt("a blocked builder cannot also hold a lease")
-		}
-		if s.CheckoutVerified {
-			return corrupt("a blocked builder cannot have a verified checkout")
-		}
-		if b.Active != nil {
-			if err := validateJournal(b.Active.Journal); err != nil {
-				return corrupt("block journal: %v", err)
+		if a := slot.Active; a != nil {
+			if !recordToken(a.Token) || !claimed[a.JobID] {
+				return corrupt("the active lease has a missing or duplicate token or job (%q)", a.JobID)
+			}
+			delete(claimed, a.JobID)
+			active++
+			exclusive = exclusive || !ids[a.JobID].Request.Isolated
+			if err := validateJournal(a.Journal); err != nil {
+				return corrupt("active journal: %v", err)
 			}
 		}
+		if b := slot.Block; b != nil {
+			if !recordToken(b.Token) || b.Diagnostic.Code == "" || (b.Active != nil && b.Maintenance != nil) {
+				return corrupt("the builder block needs a unique token, a diagnostic and at most one lease")
+			}
+			if a := b.Active; a != nil {
+				job := ids[a.JobID]
+				if a.Token != b.Token || job == nil || job.Outcome == "" || blockedJobs[a.JobID] {
+					return corrupt("the builder block must retain its own terminal job")
+				}
+				blockedJobs[a.JobID] = true
+				if st.pool && !b.Shared && (!job.Request.Isolated ||
+					(!a.Journal.ProcessStopped && (a.Journal.LaunchPending || a.Journal.Process != nil))) {
+					return corrupt("a quiescence block must hold the whole pool")
+				}
+				if err := validateJournal(a.Journal); err != nil {
+					return corrupt("block journal: %v", err)
+				}
+			}
+			if m := b.Maintenance; m != nil && (m.Token != b.Token || (st.pool && !b.Shared)) {
+				return corrupt("the builder block has invalid maintenance evidence")
+			}
+		}
+		if slot.Active != nil && slot.Block != nil || slot.CheckoutVerified != (slot.Active == nil && slot.Block == nil) {
+			return corrupt("builder checkout verification conflicts with slot ownership")
+		}
+		if s.Maintenance != nil && !slot.CheckoutVerified {
+			return corrupt("maintenance overlaps an owned or blocked slot")
+		}
 	}
-	if s.Active == nil && s.Maintenance == nil && s.Block == nil && !s.CheckoutVerified {
-		return corrupt("an idle builder without a block must have a verified checkout")
+	if len(claimed) != 0 {
+		return corrupt("jobs %v are claimed without an active lease", claimed)
+	}
+	if active > 1 && exclusive {
+		return corrupt("an exclusive job overlaps another builder lease")
 	}
 	return nil
 }

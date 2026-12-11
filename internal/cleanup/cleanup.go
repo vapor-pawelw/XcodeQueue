@@ -24,6 +24,9 @@ type Store interface {
 // IdentityLookup is satisfied by the process supervisor's LookupIdentity method.
 type IdentityLookup func(context.Context, int) (model.ProcessIdentity, error)
 
+// SlotVerifier rechecks a pool checkout immediately before maintenance.
+type SlotVerifier func(context.Context, model.Registration, int) error
+
 type Report struct {
 	SchemaVersion  int       `json:"schema_version"`
 	Applied        bool      `json:"applied"`
@@ -47,7 +50,11 @@ type Failure struct {
 // Preview only reads state and files. Apply takes exclusive ownership before
 // reading the inventory or inspecting any output. A nil report is a refusal.
 // A non-nil report can have path failures and a separate lease release error.
-func Clean(ctx context.Context, reg model.Registration, store Store, lookup IdentityLookup, apply bool) (report *Report, err error) {
+func Clean(ctx context.Context, reg model.Registration, store Store, lookup IdentityLookup, apply bool) (*Report, error) {
+	return clean(ctx, reg, store, lookup, nil, apply)
+}
+
+func clean(ctx context.Context, reg model.Registration, store Store, lookup IdentityLookup, verify SlotVerifier, apply bool) (report *Report, err error) {
 	if reg.Builder.Mode != model.BuilderDedicated {
 		return nil, denied("cleanup requires a dedicated builder")
 	}
@@ -83,27 +90,49 @@ func Clean(ctx context.Context, reg model.Registration, store Store, lookup Iden
 		}()
 	}
 
+	if verify != nil {
+		// Read again under the maintenance lease on apply. Setup may have
+		// added a slot after our initial snapshot but before acquisition.
+		snapshot, err = store.Snapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for i := range snapshot.Slots {
+			if err := verify(ctx, reg, i); err != nil {
+				return nil, denied(fmt.Sprintf("%s could not be verified: %v", model.SlotID(i), err))
+			}
+		}
+	}
 	return cleanOutputs(ctx, reg, apply)
 }
 
 func checkReady(snapshot model.QueueSnapshot) error {
-	switch {
-	case !snapshot.Paused:
+	if !snapshot.Paused {
 		return denied("pause the queue with xq pause")
-	case snapshot.Block != nil:
-		return denied("the builder is blocked; inspect xq doctor: " + snapshot.Block.Diagnostic.Message)
-	case snapshot.Active != nil:
-		if reference := model.ActiveJobReference(snapshot); reference != "" {
-			return denied("wait for active job " + reference + " to release the builder")
-		}
-		return denied("wait for the active job to release the builder. Check xq status")
-	case snapshot.Maintenance != nil:
-		return denied("another maintenance operation holds the builder; inspect xq doctor if it has stopped")
-	case !snapshot.CheckoutVerified:
-		return denied("the builder checkout is unverified; inspect xq doctor")
-	default:
-		return nil
 	}
+	if snapshot.Maintenance != nil {
+		return denied("another maintenance operation holds the builder; inspect xq doctor if it has stopped")
+	}
+	for i, slot := range snapshot.BuilderSlots() {
+		subject := "the builder"
+		if len(snapshot.Slots) != 0 {
+			subject = model.SlotID(i)
+		}
+		switch {
+		case slot.Block != nil:
+			return denied(subject + " is blocked; inspect xq doctor: " + slot.Block.Diagnostic.Message)
+		case slot.Active != nil:
+			for _, job := range snapshot.Jobs {
+				if job.ID == slot.Active.JobID {
+					return denied("wait for active job " + model.JobReference(job.Sequence) + " to release " + subject)
+				}
+			}
+			return denied("wait for the active job to release " + subject + ". Check xq status")
+		case !slot.CheckoutVerified:
+			return denied(subject + " checkout is unverified; inspect xq doctor")
+		}
+	}
+	return nil
 }
 
 func denied(reason string) error {

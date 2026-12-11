@@ -10,7 +10,7 @@ import (
 )
 
 // Run handles arguments after "xq clean" and returns a CLI exit status.
-func Run(ctx context.Context, args []string, reg model.Registration, store Store, lookup IdentityLookup, stdout, stderr io.Writer) int {
+func Run(ctx context.Context, args []string, reg model.Registration, store Store, lookup IdentityLookup, verify SlotVerifier, stdout, stderr io.Writer) int {
 	var apply, asJSON bool
 	for _, arg := range args {
 		switch arg {
@@ -23,7 +23,7 @@ func Run(ctx context.Context, args []string, reg model.Registration, store Store
 			return 2
 		}
 	}
-	report, err := Clean(ctx, reg, store, lookup, apply)
+	report, err := clean(ctx, reg, store, lookup, verify, apply)
 	exit := 0
 	if report != nil {
 		if writeErr := writeReport(stdout, report, asJSON); writeErr != nil {

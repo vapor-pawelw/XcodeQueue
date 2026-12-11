@@ -80,7 +80,7 @@ func validInstallTarget(target string) bool {
 	}
 }
 
-func runClean(ctx context.Context, repo ports.Repository, supervisor ports.Process, cwd string, args []string, stdout, stderr io.Writer) int {
+func runClean(ctx context.Context, repo ports.Repository, supervisor ports.Process, verify cleanup.SlotVerifier, cwd string, args []string, stdout, stderr io.Writer) int {
 	if helpRequested(args) {
 		return printHelp(stdout, stderr, "Usage: xq clean [--apply] [--json]")
 	}
@@ -89,7 +89,7 @@ func runClean(ctx context.Context, repo ports.Repository, supervisor ports.Proce
 		fmt.Fprintf(stderr, "xq clean: %v\n", err)
 		return 1
 	}
-	return cleanup.Run(ctx, args, reg, queueStore, supervisor.LookupIdentity, stdout, stderr)
+	return cleanup.Run(ctx, args, reg, queueStore, supervisor.LookupIdentity, verify, stdout, stderr)
 }
 
 func registeredStore(ctx context.Context, repo ports.Repository, cwd string) (model.Registration, ports.Store, error) {

@@ -68,8 +68,8 @@ import Testing
 
     @Test func unsupportedSchemaVersion() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
-        try cli.setStatus("idle") { $0["schema_version"] = 2; $0["jobs"] = "reshaped" }
-        await #expect(throws: XQError.unsupportedSchema(found: 2)) { _ = try await cli.client().queueStatus() }
+        try cli.setStatus("idle") { $0["schema_version"] = 3; $0["jobs"] = "reshaped" }
+        await #expect(throws: XQError.unsupportedSchema(found: 3)) { _ = try await cli.client().queueStatus() }
     }
 
     @Test func garbageOutputIsMalformedNotACrash() async throws {

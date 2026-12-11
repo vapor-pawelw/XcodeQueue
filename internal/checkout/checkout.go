@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"xcodequeue/internal/assets"
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -20,12 +21,27 @@ var _ ports.Checkout = (*Git)(nil)
 // New returns a Git checkout implementation with no process-local recovery state.
 func New() *Git { return &Git{} }
 
+func (*Git) VerifyIdentity(ctx context.Context, builder model.Builder) error {
+	_, err := openWorktree(ctx, builder)
+	return err
+}
+
 func (*Git) Preflight(ctx context.Context, builder model.Builder, commit string) (model.SavedCheckout, error) {
+	ctx, release, err := checkoutlock.Acquire(ctx, builder)
+	if err != nil {
+		return model.SavedCheckout{}, err
+	}
+	defer release()
 	_, saved, err := prepare(ctx, builder, commit)
 	return saved, err
 }
 
 func (*Git) Stage(ctx context.Context, builder model.Builder, commit string, saved model.SavedCheckout) error {
+	ctx, release, err := checkoutlock.Acquire(ctx, builder)
+	if err != nil {
+		return err
+	}
+	defer release()
 	worktree, current, err := prepare(ctx, builder, commit)
 	if err != nil {
 		return err
@@ -44,6 +60,11 @@ func (*Git) Stage(ctx context.Context, builder model.Builder, commit string, sav
 }
 
 func (*Git) Restore(ctx context.Context, builder model.Builder, commit string, saved model.SavedCheckout) error {
+	ctx, release, err := checkoutlock.Acquire(ctx, builder)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := restore(ctx, builder, commit, saved); err != nil {
 		return unsafe(builder, err)
 	}

@@ -1,10 +1,10 @@
 # XcodeQueue
 
-XcodeQueue is a local build queue for macOS. It lets multiple Git worktrees
-share a single builder for builds, tests, project generation, and launches.
-Each job runs against a pinned local commit. A detached worker runs one job
-at a time in submission order, captures output, and restores the builder's
-original branch or detached commit.
+XcodeQueue is a local build queue for macOS. Multiple Git worktrees share a
+queue for builds, tests, project generation, and launches. Each job runs
+against a pinned local commit. A detached worker claims jobs in submission
+order, captures output, and restores each builder's original checkout. The
+default is one builder. An optional dedicated pool can overlap isolated jobs.
 
 Use the native macOS app to set up a repository and manage its queue, or run
 the `xq` CLI directly. XcodeQueue includes project-local integrations for
@@ -48,6 +48,8 @@ builder mode.
 
 - `xq init` creates a dedicated linked worktree at
   `~/.local/share/xcodequeue/builders/<repo-id>`.
+- `xq init --builder-pool` registers two persistent dedicated worktrees for
+  the same queue. See [parallel builds](#run-parallel-builds).
 - `xq init --use-main-worktree` registers the main worktree as the builder.
   Keep that worktree clean while the worker is dispatching jobs. Pause the
   queue and wait for `ready_to_edit` in `xq status --json` before editing there.
@@ -93,6 +95,56 @@ Use `xq pause --abort --if-active JOB` to apply both changes only if that job
 is still active and cancellable.
 If the builder becomes blocked, inspect `xq doctor` and use `xq recover`
 once the checkout and process state can be verified safe.
+
+## Run parallel builds
+
+Enable the pool in a new repository with `xq init --builder-pool`. To upgrade
+an existing dedicated queue, run `xq pause`, wait for `ready_to_edit` and
+the worker to exit, then run `xq init --builder-pool` followed by `xq resume`.
+If a worker still owns the queue, setup refuses and you can retry after it exits. The first worktree and its
+queue history, references, logs, pending jobs and pause setting carry over.
+The second linked worktree is a sibling with a `-2` suffix. The pool supports
+two slots and a dedicated registration. Use a pool-aware CLI and GUI after
+upgrading. The pool state is version 2 and older CLIs refuse to open it.
+
+The worker claims jobs in FIFO order. An ordinary `xq run` has the pool to
+itself, including staging and restoration. An exclusive job at the queue
+head waits for active jobs to finish and holds back the jobs behind it.
+`xq run --isolated` asserts that the entire command, including scripts and
+subprocesses, can overlap. Use it for jobs that confine writes to their own
+builder and outputs, have no shared mutable resources or unverified daemons,
+and use neither simulators nor physical devices. Shell commands with unknown
+side effects, simulator tests, device operations, and builds using shared
+output paths should use ordinary `xq run`.
+
+The worker sets `XQ_BUILDER_SLOT` (`slot-1` or `slot-2`),
+`XQ_BUILDER_ROOT`, and `XQ_SLOT_OUTPUT_DIR` on every pool job. For a macOS
+scheme whose build scripts and dependencies satisfy the isolation contract,
+give Xcode separate DerivedData and Swift package checkouts.
+
+```sh
+xq run --isolated -- /bin/sh -c '
+  exec xcodebuild -project App.xcodeproj -scheme App \
+    -destination "generic/platform=macOS" \
+    -derivedDataPath "$XQ_SLOT_OUTPUT_DIR/DerivedData" \
+    -clonedSourcePackagesDirPath "$XQ_SLOT_OUTPUT_DIR/SourcePackages" \
+    -disablePackageRepositoryCache CODE_SIGNING_ALLOWED=NO build
+'
+```
+
+`xq status` and the app show each slot and its active job. Queue JSON v2
+exposes `builders` and `active_job_ids`. Individual job JSON stays at v1.
+Plain pause holds dispatch globally. When multiple jobs are active, pass
+`--if-active JOB` to `xq pause --abort` to target the intended job. A
+quarantined checkout with verified process termination can leave its peer
+available. Unverified build or Git activity holds dispatch until it can be
+verified. If a surviving Git operation leaves checkout changes after it stops,
+`xq recover` preserves those changes and keeps the affected checkout blocked. Do not edit builder worktrees until
+`ready_to_edit` is true for the paused pool.
+
+Optional cleanup inventory entries named `slot-1` and `slot-2` let
+`xq clean` reclaim these output directories under a lease for the entire pool.
+See the [builder pool benchmark recipe](docs/work-items/28-builder-pool.md#target-mac-benchmark).
 
 ## Install agent integrations
 

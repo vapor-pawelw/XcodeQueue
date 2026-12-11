@@ -106,7 +106,8 @@ public final class QueueViewModel {
         }
     }
     public var isMainWorktree: Bool { status?.builder.mode == .mainWorktree }
-    public var isDedicated: Bool { status?.builder.mode == .dedicated }
+    public var isDedicated: Bool { status?.builder.mode == .dedicated || isPool }
+    public var isPool: Bool { status?.builder.mode == .pool }
     public var activeJob: Job? { status?.activeJob }
 
     public var queuedJobs: [Job] { status?.jobs.filter { $0.phase == .queued } ?? [] }
@@ -127,20 +128,36 @@ public final class QueueViewModel {
     public var canPause: Bool { status.map { !$0.paused } ?? false }
     public var canResume: Bool { status?.paused ?? false }
     public var canAbortAndPause: Bool {
-        guard let job = activeJob, job.phase != .queued else { return false }
+        guard let job = abortTarget, job.phase != .queued else { return false }
         return canCancel(job)
+    }
+
+    private var abortTarget: Job? {
+        guard let status else { return nil }
+        if isPool {
+            guard status.guardedAbort == true else { return nil }
+            if let selectedJobID, let job = status.activeJobs.first(where: { $0.id == selectedJobID }) {
+                return job
+            }
+        }
+        return status.activeJob
     }
 
     /// Mirrors the CLI's cleanup preconditions so the UI explains refusals up
     /// front. The CLI remains the authority and is re-checked on apply.
     public var cleanupUnavailableReason: String? {
         guard let status else { return "Status is not loaded." }
-        guard status.builder.mode == .dedicated else {
+        guard isDedicated else {
             return "Cleanup applies only to a dedicated builder."
         }
-        guard status.builder.health == .healthy else { return "The builder is blocked." }
+        guard status.builder.health == .healthy else {
+            return isPool ? "A builder slot is blocked." : "The builder is blocked."
+        }
         guard status.paused else { return "Pause the queue first." }
-        guard status.activeJob == nil else { return "Wait for the active job to finish." }
+        guard status.activeJobs.isEmpty else {
+            return isPool ? "Wait for active jobs to finish." : "Wait for the active job to finish."
+        }
+        if isPool && !status.readyToEdit { return "Wait for the pool checkouts to be verified." }
         return nil
     }
 
@@ -190,7 +207,7 @@ public final class QueueViewModel {
             lastSuccessfulRefresh = now()
             connectionError = nil
             if let pendingConfirmation, !canConfirm(pendingConfirmation, status: status) { dismissConfirmation() }
-            if selectedJob == nil { selectedJobID = status.activeJob?.id }
+            if selectedJob == nil { selectedJobID = status.activeJobs.first?.id }
             await refreshLogs(client: client)
         } catch {
             if requestedSettings == settings {
@@ -222,7 +239,7 @@ public final class QueueViewModel {
     public func cancel(_ job: Job) async {
         guard canCancel(job), pendingConfirmation == nil, !actionInFlight else { return }
         // Cancelling the active job interrupts a build, so ask first.
-        if job.id == status?.activeJobId {
+        if status?.activeJobs.contains(where: { $0.id == job.id }) == true {
             pendingConfirmation = PendingConfirmation(action: .cancelActive, jobID: job.reference, settings: settings)
             return
         }
@@ -233,7 +250,7 @@ public final class QueueViewModel {
     public func resume() async { await perform { try await $0.resume() } }
 
     public func requestAbortAndPause() {
-        guard let job = activeJob, let status, canAbortAndPause,
+        guard let job = abortTarget, let status, canAbortAndPause,
               pendingConfirmation == nil, !actionInFlight else { return }
         let action: PendingConfirmation.Action = status.guardedAbort == true ? .abortAndPause : .abortCurrentAndPause
         pendingConfirmation = PendingConfirmation(action: action, jobID: job.reference, settings: settings)
@@ -265,7 +282,7 @@ public final class QueueViewModel {
 
     private func canConfirm(_ confirmation: PendingConfirmation, status: QueueStatus?) -> Bool {
         guard confirmation.settings == settings,
-              let status, let job = status.activeJob, job.reference == confirmation.jobID,
+              let status, let job = status.activeJobs.first(where: { $0.reference == confirmation.jobID }),
               job.phase != .queued, canCancel(job) else { return false }
         switch confirmation.action {
         case .cancelActive: return true

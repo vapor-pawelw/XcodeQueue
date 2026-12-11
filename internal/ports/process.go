@@ -23,6 +23,10 @@ type ProcessSpec struct {
 	Directory  string
 	RunTimeout time.Duration // Zero disables the deadline.
 	Log        LogLocation
+	// Pool-only environment and the complete checkout for process attribution.
+	BuilderSlot   string
+	BuilderRoot   string
+	SlotOutputDir string
 }
 
 // Process is owned by internal/process (XQ-04). The implementation provides
