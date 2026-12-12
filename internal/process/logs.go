@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -45,74 +44,143 @@ type Logs struct {
 	MaxBytes int
 }
 
-var _ ports.Logs = Logs{}
+var (
+	_ ports.Logs        = Logs{}
+	_ ports.LogFollower = Logs{}
+)
 
-// Tail returns up to lines complete trailing lines, limited to MaxBytes. If the
-// byte limit cuts through a line, the partial leading line is dropped unless it
-// is the only content.
+// Tail returns up to lines trailing lines, limited to MaxBytes. If the byte
+// limit cuts through a line, drop the partial leading line unless it is the
+// only content.
 func (l Logs) Tail(ctx context.Context, loc ports.LogLocation, lines int) ([]byte, error) {
-	if lines < 1 {
-		return nil, fmt.Errorf("tail lines must be at least 1, got %d", lines)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	path, err := LogPath(loc)
+	stream, err := l.stream(loc, lines)
 	if err != nil {
 		return nil, err
 	}
-	limit := l.MaxBytes
-	if limit <= 0 {
-		limit = DefaultTailLimit
-	}
-	// Read the current segment first: a rotation in between can then only
-	// lose or repeat a boundary, never reorder output.
-	current, curTruncated, curErr := readTail(path, limit)
-	if curErr != nil && !errors.Is(curErr, fs.ErrNotExist) {
-		return nil, curErr
-	}
-	data := current
-	truncated := curTruncated
-	if !curTruncated {
-		older, oldTruncated, oldErr := readTail(path+".1", limit-len(current))
-		switch {
-		case oldErr == nil:
-			data = append(older, current...)
-			truncated = oldTruncated
-		case !errors.Is(oldErr, fs.ErrNotExist):
-			return nil, oldErr
-		case errors.Is(curErr, fs.ErrNotExist):
-			return nil, ports.ErrLogUnavailable
-		}
-	}
-	return lastLines(data, lines, truncated), nil
+	defer stream.Close()
+	return stream.tail(ctx)
 }
 
-// readTail reads at most limit trailing bytes and reports whether the file had more.
-func readTail(path string, limit int) ([]byte, bool, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, false, err
+// Each descriptor pins its file identity through rename and unlink. info.Size()
+// is the end of the bytes in this snapshot, not a moving EOF.
+type logSegment struct {
+	file *os.File
+	info fs.FileInfo
+}
+
+func openSegment(path string) (*logSegment, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
-	defer f.Close()
+	if err != nil {
+		return nil, err
+	}
 	info, err := f.Stat()
 	if err != nil {
-		return nil, false, err
+		f.Close()
+		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("log %s is not a regular file", path)
+		f.Close()
+		return nil, fmt.Errorf("log %s is not a regular file", path)
 	}
-	size := info.Size()
-	if limit <= 0 {
-		return nil, size > 0, nil
+	return &logSegment{file: f, info: info}, nil
+}
+
+type logWindow struct {
+	older, newest *logSegment
+}
+
+func (w *logWindow) close() {
+	if w.older != nil {
+		w.older.file.Close()
 	}
-	start := max(size-int64(limit), 0)
-	buf := make([]byte, size-start)
-	n, err := f.ReadAt(buf, start)
-	if err != nil && err != io.EOF {
-		return nil, false, err
+	if w.newest != nil {
+		w.newest.file.Close()
 	}
-	return buf[:n], start > 0, nil
+}
+
+// openWindow pins a consistent pair, including the rename-before-create
+// window when only .1 exists. A positive limit permits skipping .1 entirely
+// when a bounded tail fits inside the current segment.
+func openWindow(ctx context.Context, path string, limit int) (logWindow, error) {
+	for range 8 {
+		if err := ctx.Err(); err != nil {
+			return logWindow{}, err
+		}
+		current, err := openSegment(path)
+		if err != nil {
+			return logWindow{}, err
+		}
+		if current != nil && limit > 0 && current.info.Size() > int64(limit) {
+			return logWindow{newest: current}, nil
+		}
+		older, err := openSegment(path + ".1")
+		if err != nil {
+			if current != nil {
+				current.file.Close()
+			}
+			return logWindow{}, err
+		}
+		if current == nil {
+			if older == nil {
+				return logWindow{}, ports.ErrLogUnavailable
+			}
+			return logWindow{newest: older}, nil
+		}
+		if older == nil {
+			return logWindow{newest: current}, nil
+		}
+		// If rotation raced the two opens, .1 could be the same file
+		// as current, or even a newer one. Retry before reading either.
+		w := logWindow{older: older, newest: current}
+		info, err := os.Lstat(path)
+		if err == nil && os.SameFile(info, current.info) {
+			if os.SameFile(older.info, current.info) {
+				w.close()
+				return logWindow{}, fmt.Errorf("log %s and its rotated segment are the same file", path)
+			}
+			return w, nil
+		}
+		w.close()
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return logWindow{}, err
+		}
+	}
+	return logWindow{}, fmt.Errorf("log %s kept rotating while opening its segments. Retry xq logs", path)
+}
+
+func (w logWindow) tail(limit, lines int) ([]byte, error) {
+	n := min(w.newest.info.Size(), int64(limit))
+	var prior int64
+	if w.older != nil {
+		prior = min(w.older.info.Size(), int64(limit)-n)
+	}
+	buf := make([]byte, prior+n)
+	first := w.newest
+	offset := first.info.Size() - n
+	if _, err := first.file.ReadAt(buf[prior:], offset); err != nil {
+		return nil, err
+	}
+	if w.older != nil {
+		first = w.older
+		offset = first.info.Size() - prior
+		if _, err := first.file.ReadAt(buf[:prior], offset); err != nil {
+			return nil, err
+		}
+	}
+	// A byte limit that falls exactly after a newline keeps the first
+	// complete line, even when the newline was in the other segment.
+	truncated := false
+	if offset > 0 {
+		var before [1]byte
+		if _, err := first.file.ReadAt(before[:], offset-1); err != nil {
+			return nil, err
+		}
+		truncated = before[0] != '\n'
+	}
+	return lastLines(buf, lines, truncated), nil
 }
 
 func lastLines(data []byte, lines int, truncated bool) []byte {

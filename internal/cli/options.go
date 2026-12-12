@@ -15,7 +15,7 @@ const usage = `Usage:
   xq init [--use-main-worktree | --builder-pool]
   xq run [--isolated] [--snapshot [--include PATH]...] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
   xq status [JOB] [--json]
-  xq logs JOB [--tail N]
+  xq logs JOB [--tail N] [--follow | -f]
   xq wait JOB [--timeout DURATION]
   xq cancel JOB
   xq pause [--abort [--if-active JOB]]
@@ -26,7 +26,8 @@ const usage = `Usage:
 --builder-pool enables two dedicated builders. --isolated asserts that the
 command avoids shared outputs, daemons, simulators and devices.
 Use a job reference such as job-1. Wait defaults to five minutes.
-Log tail defaults to the last 100 lines.`
+Logs show the last 100 lines by default. --follow streams new output until
+the job finishes. Ctrl-C stops the reader and leaves the job alone.`
 
 type command struct {
 	name     string
@@ -37,6 +38,7 @@ type command struct {
 	abort    bool
 	ifActive string
 	tail     int
+	follow   bool
 	timeout  time.Duration
 	request  model.JobRequest
 	capture  bool
@@ -78,6 +80,8 @@ func parse(args []string) (command, error) {
 		flags.BoolVar(&cmd.json, "json", false, "")
 	case "logs":
 		flags.IntVar(&cmd.tail, "tail", 100, "")
+		flags.BoolVar(&cmd.follow, "follow", false, "")
+		flags.BoolVar(&cmd.follow, "f", false, "")
 	case "wait":
 		flags.DurationVar(&cmd.timeout, "timeout", 5*time.Minute, "")
 	case "pause":
