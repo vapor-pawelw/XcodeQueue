@@ -25,35 +25,73 @@ type Resolver func(context.Context, string) (*Rules, error)
 
 const RuleFile = ".xcodequeue/classifier.json"
 
-// RepositoryResolver uses XQ-02 to resolve each cwd, including linked worktrees.
-// Script rules are read from that worktree's local configuration.
+type RouteDecision string
+
+const (
+	Queue  RouteDecision = "queue"
+	Direct RouteDecision = "direct"
+)
+
+// Route describes where a build originating in Cwd belongs. Linked checkouts
+// share the repository ID, but each supplies its own worktree and subdirectory.
+type Route struct {
+	SchemaVersion int           `json:"schema_version"`
+	Decision      RouteDecision `json:"decision"`
+	Cwd           string        `json:"cwd"`
+	RepositoryID  string        `json:"repository_id,omitempty"`
+	Worktree      string        `json:"worktree,omitempty"`
+	WorkingDir    string        `json:"working_dir,omitempty"`
+}
+
+// ResolveRoute is the read-only policy shared by xq route and all adapters.
+// Registration, not worker availability, determines whether to use the queue.
+func ResolveRoute(ctx context.Context, repo ports.Repository, cwd string) (Route, error) {
+	route := Route{SchemaVersion: SchemaVersion, Decision: Direct, Cwd: cwd}
+	loc, err := repo.Discover(ctx, cwd)
+	if errors.Is(err, ports.ErrNotRepository) {
+		return route, nil
+	}
+	if err != nil {
+		return Route{}, err
+	}
+	route.Worktree, route.WorkingDir = loc.Worktree, loc.WorkingDir
+	route.Cwd = filepath.Join(loc.Worktree, filepath.FromSlash(loc.WorkingDir))
+	route.RepositoryID = loc.Repository.ID
+	read := repo.Registration
+	if registered, ok := repo.(ports.PoolRepository); ok {
+		read = registered.ReadRegistration
+	}
+	_, err = read(ctx, loc.Repository)
+	if errors.Is(err, ports.ErrUnregistered) {
+		return route, nil
+	}
+	if err != nil {
+		return Route{}, err
+	}
+	route.Decision = Queue
+	return route, nil
+}
+
+// Script rules are read only from the actual registered source checkout.
 func RepositoryResolver(repo ports.Repository) Resolver {
 	return func(ctx context.Context, cwd string) (*Rules, error) {
-		loc, err := repo.Discover(ctx, cwd)
-		if errors.Is(err, ports.ErrNotRepository) || errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+		route, err := ResolveRoute(ctx, repo, cwd)
+		// A shell command can first create a directory that doesn't exist yet.
+		if errors.Is(err, fs.ErrNotExist) {
+			if _, statErr := os.Stat(cwd); errors.Is(statErr, fs.ErrNotExist) {
+				return nil, nil
+			}
 		}
-		if err != nil {
+		if err != nil || route.Decision != Queue {
 			return nil, err
 		}
-		read := repo.Registration
-		if registered, ok := repo.(ports.PoolRepository); ok {
-			read = registered.ReadRegistration
-		}
-		_, err = read(ctx, loc.Repository)
-		if errors.Is(err, ports.ErrUnregistered) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		scripts, err := loadScripts(filepath.Join(loc.Worktree, RuleFile))
+		scripts, err := loadScripts(filepath.Join(route.Worktree, RuleFile))
 		if err != nil {
 			return nil, err
 		}
 		return &Rules{
-			Worktree: loc.Worktree,
-			Cwd:      filepath.Join(loc.Worktree, filepath.FromSlash(loc.WorkingDir)),
+			Worktree: route.Worktree,
+			Cwd:      route.Cwd,
 			Scripts:  scripts,
 		}, nil
 	}

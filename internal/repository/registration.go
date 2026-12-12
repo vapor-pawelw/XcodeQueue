@@ -82,6 +82,19 @@ func (r *Repository) Registration(ctx context.Context, repo model.Repository) (m
 
 func (r *Repository) ReadRegistration(ctx context.Context, repo model.Repository) (model.Registration, error) {
 	record, err := r.readyRegistration(ctx, repo)
+	if errors.Is(err, ports.ErrUnregistered) {
+		// A missing registration next to durable jobs is a damaged queue,
+		// not permission for an agent to start an independent build.
+		for _, name := range []string{"state.json", registrationName} {
+			_, statErr := os.Lstat(filepath.Join(repo.StateDir, name))
+			if statErr == nil {
+				return model.Registration{}, fmt.Errorf("%w: %s exists without a readable registration in %q", ports.ErrRegistrationConflict, name, repo.StateDir)
+			}
+			if !errors.Is(statErr, os.ErrNotExist) {
+				return model.Registration{}, statErr
+			}
+		}
+	}
 	return record.Registration, err
 }
 

@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const blockMessage = "Use XcodeQueue for this %s command. From its working directory, submit the equivalent argv. " +
+const blockMessage = "Use XcodeQueue for this %s command. The source directory is %q. Submit the same argv there or pass `-C DIR` before the xq subcommand. " +
 	"For local HEAD only, use `xq run -- PROGRAM ARG...`. " +
 	"For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. " +
 	"With `--snapshot`, add `--include PATH` before `--` for each reviewed untracked file. Use a literal path relative to the worktree root."
@@ -179,7 +179,11 @@ func (s *classification) inspect(command invocation, cwd directory) (directory, 
 	if action != "" {
 		s.verdict.Decision = Block
 		s.verdict.Match = &Match{Tool: tool, Action: action, Cwd: cwd.path}
-		s.verdict.Message = fmt.Sprintf(blockMessage, action)
+		source := rules.Cwd
+		if source == "" {
+			source = cwd.path
+		}
+		s.verdict.Message = fmt.Sprintf(blockMessage, action, source)
 	}
 	return cwd, nil
 }

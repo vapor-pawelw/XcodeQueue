@@ -24,6 +24,14 @@ before editing that checkout.
 --builder-pool uses two dedicated worktrees. Only isolated jobs can overlap.
 For a guarded setup, add --if-unregistered to create a new pool or
 --if-paused-single to expand a paused single dedicated queue.`},
+	{"route", "[--json]", "Check whether a build directory uses XcodeQueue.",
+		`Run xq -C DIR route to check the actual build directory without changing it.
+queue means submit through xq from that directory, even when paused.
+direct means run the original command normally with the usual permissions.
+On an error, inspect the problem instead of bypassing a possible queue.
+Linked worktrees share a queue. Independent clones have separate registrations.
+
+  xq -C ./App route --json`},
 	{"run", "[OPTIONS] -- PROGRAM [ARG...]", "Queue a build or test and print its job reference.",
 		`The default input is the local HEAD. Arguments after -- go to the program
 directly. The command runs in the corresponding builder subdirectory.
@@ -97,7 +105,7 @@ func (t helpTopic) invocation() string {
 
 func usageText() string {
 	var b strings.Builder
-	b.WriteString("Usage: xq COMMAND [OPTIONS]\n\n")
+	b.WriteString("Usage: xq [-C DIR] COMMAND [OPTIONS]\n\n  -C DIR      Use this directory as the source for repository commands.\n\n")
 	for _, t := range topics {
 		fmt.Fprintf(&b, "  %-12s%s\n", "xq "+t.name, t.summary)
 	}
