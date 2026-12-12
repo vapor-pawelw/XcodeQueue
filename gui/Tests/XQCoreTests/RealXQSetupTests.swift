@@ -110,6 +110,35 @@ private struct RealRepo {
         #expect(!repo.exists(".claude", in: repo.main), "queue setup is separate from agent installation")
     }
 
+    @Test func setupThroughASymlinkRegistersAndInstallsOnlyInTheReviewedRepository() async throws {
+        let source = try RealRepo(xq: realXQ!); defer { source.cleanUp() }
+        let destination = try RealRepo(xq: realXQ!); defer { destination.cleanUp() }
+        let link = source.main.appendingPathComponent("link")
+        let folder = destination.linked.appendingPathComponent("Sources")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        let setup = model(source, worktree: link)
+        setup.installTerminalCommand = false
+        setup.selectedClients = [.codex]
+        var applied: GUISettings?
+        setup.onApplied = { applied = $0 }
+        await setup.checkQueue()
+        let root = destination.linked.resolvingSymlinksInPath().path
+        #expect(setup.scope?.root == root && setup.scope?.kind == .linkedWorktree)
+        #expect(setup.plannedActions.last?.details.first?.contains(root) == true)
+        await setup.confirm()
+        #expect(applied?.repositoryPath == root && setup.registration == .registered(.dedicated))
+        #expect(destination.exists(".codex/hooks.json", in: destination.linked))
+        #expect(!destination.exists(".codex", in: destination.main) && !source.exists(".codex", in: source.main))
+
+        // Read both repositories with the same CLI wrapper and disposable HOME.
+        let original = model(source, worktree: source.main)
+        let reviewed = model(source, worktree: destination.main)
+        await original.checkQueue()
+        await reviewed.checkQueue()
+        #expect(original.registration == .unregistered && reviewed.registration == .registered(.dedicated))
+    }
+
     @Test func newPoolGivesBothWorktreesTheSameQueueAndLeavesTheirEditsAlone() async throws {
         let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
         let setup = model(repo, worktree: repo.linked)

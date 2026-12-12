@@ -77,7 +77,7 @@ struct SetupSheet: View {
                 .accessibilityIdentifier("setup-close")
             if setup.isLastPage, let existing = setup.existingQueueSettings,
                existing != originalSettings, !setup.plannedActions.isEmpty || setup.builderRefusal != nil {
-                Button("Use Queue Only") { finish(existing) }
+                Button("Use Queue Only", action: openExistingQueue)
                     .help("Open this queue without changing builders or installing anything.")
                     .accessibilityHint("Skips builder changes and all installations.")
                     .accessibilityIdentifier("setup-adopt")
@@ -105,7 +105,7 @@ struct SetupSheet: View {
                     .accessibilityIdentifier("setup-continue")
             } else if setup.plannedActions.isEmpty, setup.builderRefusal == nil, let existing = setup.existingQueueSettings {
                 let applied = setup.hasRun && setup.queueSetupError == nil && setup.reviewNotice == nil
-                Button(applied || existing == originalSettings ? "Done" : "Use Existing Queue") { finish(existing) }
+                Button(applied || existing == originalSettings ? "Done" : "Use Existing Queue", action: openExistingQueue)
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("setup-done")
             } else {
@@ -117,6 +117,10 @@ struct SetupSheet: View {
             }
         }
         .padding()
+    }
+
+    private func openExistingQueue() {
+        if let current = setup.settingsForAdoption() { finish(current) }
     }
 }
 
@@ -312,9 +316,10 @@ private struct ScopeSummary: View {
     var body: some View {
         if let scope {
             VStack(alignment: .leading, spacing: 2) {
-                if !compact {
+                if !compact || scope.selectedPath != URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path {
                     Label(scope.root, systemImage: scope.kind == .mainWorktree ? "folder" : "folder.badge.gearshape")
                         .font(.callout.monospaced()).textSelection(.enabled)
+                        .lineLimit(compact ? 2 : nil).truncationMode(.middle).help(scope.root)
                 }
                 Text(scope.kind == .mainWorktree ? "Main worktree" : "Linked worktree")
                     .font(.caption).foregroundStyle(.secondary)

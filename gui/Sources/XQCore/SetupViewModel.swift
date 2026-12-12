@@ -129,7 +129,8 @@ public final class SetupViewModel {
     public var builderChoice: BuilderChoice = .dedicated
     /// Offer the Terminal command. On by default when there is something to install.
     public var installTerminalCommand = true
-    public private(set) var scope: WorktreeScope?
+    private var worktree: SetupWorktree?
+    public var scope: WorktreeScope? { worktree?.scope }
     public private(set) var registration: QueueRegistration = .unknown
     private var lastBuilder: RegisteredBuilder?
     public var queuePaused: Bool {
@@ -182,7 +183,7 @@ public final class SetupViewModel {
         repositoryPath = settings.repositoryPath
         terminalStatus = installer.inspect()
         installTerminalCommand = !terminalStatus.isCurrent && terminalStatus.canRepair
-        scope = WorktreeScope.resolve(repositoryPath)
+        worktree = SetupWorktree(repositoryPath)
         redetectClients()
     }
 
@@ -190,6 +191,14 @@ public final class SetupViewModel {
         GUISettings(
             cliPath: cliPath, repositoryPath: repositoryPath, cliSource: cliSource, cliNotice: cliNotice,
             previousCLIPath: previousCLIPath)
+    }
+
+    /// Keep the user's entry in the field, but never pass a mutable alias to
+    /// xq or store it when opening the queue. Review names this exact root.
+    private var worktreeSettings: GUISettings {
+        var pinned = settings
+        pinned.repositoryPath = scope?.root ?? ""
+        return pinned
     }
     public var isBusy: Bool { activity != nil || isConfirming }
     /// A confirmed setup is in progress, including the gaps between its steps.
@@ -254,7 +263,7 @@ public final class SetupViewModel {
         operation = UUID()
         activity = nil
         isConfirming = false
-        scope = WorktreeScope.resolve(repositoryPath)
+        worktree = SetupWorktree(repositoryPath)
         registration = .unknown
         lastBuilder = nil
         builderChoice = .dedicated
@@ -263,6 +272,23 @@ public final class SetupViewModel {
         outcomes = [:]
         terminalOutcome = nil
         hasRun = false
+    }
+
+    /// The field may be unchanged while a symlink or checkout has been
+    /// replaced. Invalidate the plan and all replies from its old target.
+    private func targetIsCurrent(_ request: UUID) -> Bool {
+        guard request == operation else { return false }
+        guard let worktree, worktree == SetupWorktree(repositoryPath) else {
+            let previous = scope?.root
+            let mayHaveRun = isConfirming || (activity != nil && activity != .checkingQueue)
+            targetChanged()
+            refreshTerminalStatus()
+            var message = "The selected worktree changed or is unavailable. Click Refresh and review the worktree before continuing."
+            if mayHaveRun, let previous { message += " Check \(previous) for steps already run." }
+            registration = .unavailable(message)
+            return false
+        }
+        return true
     }
 
     /// Read-only: refreshes what the Terminal command looks like on disk.
@@ -277,7 +303,13 @@ public final class SetupViewModel {
     public var existingQueueSettings: GUISettings? {
         guard !isBusy, canRunCLI, scope != nil, case .registered(let mode) = registration else { return nil }
         if case .unknown = mode { return nil }
-        return settings
+        return worktreeSettings
+    }
+
+    /// Recheck on the click, not just when SwiftUI rendered the button.
+    public func settingsForAdoption() -> GUISettings? {
+        guard let existing = existingQueueSettings, targetIsCurrent(operation) else { return nil }
+        return existing
     }
 
     public var builderRefusal: String? {
@@ -357,13 +389,19 @@ public final class SetupViewModel {
 
     // MARK: Queue registration
 
-    private func client() throws -> XQClient { try settings.makeClient(runner: runnerFactory()) }
+    private func client() throws -> XQClient { try worktreeSettings.makeClient(runner: runnerFactory()) }
 
     /// Read-only. A later Refresh supersedes an earlier automatic read.
     public func checkQueue() async {
         guard canRunCLI, !isConfirming, activity == nil || activity == .checkingQueue else { return }
+        let changed = worktree != SetupWorktree(repositoryPath)
+        if changed { targetChanged() }
+        guard worktree != nil else {
+            registration = .unavailable("Choose an existing Git worktree, then click Refresh.")
+            return
+        }
         operation = UUID()
-        reviewNotice = nil
+        reviewNotice = changed ? "The selected worktree changed. Review its path and the new setup plan before continuing." : nil
         await readQueue(operation)
     }
 
@@ -377,14 +415,14 @@ public final class SetupViewModel {
         } catch let error as XQError where error.isUnregisteredRepository {
             next = nil
         } catch {
-            guard request == operation else { return }
+            guard targetIsCurrent(request) else { return }
             activity = nil
             // Block confirmation but keep the choice across a transient read
             // failure. Refresh will reconcile it with the last known builder.
             registration = .unavailable((error as? XQError)?.errorDescription ?? error.localizedDescription)
             return
         }
-        guard request == operation else { return }
+        guard targetIsCurrent(request) else { return }
         activity = nil
         registration = next.map { .registered($0.mode) } ?? .unregistered
         // A fresh registration request is never permission to upgrade a queue
@@ -407,14 +445,15 @@ public final class SetupViewModel {
     }
 
     private func runQueueSetup(_ choice: BuilderChoice, request: UUID) async {
+        guard targetIsCurrent(request) else { return }
         activity = .settingUpQueue
         queueSetupMessage = nil; queueSetupError = nil
         do {
             let result = try await client().initialize(choice)
-            guard request == operation else { return }
+            guard targetIsCurrent(request) else { return }
             queueSetupMessage = result.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
-            guard request == operation else { return }
+            guard targetIsCurrent(request) else { return }
             var message = (error as? XQError)?.errorDescription ?? error.localizedDescription
             if choice == .pool && (message.contains("unknown flag") || message.contains("flag provided but not defined")) {
                 message += " Choose the bundled xq in Advanced or update your custom xq to support --builder-pool."
@@ -442,6 +481,7 @@ public final class SetupViewModel {
     }
 
     private func runInstall(_ target: AgentClient, request: UUID) async {
+        guard targetIsCurrent(request) else { return }
         activity = .installing(target)
         let outcome: InstallOutcome
         do {
@@ -449,7 +489,7 @@ public final class SetupViewModel {
         } catch {
             outcome = .notRun(target, message: (error as? XQError)?.errorDescription ?? error.localizedDescription)
         }
-        guard request == operation else { return }
+        guard targetIsCurrent(request) else { return }
         outcomes[target] = outcome
         activity = nil
     }
@@ -459,7 +499,7 @@ public final class SetupViewModel {
     /// Revalidate the reviewed registration immediately before init. Once setup
     /// starts, each selected step reports its own outcome, even on a CLI refusal.
     public func confirm() async {
-        guard canConfirm else { return }
+        guard canConfirm, targetIsCurrent(operation) else { return }
         let reviewed = registration
         let reviewedPath = lastBuilder?.path
         let planned = plannedActions
@@ -485,9 +525,10 @@ public final class SetupViewModel {
             case .queue: break
             case .agent(let client): await runInstall(client, request: request)
             case .terminal:
+                guard targetIsCurrent(request) else { return }
                 activity = .settingUpTerminal
                 let result = await terminal.apply()
-                guard request == operation else { return }
+                guard targetIsCurrent(request) else { return }
                 terminalOutcome = result
                 activity = nil
             }
@@ -513,6 +554,6 @@ public final class SetupViewModel {
             reviewNotice = "The builder registration changed during setup. Review the current queue before opening it."
             return
         }
-        onApplied?(settings)
+        onApplied?(worktreeSettings)
     }
 }

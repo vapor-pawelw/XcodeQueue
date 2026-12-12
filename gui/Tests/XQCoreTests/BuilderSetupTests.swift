@@ -238,18 +238,23 @@ private extension FakeCLI {
 
 /// Hold one completed subprocess result until a later read or a new target
 /// has taken over. No timing assumptions about process launch or cancellation.
-private actor DelayedSetupReply: CommandRunning {
+actor DelayedSetupReply: CommandRunning {
     let delayed: [String]
     private var waiting: CheckedContinuation<Void, Never>?
     private var release: CheckedContinuation<Void, Never>?
     private var held = false
+    private var skip: Int
 
-    init(_ arguments: [String]) { delayed = arguments }
+    init(_ arguments: [String], skip: Int = 0) {
+        delayed = arguments
+        self.skip = skip
+    }
 
     func run(executable: URL, arguments: [String], workingDirectory: URL, timeout: TimeInterval) async throws -> CommandResult {
         let reply = try await ProcessCommandRunner().run(
             executable: executable, arguments: arguments, workingDirectory: workingDirectory, timeout: timeout)
         if arguments == delayed && !held {
+            if skip > 0 { skip -= 1; return reply }
             held = true
             await withCheckedContinuation { release = $0; waiting?.resume(); waiting = nil }
         }

@@ -179,8 +179,10 @@ for agents.
 - Claude Code, Codex CLI and OpenCode are detected by file presence in PATH
   (absolute entries only) and conventional home, Homebrew and `/usr` locations.
   Candidates are never executed. Detection does not prove hooks are active.
-- The selected worktree (main or linked, and the root when a subfolder was chosen)
-  is shown before anything runs.
+- Setup resolves symlinks before locating the worktree. Review, all setup
+  commands and the saved queue selection use the same physical root. If the
+  link or worktree changes, setup stops before the next step. Refresh and
+  review the new destination before continuing.
 - First run appears only for an unconfigured launch: nothing injected through
   `--xq-path`, `--repo`, `XQ_CLI_PATH` or `XQ_REPOSITORY`, no saved repository, not
   previously skipped, no active job. Skipping saves one GUI preference and nothing
