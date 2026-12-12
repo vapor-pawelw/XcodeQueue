@@ -6,7 +6,7 @@ smoke if its build is available.
 
 **Own** · `docs/validation/target-mac.md`.
 
-On the Mac with `buyers-app-ios`, identify one representative build, a test and
+On the Mac with the target application, identify one representative build, a test and
 a Vendor/LFS target. Record needed local config, generated inputs, actual Xcode
 and Bazel entry points, and relevant agent versions. Start with the dedicated
 builder. Verify a local commit from a task worktree, correct LFS payloads, a
@@ -16,7 +16,7 @@ workspace and Bazel output base. Smoke-test the three installed agent hooks with
 one intercepted command and one allowed command each. Verify main-worktree mode
 in a safe checkout before using it on a live editing workspace.
 
-When `buyers-app-ios` is unavailable, create an isolated, reproducible surrogate
+When the target application is unavailable, create an isolated, reproducible surrogate
 repo on this Mac and exercise both builder modes. Include a linked task worktree
 with a local-only commit, a project command run from a repository subdirectory,
 and a Vendor asset with a valid LFS pointer. Verify with a locally cached payload

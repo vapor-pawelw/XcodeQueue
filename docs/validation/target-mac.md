@@ -3,7 +3,7 @@
 The recorded job IDs and timings are from 2026-12-11 at XcodeQueue `346a74f`.
 An independent full fixture rerun against `0a90a86` reproduced the build, test,
 asset, cancellation and hook replay outcomes.
-`buyers-app-ios` is unavailable on this Mac. The jobs below use disposable
+The target application was unavailable on this Mac. The jobs below use disposable
 surrogate repositories. They cover linked-worktree submission in both builder
 modes, offline LFS gating, real iOS Simulator build and XCTest, cancellation
 and restoration, and real Bazel batch builds. Steve is a local stand-in.

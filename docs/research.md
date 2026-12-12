@@ -2,7 +2,7 @@
 
 Reviewed on 2026-12-10. These projects are design references, not approved dependencies.
 Project claims below are from their public README/docs and have not been independently
-validated against `buyers-app-ios`.
+validated against the target application.
 
 ## Shortlist
 
