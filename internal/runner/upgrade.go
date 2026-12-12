@@ -43,10 +43,43 @@ func (r *Runner) waitForStartup(ctx context.Context, dir string) (*workerLock, e
 	return startup, nil
 }
 
+// waitForUpgrade runs only after a yielding worker releases worker.lock.
+// A slow submitter can still commit and disappear after a client's startup
+// timeout. Keep the post-release recheck pending until startup settles or
+// the worker shuts down. Lock errors fall through to the normal recheck.
+func (r *Runner) waitForUpgrade(ctx context.Context, dir string) {
+	for ctx.Err() == nil {
+		startup, ok, err := acquireNamedLock(ctx, dir, startupLockName, r.opts.ActivateTimeout)
+		startup.release()
+		if ok || err != nil {
+			return
+		}
+	}
+}
+
 func (r *Runner) startWorker(ctx context.Context, spawner handoffSpawner, reg model.Registration, lock, startup *workerLock) error {
 	startCtx, cancel := context.WithTimeout(ctx, r.opts.ActivateTimeout)
 	defer cancel()
 	return spawner.spawnWithLock(startCtx, reg, lock, startup)
+}
+
+func (r *Runner) lockForUpgrade(ctx context.Context, dir string) (*workerLock, error) {
+	lock, ok, err := requestWorkerLock(ctx, dir, r.opts.LockRetry)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("a queue worker still owns the queue. Pause dispatch, let active jobs finish or cancel them, and wait for the worker to exit before retrying --snapshot")
+	}
+	return lock, nil
+}
+
+func upgradeSnapshot(ctx context.Context, st ports.Store, reg model.Registration) (model.QueueSnapshot, error) {
+	snap, err := st.Snapshot(ctx)
+	if err == nil && snap.Registration != reg {
+		return model.QueueSnapshot{}, ports.ErrRegistrationConflict
+	}
+	return snap, err
 }
 
 func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write func(context.Context) error) (error, error) {
@@ -64,38 +97,43 @@ func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write
 	if err != nil {
 		return nil, err
 	}
-	handoff := false
+	rearm := false
 	defer func() {
 		startup.release()
-		if !handoff {
+		if rearm {
 			// A refused upgrade can still have displaced a deadline worker.
 			// Activate takes the startup lock itself.
 			r.activateIfNeeded(ctx, st, reg)
 		}
 	}()
-	lock, ok, err := requestWorkerLock(ctx, dir, r.opts.LockRetry)
+	snap, err := upgradeSnapshot(ctx, st, reg)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		return nil, errors.New("a queue worker still owns the queue. Pause dispatch, let active jobs finish or cancel them, and wait for the worker to exit before retrying --snapshot")
-	}
-	defer lock.release()
-	snap, err := st.Snapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if snap.Registration != reg {
-		return nil, ports.ErrRegistrationConflict
-	}
-	if !snap.CanUpgradeState() {
-		return nil, stateUpgradeBusy(ports.ErrStateUpgradeBusy)
+	// Another submitter may have completed the first admission while this
+	// one captured its source or waited for startup. In that case Enqueue
+	// handles ordinary admission and request-ID replay, even on a busy v3 queue.
+	var lock *workerLock
+	w := worker{r: r, store: st, stateDir: dir, reg: reg}
+	if !snap.HasSnapshots() {
+		rearm = true
+		lock, err = r.lockForUpgrade(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+		defer lock.release()
+		// The old worker could have changed the lease before yielding.
+		snap, err = upgradeSnapshot(ctx, st, reg)
+		if err != nil {
+			return nil, err
+		}
+		if !snap.CanUpgradeState() {
+			return nil, stateUpgradeBusy(ports.ErrStateUpgradeBusy)
+		}
+		// Expire waiting jobs while this owner handles the handoff.
+		defer w.pollWaiting(ctx)()
 	}
 
-	// Until the child acknowledges startup the upgrader owns polling.
-	// Expiry cannot claim work or run recovery ahead of the grant.
-	w := worker{r: r, store: st, stateDir: dir, reg: reg}
-	defer w.pollWaiting(ctx)()
 	writeErr := write(ctx)
 	if errors.Is(writeErr, ports.ErrStateUpgradeBusy) {
 		return nil, stateUpgradeBusy(writeErr)
@@ -103,9 +141,20 @@ func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write
 	if writeErr != nil && !errors.Is(writeErr, ports.ErrCommitUncertain) {
 		return nil, writeErr
 	}
+	if lock == nil {
+		// As in Activate, probe only after admission. The previous starter
+		// may have failed, or its worker may already have exited.
+		var available bool
+		lock, available, err = tryLock(dir)
+		if err != nil || !available {
+			return err, writeErr
+		}
+		defer lock.release()
+		defer w.pollWaiting(ctx)()
+	}
 	// The child inherits both descriptions, so the queue stays reserved and
 	// reports startup in progress until the handoff is committed or aborted.
-	handoff = true
+	rearm = false
 	activationErr := r.startWorker(context.WithoutCancel(ctx), spawner, reg, lock, startup)
 	return activationErr, writeErr
 }

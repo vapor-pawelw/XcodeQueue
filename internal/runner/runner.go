@@ -220,6 +220,7 @@ func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, b
 		if r.hooks.beforeRelease != nil && err == nil {
 			r.hooks.beforeRelease()
 		}
+		yielding, _ := recoveryRequested(stateDir)
 		removeWorkerPID(stateDir)
 		lock.release()
 		if err != nil || ctx.Err() != nil {
@@ -227,6 +228,9 @@ func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, b
 		}
 		if r.hooks.afterRelease != nil {
 			r.hooks.afterRelease()
+		}
+		if yielding {
+			r.waitForUpgrade(ctx, stateDir)
 		}
 		// Recheck after release so an activation that saw the lock held is
 		// not lost. Admission precedes that activation's probe.
