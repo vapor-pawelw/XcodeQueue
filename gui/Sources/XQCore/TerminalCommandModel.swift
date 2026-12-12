@@ -35,8 +35,10 @@ public final class TerminalCommandModel {
         case .current:
             if case .notConfigured = status.path {
                 status.needsPathCheck ? "Retry Terminal Setup" : "Restore Terminal Command"
+            } else if status.needsPathCheck {
+                status.checksPathOnly ? "Retry PATH Check" : "Use Existing Terminal Command"
             } else {
-                status.needsPathCheck ? "Retry PATH Check" : "Reinstall Terminal Command"
+                "Reinstall Terminal Command"
             }
         case .missing: "Restore Terminal Command"
         case .conflict, .sourceUnavailable: "Install Terminal Command"
@@ -48,7 +50,7 @@ public final class TerminalCommandModel {
     public func install() async {
         guard !isWorking else { return }
         isWorking = true
-        let outcome = await installer.apply()
+        let outcome = await installer.apply(reviewed: status)
         lastOutcome = outcome
         status = outcome.status
         isWorking = false

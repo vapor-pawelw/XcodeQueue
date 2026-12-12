@@ -29,6 +29,15 @@ private struct Home {
             home: home, source: source, shell: shell, environment: environment, extraSearchDirectories: [])
     }
 
+    @MainActor func setup(_ cli: FakeCLI, runner: any CommandRunning = ProcessCommandRunner()) throws -> SetupViewModel {
+        try FileManager.default.createDirectory(at: cli.repository.appendingPathComponent(".git"),
+                                                withIntermediateDirectories: true)
+        try cli.setStatus("idle")
+        return SetupViewModel(
+            settings: cli.settings, locator: ExecutableLocator(environment: [:], home: home.path) { _ in false },
+            runner: { runner }, terminal: installer(), bundled: source)
+    }
+
     /// A disposable prefix (like Homebrew's or /usr/local) holding an older xq.
     func stalePrefix() throws -> URL {
         let bin = root.appendingPathComponent("prefix/bin", isDirectory: true)
@@ -246,13 +255,8 @@ private struct Home {
     @MainActor @Test func onboardingCanRetryAnUnverifiedShellWithoutReinstalling() async throws {
         let h = try Home(); defer { h.cleanUp() }
         let cli = try FakeCLI(); defer { cli.cleanUp() }
-        try FileManager.default.createDirectory(at: cli.repository.appendingPathComponent(".git"),
-                                                withIntermediateDirectories: true)
-        try cli.setStatus("idle")
         try h.write("exit 12\n", ".zshrc")
-        let setup = SetupViewModel(
-            settings: cli.settings, locator: ExecutableLocator(environment: [:], home: h.home.path) { _ in false },
-            terminal: h.installer(), bundled: h.source)
+        let setup = try h.setup(cli)
         await setup.checkQueue()
         await setup.confirm()
         #expect(setup.terminalOutcome?.isSuccess == false && setup.terminalStatus.summary.contains("verify PATH"))
@@ -263,6 +267,67 @@ private struct Home {
         await setup.confirm()
         #expect(setup.terminalOutcome?.isSuccess == true && setup.terminalOutcome?.changed.isEmpty == true)
         #expect(setup.terminalStatus.isCurrent && setup.plannedActions.isEmpty)
+    }
+
+    /// Simulate a status refresh while setup is awaiting an earlier action.
+    @MainActor private final class RefreshDuringInstall: CommandRunning {
+        weak var setup: SetupViewModel?
+        func run(executable: URL, arguments: [String], workingDirectory: URL,
+                 timeout: TimeInterval) async throws -> CommandResult {
+            if arguments.first == "install" { setup?.refreshTerminalStatus() }
+            return try await ProcessCommandRunner().run(
+                executable: executable, arguments: arguments, workingDirectory: workingDirectory, timeout: timeout)
+        }
+    }
+
+    @MainActor @Test(arguments: [false, true], [".zprofile", ".local/bin/xq", ".local/share/xcodequeue/terminal-command.json"])
+    func aReviewedPathCheckCannotBecomeARepair(inSetup: Bool, removed: String) async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        try h.write("exit 12\n", ".zshrc")
+        let installer = h.installer()
+        let settings = TerminalCommandModel(installer: installer)
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let runner = RefreshDuringInstall()
+        let setup = try h.setup(cli, runner: runner)
+        if inSetup {
+            await setup.checkQueue()
+            await setup.confirm()
+            #expect(setup.plannedActions.first?.details == ["Check which xq new zsh shells find on PATH"])
+            if removed == ".zprofile" {
+                runner.setup = setup
+                setup.selectedClients = [.codex]
+            }
+        } else {
+            await settings.install()
+            #expect(settings.actionTitle == "Retry PATH Check")
+        }
+
+        // The user fixes startup, then removes a prerequisite while the
+        // verification-only action is still on screen.
+        try h.write("touch \"$HOME/probe-ran\"\n", ".zshrc")
+        if removed == ".zprofile" { try h.write("# my profile\n", removed) }
+        else { try FileManager.default.removeItem(at: h.home.appendingPathComponent(removed)) }
+        let before = h.tree(), profile = h.read(".zprofile")
+        let record = h.read(".local/share/xcodequeue/terminal-command.json")
+        let current = installer.inspect()
+        if inSetup { await setup.confirm() } else { await settings.install() }
+        let refused = try #require(inSetup ? setup.terminalOutcome : settings.lastOutcome)
+        #expect(!refused.isSuccess && refused.changed.isEmpty && refused.status == current)
+        #expect(refused.errors.contains { $0.contains("Review") })
+        #expect(h.tree() == before && h.read(".zprofile") == profile && h.read("probe-ran") == nil)
+        #expect(h.read(".local/share/xcodequeue/terminal-command.json") == record)
+
+        // A separate confirmation of the newly displayed repair can proceed.
+        if inSetup {
+            if removed == ".zprofile" { #expect(setup.outcomes[.codex]?.isSuccess == true) }
+            #expect(setup.terminalStatus == current && setup.plannedActions.first?.details == installer.plan().actions)
+            await setup.confirm()
+        } else {
+            let next = current.wasInstalled ? "Restore Terminal Command" : "Use Existing Terminal Command"
+            #expect(settings.status == current && settings.actionTitle == next)
+            await settings.install()
+        }
+        #expect(installer.inspect().isCurrent && h.read("probe-ran") != nil)
     }
 
     @Test(arguments: [

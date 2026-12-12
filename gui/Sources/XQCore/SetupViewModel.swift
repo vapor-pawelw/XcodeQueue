@@ -512,6 +512,7 @@ public final class SetupViewModel {
         let reviewed = registration
         let reviewedPath = lastBuilder?.path
         let planned = plannedActions
+        let reviewedTerminal = terminalStatus
         let initialization = builderInitialization
         let request = UUID()
         operation = request
@@ -541,7 +542,7 @@ public final class SetupViewModel {
             case .terminal:
                 guard targetIsCurrent(request) else { return }
                 activity = .settingUpTerminal
-                let result = await terminal.apply()
+                let result = await terminal.apply(reviewed: reviewedTerminal)
                 guard targetIsCurrent(request) else { return }
                 terminalOutcome = result
                 activity = nil

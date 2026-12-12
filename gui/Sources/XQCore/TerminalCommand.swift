@@ -97,6 +97,13 @@ public struct TerminalCommandStatus: Equatable, Sendable {
         }
     }
 
+    /// Retrying an unresolved profile location is a setup action. Only a
+    /// recorded command with all managed blocks can offer a check by itself.
+    var checksPathOnly: Bool {
+        guard wasInstalled, command == .current, case .configured = path else { return false }
+        return needsPathCheck
+    }
+
     /// An install, restore or explicit retry is available.
     public var canRepair: Bool {
         switch command {
@@ -253,8 +260,10 @@ public struct TerminalCommandInstaller: Sendable {
             case .unsupportedShell(let name):
                 plan.notes.append("\(name) is not configured automatically. Add ~/.local/bin to its PATH yourself.")
             case .configured:
-                if status.needsPathCheck {
+                if status.checksPathOnly {
                     plan.actions.append("Check which xq new \(shell.name) shells find on PATH")
+                } else if status.needsPathCheck {
+                    plan.actions.append("Record the existing \(command) for future updates and check PATH")
                 }
             }
         }
@@ -270,22 +279,19 @@ public struct TerminalCommandInstaller: Sendable {
 
     // MARK: Apply (explicit user action only)
 
-    /// Copies, refreshes or restores the command and the PATH setting, as needed,
-    /// then checks what new shells find. Repeating it changes nothing.
-    public func apply() async -> TerminalCommandOutcome {
+    private func installCommandIfNeeded(_ outcome: inout TerminalCommandOutcome) async {
         let commandName = display(commandURL)
-        var outcome = TerminalCommandOutcome(status: inspect())
         guard let source else {
             outcome.errors.append("This copy of the app does not include xq to install.")
-            return outcome
+            return
         }
         switch outcome.status.command {
         case .conflict(let reason):
             outcome.conflict = reason
             outcome.warnings.append("\(commandName) was not changed and PATH was not edited.")
-            return outcome
+            return
         case .sourceUnavailable:
-            return outcome
+            return
         case .current:
             outcome.unchanged.append("\(commandName) is already installed")
             recordInstallIfNeeded()
@@ -300,24 +306,36 @@ public struct TerminalCommandInstaller: Sendable {
             } catch let failure as InstallFailure {
                 outcome.errors.append(failure.message)
                 outcome.status = inspect()
-                return outcome
             } catch {
                 outcome.errors.append("Could not write \(commandName): \(error.localizedDescription)")
                 outcome.status = inspect()
-                return outcome
             }
+        }
+    }
+
+    /// Keep the action the user reviewed. A startup fix may invalidate the
+    /// previous probe result, but any change to the command or planned PATH
+    /// edits needs another confirmation before we touch files or run a shell.
+    public func apply(reviewed: TerminalCommandStatus? = nil) async -> TerminalCommandOutcome {
+        var outcome = TerminalCommandOutcome(status: inspect())
+        let request = reviewed ?? outcome.status
+        guard request.command == outcome.status.command, request.path == outcome.status.path,
+              request.wasInstalled == outcome.status.wasInstalled else {
+            outcome.errors.append("The Terminal command or PATH settings changed. Review the updated action before continuing.")
+            return outcome
         }
         let check: Record.Check
         do throws(ShellFailure) {
-            // A verification-only retry leaves the command and dotfiles alone.
-            if case .configured = outcome.status.path, outcome.status.needsPathCheck {
+            if request.checksPathOnly {
                 outcome.unchanged.append("PATH settings are already present")
             } else {
+                await installCommandIfNeeded(&outcome)
+                guard outcome.errors.isEmpty, outcome.conflict == nil else { return outcome }
                 let profileDirectory = try await resolveProfileDirectory()
                 applyPath(&outcome, profileDirectory: profileDirectory)
                 rememberProfileDirectory(profileDirectory)
+                outcome.status = inspect()
             }
-            outcome.status = inspect()
             guard outcome.errors.isEmpty, outcome.conflict == nil else { return outcome }
             if case .unsupportedShell = outcome.status.path { return outcome }
             guard outcome.status.command == .current, case .configured = outcome.status.path else { throw .changed }
@@ -327,7 +345,7 @@ public struct TerminalCommandInstaller: Sendable {
             check = Record.Check(fingerprint: fingerprint, issue: issue, unverified: false)
             outcome.conflict = issue
             if let other = outcome.status.otherCommand, issue == nil {
-                outcome.unchanged.append("Another xq at \(display(other)) was left alone. New shells find \(commandName) first.")
+                outcome.unchanged.append("Another xq at \(display(other)) was left alone. New shells find \(display(commandURL)) first.")
             }
         } catch {
             outcome.status = inspect()

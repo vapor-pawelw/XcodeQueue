@@ -17,10 +17,15 @@ rewriting them. A failed ZDOTDIR lookup leaves the startup files alone and
 offers **Retry Terminal Setup**. A confirmed competing command remains a
 conflict. These states do not trigger the main window's restore banner.
 
+Settings and setup keep the action shown at confirmation. If the command,
+its ownership record or a required PATH block disappears before a retry,
+the check stops without starting a shell or writing files. Review the
+updated action before confirming any repair.
+
 Inspection and preview only read the files and ownership record. A change to
 the shell, command or startup files invalidates the saved result. Old records
 still establish ownership, but cannot prove a successful check.
 
-Run `swift test --package-path gui --filter 'TerminalCommandTests|SetupFlowTests'`.
+Run `swift test --package-path gui --jobs 2 --filter 'TerminalCommandTests|SetupFlowTests'`.
 The tests use disposable homes and cover an early `exit 12`, missing replies,
 closed pipes before a stalled exit, retries, and startup file protection.
