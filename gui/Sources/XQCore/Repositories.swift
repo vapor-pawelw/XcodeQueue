@@ -2,7 +2,7 @@ import Foundation
 
 /// Directory identity is independent of the queue. Linked worktrees can
 /// share a queue and still be distinct working directories for xq.
-private func repositoryDirectory(_ path: String) -> String? {
+func repositoryDirectory(_ path: String) -> String? {
     guard path.hasPrefix("/") else { return nil }
     let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
     let info = try? url.resourceValues(forKeys: [.isDirectoryKey, .isAliasFileKey])
@@ -25,8 +25,7 @@ public struct RecentRepository: Identifiable, Equatable, Sendable {
     private static let key = "xq.recentRepositories"
     private static let limit = 8
 
-    static func remember(_ path: String, previous: String?, in defaults: UserDefaults) {
-        guard let directory = repositoryDirectory(path) else { return }
+    static func remember(_ directory: String, previous: String?, in defaults: UserDefaults) {
         let saved = defaults.stringArray(forKey: key)
         // On the first switch after upgrading, retain the previously saved
         // directory. An explicitly cleared list stays empty until a new choice.
@@ -84,7 +83,37 @@ extension QueueViewModel {
         guard directory != repositoryDirectory(settings.repositoryPath) else { return }
         var chosen = settings
         chosen.repositoryPath = directory
-        chosen.save(to: defaults, repositoryOnly: true)
-        updateSettings(chosen)
+        updateSettings(chosen.save(to: defaults, repositoryOnly: true))
+    }
+}
+
+/// Bind the toolbar and its menu to the queue they displayed. The task for a
+/// click can start after another repository or executable has been selected.
+@MainActor
+public struct QueueDispatchControls {
+    private let model: QueueViewModel
+    private let target: GUISettings
+
+    public init(_ model: QueueViewModel) {
+        self.model = model
+        target = model.settings
+    }
+
+    public var isCurrent: Bool { model.settings == target }
+    private var canAct: Bool { isCurrent && model.canSwitchRepository && model.connectionError == nil }
+
+    public func pause() async {
+        guard canAct, model.canPause else { return }
+        await model.pause()
+    }
+
+    public func resume() async {
+        guard canAct, model.canResume else { return }
+        await model.resume()
+    }
+
+    public func requestAbortAndPause() {
+        guard canAct else { return }
+        model.requestAbortAndPause()
     }
 }

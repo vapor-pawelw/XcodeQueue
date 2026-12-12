@@ -38,10 +38,12 @@ private struct RepositorySandbox {
 private final class ActionProbe: CommandRunning {
     var onPause: (() throws -> Void)?
     let status: Data
+    private(set) var calls: [(arguments: [String], directory: String)] = []
 
     init(status: Data) { self.status = status }
 
     func run(executable: URL, arguments: [String], workingDirectory: URL, timeout: TimeInterval) async throws -> CommandResult {
+        calls.append((arguments, workingDirectory.path))
         if arguments == ["pause"] { try onPause?() }
         return CommandResult(exitCode: 0, stdout: status, stderr: Data(), truncated: false, timedOut: false)
     }
@@ -144,6 +146,58 @@ private struct PrivateHomeRunner: CommandRunning {
         #expect(box.cli.calls().isEmpty)
     }
 
+    @Test func pastedFinderAliasUsesTheTargetForSettingsStatusAndRelaunch() async throws {
+        let box = try RepositorySandbox(); defer { box.cleanUp() }
+        try box.cli.setStatus("idle")
+        let target = try box.folder("Target with spaces")
+        let alias = box.cli.directory.appendingPathComponent("Pasted Finder alias")
+        let bookmark = try URL(fileURLWithPath: target).bookmarkData(options: .suitableForBookmarkFile)
+        try URL.writeBookmarkData(bookmark, to: alias)
+        let model = box.cli.viewModel()
+        var draft = model.settings
+        draft.repositoryPath = alias.path
+        model.updateSettings(draft.save(to: box.defaults, replacing: model.settings, arguments: [], environment: [:]))
+        try await waitForRead(model)
+        #expect(model.settings.repositoryPath == target)
+        #expect(box.defaults.string(forKey: "xq.repositoryPath") == target)
+        #expect(box.cli.cwds().last.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } == target)
+        #expect(box.recent.map(\.path) == [target] && box.recent.first?.isCurrent == true)
+        let snapshot = model.snapshot
+        try model.openRepository(at: target, defaults: box.defaults)
+        #expect(model.snapshot == snapshot)
+
+        // Repair an alias saved by an earlier release without writing on launch.
+        box.defaults.set(alias.path, forKey: "xq.repositoryPath")
+        let restored = GUISettings.resolve(arguments: [], environment: [:], defaults: box.defaults)
+        #expect(restored.repositoryPath == target)
+        #expect(box.defaults.string(forKey: "xq.repositoryPath") == alias.path)
+    }
+
+    @Test(arguments: [true, false])
+    func explicitlyReturningToTheLaunchFolderInSettingsPersistsIt(useArguments: Bool) async throws {
+        let box = try RepositorySandbox(); defer { box.cleanUp() }
+        try box.cli.setStatus("idle")
+        let first = try box.folder("Launch project")
+        let second = try box.folder("Opened via File")
+        let arguments = useArguments ? ["app", "--repo", first] : []
+        let environment = useArguments ? [:] : ["XQ_REPOSITORY": first]
+        let initial = GUISettings.resolve(arguments: arguments, environment: environment,
+                                          defaults: box.defaults, bundled: box.cli.executable)
+        let model = QueueViewModel(settings: initial)
+        try model.openRepository(at: second, defaults: box.defaults)
+        try await waitForRead(model)
+        #expect(box.recent.map(\.path) == [second])
+        var draft = model.settings
+        draft.repositoryPath = first
+        model.updateSettings(draft.save(to: box.defaults, replacing: model.settings,
+                                        arguments: arguments, environment: environment))
+        try await waitForRead(model)
+        #expect(model.settings.repositoryPath == first)
+        #expect(box.recent.map(\.path) == [first, second])
+        let relaunched = GUISettings.resolve(arguments: [], environment: [:], defaults: box.defaults, bundled: box.cli.executable)
+        #expect(relaunched.repositoryPath == first)
+    }
+
     @Test(arguments: [true, false])
     func resolvingAnOverrideEditingAndRefreshingLeavePreferencesAlone(useArguments: Bool) async throws {
         let box = try RepositorySandbox(); defer { box.cleanUp() }
@@ -160,7 +214,9 @@ private struct PrivateHomeRunner: CommandRunning {
         #expect(model.settings.repositoryPath == injected && draft != model.settings)
         #expect(box.recent.isEmpty)
         #expect(box.defaults.persistentDomain(forName: box.domain)?.isEmpty != false)
-        settings.save(to: box.defaults, arguments: arguments, environment: environment)
+        let unchanged = settings.save(to: box.defaults, replacing: model.settings,
+                                      arguments: arguments, environment: environment)
+        #expect(unchanged == model.settings)
         #expect(box.defaults.persistentDomain(forName: box.domain)?.isEmpty != false)
 
         try model.openRepository(at: draft.repositoryPath, defaults: box.defaults)
@@ -258,6 +314,53 @@ private struct PrivateHomeRunner: CommandRunning {
         #expect(box.defaults.persistentDomain(forName: box.domain)?.isEmpty != false)
         model.dismissCleanup()
         #expect(model.canSwitchRepository)
+    }
+
+    @Test(arguments: [true, false])
+    func delayedDispatchControlCannotRunInAnotherProject(resuming: Bool) async throws {
+        let box = try RepositorySandbox(); defer { box.cleanUp() }
+        let second = try box.folder("Second project")
+        let runner = try ActionProbe(status: box.cli.fixture(resuming ? "paused" : "active"))
+        let model = QueueViewModel(settings: box.cli.settings, runner: { runner })
+        await model.refresh()
+        let command = [resuming ? "resume" : "pause"]
+        let displayed = QueueDispatchControls(model)
+        let delayed = Task {
+            if resuming { await displayed.resume() } else { await displayed.pause() }
+        }
+        // No suspension before switching. The click's task cannot have started.
+        try model.openRepository(at: second, defaults: box.defaults)
+        await delayed.value
+        try await waitForRead(model)
+        // Even after the other queue has loaded the very same status, an old
+        // menu item is invalid. A freshly rendered control still works.
+        if resuming { await displayed.resume() } else { await displayed.pause() }
+        #expect(runner.calls.filter { $0.arguments == command }.isEmpty)
+        #expect(model.settings.repositoryPath == second)
+        let current = QueueDispatchControls(model)
+        if resuming { await current.resume() } else { await current.pause() }
+        #expect(runner.calls.filter { $0.arguments == command }.map(\.directory) == [second])
+    }
+
+    @Test func menuActionsFromAnEarlierQueueCannotAffectTheReplacement() async throws {
+        let box = try RepositorySandbox(); defer { box.cleanUp() }
+        let replacement = try FakeCLI(); defer { replacement.cleanUp() }
+        try box.cli.setStatus("active")
+        try replacement.setStatus("active")
+        let model = box.cli.viewModel()
+        await model.refresh()
+        let displayed = QueueDispatchControls(model)
+        var changed = model.settings
+        changed.cliPath = replacement.executable.path
+        model.updateSettings(changed)
+        try await waitForRead(model)
+        #expect(model.canPause && model.canAbortAndPause)
+        await displayed.pause()
+        displayed.requestAbortAndPause()
+        #expect(model.pendingConfirmation == nil)
+        #expect(!replacement.calls().contains(["pause"]))
+        QueueDispatchControls(model).requestAbortAndPause()
+        #expect(model.pendingConfirmation != nil)
     }
 
     @Test func switchingCannotInterruptAnActionInFlight() async throws {

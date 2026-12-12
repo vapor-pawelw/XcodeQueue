@@ -184,8 +184,7 @@ struct ContentView: View {
     }
 
     private func applySettings(_ chosen: GUISettings) {
-        chosen.save()
-        model.updateSettings(chosen)
+        model.updateSettings(chosen.save(replacing: model.settings))
     }
 
     private var cleanupSheetBinding: Binding<Bool> {
@@ -248,15 +247,16 @@ struct ControlsToolbar: ToolbarContent {
     var body: some ToolbarContent {
         ToolbarItemGroup {
             if let snapshot = model.snapshot {
+                let dispatch = QueueDispatchControls(model)
                 if recovery == nil {
                     if model.canResume {
-                        Button { Task { await model.resume() } } label: {
+                        Button { Task { await dispatch.resume() } } label: {
                             Label("Resume", systemImage: "play.fill").labelStyle(.titleAndIcon)
                         }
                             .accessibilityIdentifier("queue-resume")
                             .help("Resume dispatching queued jobs")
                     } else {
-                        Button { Task { await model.pause() } } label: {
+                        Button { Task { await dispatch.pause() } } label: {
                             Label("Pause", systemImage: "pause.fill").labelStyle(.titleAndIcon)
                         }
                             .accessibilityIdentifier("queue-pause")
@@ -264,7 +264,7 @@ struct ControlsToolbar: ToolbarContent {
                             .help("Pause dispatch. Active jobs finish normally")
                     }
                     if model.isMainWorktree && model.canAbortAndPause {
-                        Button(role: .destructive) { model.requestAbortAndPause() } label: {
+                        Button(role: .destructive, action: dispatch.requestAbortAndPause) {
                             Label("Cancel and Pause…", systemImage: "stop.circle").labelStyle(.titleAndIcon)
                         }
                         .accessibilityIdentifier("queue-cancel-and-pause")
@@ -275,11 +275,13 @@ struct ControlsToolbar: ToolbarContent {
                     RepositoryMenuItems(actions: repositories)
                     if recovery != .setup {
                         Divider()
-                        Button("Set Up Queue and Agents…", action: openSetup).disabled(repositories == nil)
+                        Button("Set Up Queue and Agents…") {
+                            if dispatch.isCurrent { openSetup() }
+                        }.disabled(repositories == nil)
                     }
                     if recovery == nil {
                         if !model.isMainWorktree && model.canAbortAndPause {
-                            Button("Cancel and Pause…") { model.requestAbortAndPause() }
+                            Button("Cancel and Pause…", action: dispatch.requestAbortAndPause)
                         }
                         if model.isDedicated {
                             Button(model.isPool ? "Clean Builders…" : "Clean Builder…") { Task { await model.previewCleanup() } }

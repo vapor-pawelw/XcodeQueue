@@ -12,19 +12,25 @@ folder. Settings remains a separate window.
 
 - Remember up to eight folders in the app’s preferences, most recent first.
   Add just enough parent components to distinguish identical folder names.
-  Finder aliases and symbolic links to the same folder count once. Linked
-  worktrees remain distinct even when they share queue state.
+  Finder aliases and symbolic links to the same folder count once. A pasted
+  alias resolves to the working directory used by `xq`. Linked worktrees
+  remain distinct even when they share queue state.
 - Update history only for an explicit folder change, including a saved
   Settings choice or an applied setup. Opening the app, launch overrides,
   polling, editing a draft and cancelling a picker leave history alone.
+  After switching away, explicitly choosing the launch folder in Settings
+  saves it for the next launch.
   **Clear Menu** keeps the current repository and executable preferences.
 - Keep unavailable volumes in the list. If the selected folder is missing,
   report it and keep the current queue. Reopening the current folder leaves
   the job selection, captured output and history unchanged.
 - Finish a sheet, Settings draft or queue control before switching. A running
-  build can continue while another folder is displayed. The switch preserves
-  custom executable choices and fallback notices. Only the usual status and
-  log reads follow it. An unregistered repository offers **Set Up…**.
+  build can continue while another folder is displayed. Delayed **Pause**,
+  **Resume** and **Cancel and Pause…** actions apply only to the repository
+  and executable shown when selected.
+- Switching preserves custom executable choices and fallback notices. Only
+  the usual status and log reads follow it. An unregistered repository offers
+  **Set Up…**.
 
 ## Verification
 

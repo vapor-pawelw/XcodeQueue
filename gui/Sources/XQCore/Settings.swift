@@ -106,8 +106,10 @@ public struct GUISettings: Equatable, Sendable {
         fileManager: FileManager = .default,
         bundled: URL? = BundledCLI.locate()
     ) -> GUISettings {
-        let repo = launchRepository(arguments, environment)
+        let path = launchRepository(arguments, environment)
             ?? defaults.string(forKey: repoDefaultsKey) ?? ""
+        // Resolve Finder aliases saved by earlier versions without rewriting preferences.
+        let repo = repositoryDirectory(path) ?? path
         if let override = argument("--xq-path", in: arguments) ?? environment[cliEnvironmentKey], !override.isEmpty {
             return GUISettings(cliPath: override, repositoryPath: repo, cliSource: .launchOverride)
         }
@@ -166,19 +168,26 @@ public struct GUISettings: Equatable, Sendable {
     /// stays offered.
     /// Opening a folder only changes the repository. In particular it must not
     /// accept a fallback for a temporarily unavailable custom executable.
+    /// Apply the returned settings so xq runs in the same folder shown in Open Recent.
+    @discardableResult
     public func save(
         to defaults: UserDefaults = .standard, repositoryOnly: Bool = false,
+        replacing current: GUISettings? = nil,
         arguments: [String] = CommandLine.arguments,
         environment: [String: String] = ProcessInfo.processInfo.environment
-    ) {
+    ) -> GUISettings {
+        let directory = repositoryDirectory(repositoryPath)
+        var effective = self
+        effective.repositoryPath = directory ?? repositoryPath
         let previous = defaults.string(forKey: Self.repoDefaultsKey)
-        // A launch override in an unchanged Settings or Setup draft belongs to this run.
-        let changed = repositoryPath != (previous ?? "")
-        if repositoryOnly || (changed && repositoryPath != Self.launchRepository(arguments, environment)) {
-            RecentRepository.remember(repositoryPath, previous: previous, in: defaults)
-            if changed { defaults.set(repositoryPath, forKey: Self.repoDefaultsKey) }
+        // Compare a draft with the queue it replaces. The launch override is
+        // only the starting point and can be explicitly selected again later.
+        let original = current?.repositoryPath ?? Self.launchRepository(arguments, environment) ?? previous ?? ""
+        if repositoryOnly || effective.repositoryPath != (repositoryDirectory(original) ?? original) {
+            if let directory { RecentRepository.remember(directory, previous: previous, in: defaults) }
+            if effective.repositoryPath != previous { defaults.set(effective.repositoryPath, forKey: Self.repoDefaultsKey) }
         }
-        guard !repositoryOnly else { return }
+        guard !repositoryOnly else { return effective }
         switch cliSource {
         case .custom:
             defaults.set(cliPath, forKey: Self.cliDefaultsKey)
@@ -193,6 +202,7 @@ public struct GUISettings: Equatable, Sendable {
                 defaults.removeObject(forKey: Self.cliChosenDefaultsKey)
             }
         }
+        return effective
     }
 
     public func makeClient(runner: any CommandRunning = ProcessCommandRunner()) throws -> XQClient {
