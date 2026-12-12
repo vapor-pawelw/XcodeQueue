@@ -265,3 +265,98 @@ func TestUnpausedDeadlineAfterFailedStartupWithDirtyPoolSlot(t *testing.T) {
 		t.Fatalf("invalid expiry with dirty pool slot: %+v", j)
 	}
 }
+
+// The first recovery read sees an empty, paused queue. The deadline arrives
+// during Git verification, and its acknowledged worker dies before that ends.
+func TestPausedDeadlineAdmittedDuringRecovery(t *testing.T) {
+	for _, tt := range []struct {
+		name                     string
+		pool, dirty, failRestart bool
+	}{
+		{name: "single"},
+		{name: "pool", pool: true},
+		{name: "dirty pool", pool: true, dirty: true},
+		{name: "restart failure", failRestart: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			if tt.pool {
+				f.initPool()
+			} else {
+				f.initQueue(f.repo)
+			}
+			f.ok(f.repo, "pause")
+			entered, release := f.path("verifying"), f.releasePath("verify")
+			const shim = `#!/bin/sh
+if [ "$PWD" = "$GATED_BUILDER" ]; then
+    case " $* " in
+    *" rev-parse --absolute-git-dir "*)
+        : > "$ENTERED"
+        while [ ! -f "$RELEASE" ]; do /bin/sleep .02; done
+        ;;
+    esac
+fi
+exec /usr/bin/git "$@"
+`
+			if err := os.WriteFile(filepath.Join(f.bin, "git"), []byte(shim), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), commandTimeout)
+			defer cancel()
+			env := []string{"GATED_BUILDER=" + f.builder, "ENTERED=" + entered, "RELEASE=" + release}
+			recoverCmd := f.command(ctx, f.repo, env, f.xq, "recover")
+			var output bytes.Buffer
+			recoverCmd.Stdout, recoverCmd.Stderr = &output, &output
+			if err := recoverCmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if recoverCmd.ProcessState == nil {
+					f.release(release)
+					_ = recoverCmd.Wait()
+				}
+			}()
+			f.awaitFile(entered)
+			due, _ := f.submit(f.task, []string{"--wait-timeout=2s"}, fixtureArgv("say=never"))
+			f.killDeadlineWorker()
+			if j := f.job(due); j.Phase != "queued" || f.jobRef(due) == "" {
+				t.Fatalf("expected a pending deadline: %+v", j)
+			}
+			if tt.dirty {
+				writeFile(t, filepath.Join(f.builder+"-2", "README.md"), "user edits\n")
+			}
+			if tt.failRestart {
+				log := filepath.Join(f.stateDir, "worker.log")
+				if err := os.Rename(log, log+".old"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(log, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.release(release)
+			err := recoverCmd.Wait()
+			if tt.failRestart {
+				if err == nil || !strings.Contains(output.String(), "activation failed") || f.jobRef(due) == "" || !f.status().Paused {
+					t.Fatalf("missed timer restart failure: %v\n%s", err, output.String())
+				}
+				return
+			}
+			if tt.dirty {
+				if err == nil || !strings.Contains(output.String(), "slot-2") {
+					t.Fatalf("missed dirty checkout: %v\n%s", err, output.String())
+				}
+			} else if err != nil {
+				t.Fatalf("recover: %v\n%s", err, output.String())
+			}
+			if wait := f.run(f.task, "wait", due, "--timeout=5s"); wait.code != 1 {
+				t.Fatalf("late admission stranded: %s", wait)
+			}
+			f.waitRefReleased(due)
+			if j := f.job(due); j.Outcome != "timed_out" || j.ClaimedAt != nil ||
+				(tt.pool && !f.poolStatus().Paused) || (!tt.pool && !f.status().Paused) {
+				t.Fatalf("recovery lost pause or missed the timer: %+v", j)
+			}
+		})
+	}
+}

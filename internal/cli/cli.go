@@ -199,8 +199,24 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		if err != nil {
 			return fmt.Errorf("recovery checks passed but could not read the queue for dispatch: %w", err)
 		}
-		if !snapshot.Paused && hasQueuedJobs(snapshot) {
+		// Admissions during recovery may need a timer even while paused.
+		var queued, deadline bool
+		for i := range snapshot.Jobs {
+			job := &snapshot.Jobs[i]
+			if job.Phase != model.PhaseQueued {
+				continue
+			}
+			queued = true
+			if job.Request.WaitTimeout > 0 {
+				deadline = true
+				break
+			}
+		}
+		if deadline || queued && !snapshot.Paused {
 			if err := c.worker.Activate(ctx, q.reg); err != nil {
+				if deadline {
+					return fmt.Errorf("worker activation failed for a queued wait timeout: %w. Retry with xq recover", err)
+				}
 				fmt.Fprintf(stderr, "Recovery checks passed. Worker activation failed: %v. Run xq resume when ready to dispatch.\n", err)
 			}
 		}
