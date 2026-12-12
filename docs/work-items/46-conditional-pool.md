@@ -24,15 +24,26 @@ registration or treats an existing pool as a successful transition.
 
 Fresh setup holds the registration lock through pool creation. It checks for
 orphaned state before creating a worktree and writes the first queue revision
-with maintenance already reserved. A paused upgrade releases the initial
-registration lock before taking worker ownership, so legacy registration
-migration can acquire it under the worker lock. The worker rechecks the
-registration. The transaction that reserves maintenance verifies the queue's
+with maintenance already reserved.
+
+A paused upgrade releases the registration lock before taking worker ownership
+so legacy registration migration can acquire it under the worker lock. Setup
+rejects an active job, maintenance lease, blocked builder or unverified checkout
+before requesting worker ownership. A queued deadline does not authorize a
+refused command to recover a crashed worker. For interrupted work, inspect
+`xq status` and run `xq recover`.
+
+Setup holds `worker-startup.lock` while it takes worker ownership, rechecks
+registration and requests maintenance. The reservation transaction checks
 registration, single-builder layout, pause and builder availability. A resume
-that wins first prevents reservation, even when the single queue has no jobs.
+that wins first prevents reservation, even on an empty queue. On refusal,
+setup releases worker ownership before startup so the winning client can
+launch the worker in its own environment. A yielding worker can resume
+supervising existing deadlines.
 
 After reservation, `xq resume` refuses while the upgrade holds
-`pool-pause.lock`. The queue state lock remains available during Git operations.
+`pool-pause.lock`. The startup and queue state locks remain available during
+Git operations, and setup supervises queued deadlines.
 When the setup process exits, its pause lock is released automatically. The
 existing durable checkout evidence still controls recovery after interruption.
 Promotion checks pause again in case an older CLI cleared it. If Git already
@@ -46,5 +57,5 @@ Run the conditional tests on macOS with disposable Git worktrees and homes.
 
 ```sh
 go test -p 2 -race ./internal/cli ./internal/store -run '^TestConditionalPool'
-go test -p 2 ./tests/e2e -run '^TestConditionalPool'
+XQ_E2E_RACE=1 go test -p 2 -race ./tests/e2e -run '^TestConditionalPool'
 ```

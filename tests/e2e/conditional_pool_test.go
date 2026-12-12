@@ -126,13 +126,16 @@ func TestConditionalPoolRejectsMainAndPartialSetup(t *testing.T) {
 	}
 }
 
-// startConditionalInit runs the real CLI from the linked worktree. Only the
-// competing command and the test decide when a Git barrier is released.
-func (f *fixture) startConditionalInit(condition string, env ...string) func() result {
+// startConditionalInit runs the real CLI from the linked worktree.
+func (f *fixture) startConditionalInit(condition string, env ...string) (*os.Process, func() result) {
+	f.t.Helper()
+	return f.startPoolCommand(f.task, env, "init", "--builder-pool", condition)
+}
+
+func (f *fixture) startPoolCommand(dir string, env []string, args ...string) (*os.Process, func() result) {
 	f.t.Helper()
 	ctx, cancel := context.WithTimeout(f.t.Context(), commandTimeout)
-	args := []string{"init", "--builder-pool", condition}
-	cmd := f.command(ctx, f.task, env, f.xq, args...)
+	cmd := f.command(ctx, dir, env, f.xq, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
@@ -145,13 +148,13 @@ func (f *fixture) startConditionalInit(condition string, env ...string) func() r
 			_ = cmd.Wait()
 		}
 	})
-	return func() result {
+	return cmd.Process, func() result {
 		f.t.Helper()
 		err := cmd.Wait()
 		if ctx.Err() != nil || cmd.ProcessState == nil {
-			f.t.Fatalf("conditional setup failed to finish: %v, %v", err, ctx.Err())
+			f.t.Fatalf("xq %q failed to finish: %v, %v", args, err, ctx.Err())
 		}
-		return result{args: args, dir: f.task, code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
+		return result{args: args, dir: dir, code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
 	}
 }
 
@@ -176,7 +179,7 @@ exec /usr/bin/git "$@"
 			if err := os.WriteFile(filepath.Join(f.bin, "git"), []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			finish := f.startConditionalInit(condition, "XQ_GATE_INIT=1")
+			_, finish := f.startConditionalInit(condition, "XQ_GATE_INIT=1")
 			f.awaitFile(entered)
 			if condition == ifNew {
 				f.initQueue(f.repo)
@@ -199,7 +202,7 @@ func TestConditionalPoolResumeDuringProvisioning(t *testing.T) {
 	f.initQueue(f.repo)
 	f.ok(f.repo, "pause")
 	entered, release, _ := f.holdGitFilter(f.builder + "-2")
-	finish := f.startConditionalInit(ifPaused)
+	_, finish := f.startConditionalInit(ifPaused)
 	f.awaitFile(entered)
 	// A worker upgrading a legacy registration must be able to take
 	// setup.lock. The existing queue is protected by maintenance at this point.
@@ -214,10 +217,18 @@ func TestConditionalPoolResumeDuringProvisioning(t *testing.T) {
 	}
 	path := filepath.Join(f.stateDir, "state.json")
 	before := readFile(t, path)
+	f.checkPoolRefusal(ifPaused, f.run(f.task, "init", "--builder-pool", ifPaused))
 	r := f.refuse(f.repo, "resume")
 	if !strings.Contains(r.stderr, "stay paused") || readFile(t, path) != before {
 		t.Fatalf("resume bypassed the conditional maintenance reservation: %s", r)
 	}
+	// Once maintenance is reserved, startup must be available to clients
+	// and setup must supervise their deadlines even while Git is blocked.
+	due, _ := f.submit(f.repo, []string{"--wait-timeout=500ms"}, fixtureArgv("say=never launched"))
+	if wait := f.run(f.task, "wait", due, "--timeout=5s"); wait.code != 1 || f.job(due).Outcome != "timed_out" {
+		t.Fatalf("deadline stalled during conditional setup: %s", wait)
+	}
+	f.waitRefReleased(due)
 	f.release(release)
 	if r := finish(); r.code != 0 || !f.poolStatus().Paused {
 		t.Fatalf("conditional promotion did not preserve pause: %s", r)

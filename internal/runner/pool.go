@@ -50,8 +50,15 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration, conditi
 			}
 			return true, nil
 		}
-		if condition == ports.PoolIfPausedSingle && !snap.Paused {
-			return false, fmt.Errorf("%w: the single builder must be paused. Run xq pause and wait for the worker to exit", ports.ErrMaintenanceDenied)
+		if condition == ports.PoolIfPausedSingle {
+			if !snap.Paused {
+				return false, fmt.Errorf("%w: the single builder must be paused. Run xq pause and wait for the worker to exit", ports.ErrMaintenanceDenied)
+			}
+			// A refused upgrade must neither intercept a resume's recovery
+			// nor start recovery itself because a waiting job has a deadline.
+			if !snap.CheckoutVerified || !snap.CanUpgradeState() {
+				return false, fmt.Errorf("%w: the paused builder must be idle and verified. Let active jobs and maintenance finish. For interrupted work, run xq recover", ports.ErrMaintenanceDenied)
+			}
 		}
 		beforeLease = snap
 		return false, nil
@@ -60,7 +67,24 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration, conditi
 		return err
 	}
 	dir := reg.Repository.StateDir
-	defer func() { err = errors.Join(err, r.activateAfterRelease(ctx, st, reg, false)) }()
+	var startup *workerLock
+	if condition == ports.PoolIfPausedSingle {
+		// Until the store accepts this upgrade, activation must not mistake
+		// our worker.lock for a worker that will handle the caller's jobs.
+		startup, err = r.waitForStartup(ctx, dir)
+		if err != nil {
+			return err
+		}
+	}
+	defer func() {
+		if startup != nil {
+			// Refused before reservation. Release worker.lock first, then
+			// let the activating client or a yielding worker take over.
+			startup.release()
+			return
+		}
+		err = errors.Join(err, r.activateAfterRelease(ctx, st, reg, false))
+	}()
 	lock, ok, err := requestWorkerLock(ctx, dir, r.opts.LockRetry)
 	if err != nil {
 		return err
@@ -118,6 +142,10 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration, conditi
 		}
 		return err
 	}
+	// Maintenance now owns the handoff, including deadlines admitted
+	// during Git operations. Do not block new clients on checkout.
+	startup.release()
+	startup = nil
 	defer releasePause()
 	defer func() {
 		release()
