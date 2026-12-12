@@ -57,7 +57,19 @@ func toQueueStatus(snapshot model.QueueSnapshot, now time.Time) model.QueueStatu
 	}
 	// The store returns snapshots in ascending admission sequence.
 	for _, job := range snapshot.Jobs {
-		status.Jobs = append(status.Jobs, toJobStatus(job, now))
+		entry := toJobStatus(job, now)
+		// Older workers stored every asset failure inline. Limit only the
+		// queue view, leaving the snapshot and individual job report intact.
+		if sample, notice := model.AssetDiagnosticPreview(entry.AssetDiagnostics); notice != "" {
+			d := model.Diagnostic{Code: "asset_diagnostics"}
+			if entry.Diagnostic != nil {
+				d = *entry.Diagnostic
+			}
+			d.Message = strings.TrimSpace(d.Message + " " + notice)
+			d.Hint = strings.TrimSpace(d.Hint + " Run xq status " + entry.ID + " --json for all recorded asset diagnostics.")
+			entry.Diagnostic, entry.AssetDiagnostics = &d, sample
+		}
+		status.Jobs = append(status.Jobs, entry)
 	}
 	return status
 }

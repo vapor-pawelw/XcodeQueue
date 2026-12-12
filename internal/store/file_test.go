@@ -153,6 +153,8 @@ func TestInvalidStateIsRejectedWithoutChange(t *testing.T) {
 		"orphan lease":   readFile(t, filepath.Join("testdata", "invalid-orphan-lease.json")),
 		"version zero":   bytes.Replace(valid, []byte(`"version": 1`), []byte(`"version": 0`), 1),
 		"no version":     bytes.Replace(valid, []byte(`"version": 1,`), nil, 1),
+		"null version":   bytes.Replace(valid, []byte(`"version": 1`), []byte(`"version": 1, "version": null`), 1),
+		"null marker":    bytes.Replace(valid, []byte(`"version": 1`), []byte(`"version": 1, "format": null`), 1),
 		"string version": bytes.Replace(valid, []byte(`"version": 1`), []byte(`"version": "1"`), 1),
 		"wrong format":   bytes.Replace(valid, []byte(StateFormat), []byte("other-tool"), 1),
 		"trailing data":  append(append([]byte{}, valid...), []byte("{}\n")...),

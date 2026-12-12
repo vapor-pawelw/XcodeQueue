@@ -139,13 +139,16 @@ func (s *Store) Snapshot(ctx context.Context) (model.QueueSnapshot, error) {
 	if _, err := os.Stat(s.dir); errors.Is(err, os.ErrNotExist) {
 		return model.QueueSnapshot{}, fmt.Errorf("%s: %w: %s; run xq init", op, ports.ErrStateMissing, s.StatePath())
 	}
-	lock, err := s.acquireLock(ctx, lockShared)
+	f, err := s.openSnapshot(ctx)
 	if err != nil {
 		return model.QueueSnapshot{}, fmt.Errorf("%s: %w", op, err)
 	}
-	defer lock.release()
-	st, err := s.readState()
+	defer f.Close()
+	st, err := f.read()
 	if err != nil {
+		return model.QueueSnapshot{}, fmt.Errorf("%s: %w", op, err)
+	}
+	if err := ctx.Err(); err != nil {
 		return model.QueueSnapshot{}, fmt.Errorf("%s: %w", op, err)
 	}
 	snap := st.snap

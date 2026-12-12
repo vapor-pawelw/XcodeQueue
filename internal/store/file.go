@@ -24,7 +24,7 @@ const (
 	lockShared    = syscall.LOCK_SH
 
 	maxLockPoll = 10 * time.Millisecond
-	maxStateLen = 64 << 20 // Refuse to load state larger than this.
+	maxStateLen = 64 << 20 // The same byte limit applies to reads and writes.
 )
 
 // fileLock is an advisory flock(2) lock on the dedicated lock file. The lock
@@ -93,11 +93,40 @@ func (l *fileLock) release() {
 	_ = l.f.Close()
 }
 
-// readState loads and validates committed state. It never repairs or resets
-// a file: anything unreadable as version 1 state returns a *StateError.
+// Mutations keep their exclusive lock from before this read through commit.
 func (s *Store) readState() (*state, error) {
+	f, err := s.openState()
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.read()
+}
+
+type stateFile struct {
+	*os.File
+	size int
+}
+
+// openSnapshot pins a committed revision under the shared lock. Writers
+// replace files atomically, so the open descriptor remains a consistent
+// snapshot. Releasing the lock before decoding prevents a fast poller from
+// starving writers when decoding takes longer than the polling interval.
+func (s *Store) openSnapshot(ctx context.Context) (*stateFile, error) {
+	lock, err := s.acquireLock(ctx, lockShared)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.release()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.openState()
+}
+
+func (s *Store) openState() (*stateFile, error) {
 	path := s.StatePath()
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("%w: %s; run xq init", ports.ErrStateMissing, path)
@@ -107,22 +136,35 @@ func (s *Store) readState() (*state, error) {
 		}
 		return nil, fmt.Errorf("open queue state %s: %w", path, err)
 	}
-	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
+		f.Close()
 		return nil, fmt.Errorf("stat queue state %s: %w", path, err)
 	}
 	if !info.Mode().IsRegular() {
+		f.Close()
 		return nil, &StateError{Path: path, Reason: "the state file is not a regular file", Hint: corruptHint}
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxStateLen+1))
-	if err != nil {
-		return nil, fmt.Errorf("read queue state %s: %w", path, err)
-	}
-	if len(data) > maxStateLen {
+	if info.Size() > maxStateLen {
+		f.Close()
 		return nil, &StateError{Path: path, Reason: "the state file exceeds the supported size", Hint: corruptHint}
 	}
-	st, err := decodeState(data)
+	return &stateFile{File: f, size: int(info.Size())}, nil
+}
+
+func (f *stateFile) read() (*state, error) {
+	path := f.Name()
+	// Allocate once at the checked size. One extra byte detects growth
+	// instead of silently accepting a valid prefix of a modified file.
+	data := make([]byte, f.size+1)
+	n, err := f.ReadAt(data, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("read queue state %s: %w", path, err)
+	}
+	if n != f.size {
+		return nil, &StateError{Path: path, Reason: "the state file changed size during the read", Hint: corruptHint}
+	}
+	st, err := decodeState(data[:n])
 	if err != nil {
 		var se *StateError
 		if errors.As(err, &se) {

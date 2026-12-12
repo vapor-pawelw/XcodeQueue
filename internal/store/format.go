@@ -58,6 +58,11 @@ type state struct {
 	revision     uint64
 	nextSequence uint64
 	snap         model.QueueSnapshot
+
+	// Only admission advances nextSequence. Remember the value read under
+	// the transaction lock so other transitions can use the space reserved
+	// for existing jobs. This is never part of the on-disk schema.
+	loadedNextSequence uint64
 }
 
 type stateDoc struct {
@@ -221,48 +226,112 @@ func encodeState(st *state) ([]byte, error) {
 		}
 		doc.Jobs = append(doc.Jobs, jobToDoc(&s.Jobs[i]))
 	}
-	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return append(data, '\n'), nil
+	admitting := st.loadedNextSequence != 0 && st.nextSequence != st.loadedNextSequence
+	return marshalState(doc, admitting)
 }
 
-func decodeState(data []byte) (*state, error) {
+const (
+	prettyStateLimit = 1 << 20
+	// Keep room for lease journals, recovery blocks and other transitions
+	// even when the queue contains mostly finished history. Reserve extra
+	// for each outstanding job's timestamps and bounded asset diagnostics.
+	transitionReserve    = 2 << 20
+	unfinishedJobReserve = 32 << 10
+)
+
+func marshalState(doc stateDoc, admitting bool) ([]byte, error) {
+	var compact bytes.Buffer
+	enc := json.NewEncoder(&compact)
+	// A compact, valid state can contain many literal '<', '>' and '&'
+	// characters. Escaping these for HTML can push a rewrite over the limit.
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(doc); err != nil {
+		return nil, err
+	}
+	limit := maxStateLen
+	if admitting {
+		limit -= transitionReserve
+		for i := range doc.Jobs {
+			if doc.Jobs[i].Outcome == "" {
+				limit -= unfinishedJobReserve
+			}
+		}
+	}
+	data := compact.Bytes()
+	if len(data) == limit+1 {
+		// Encode adds an optional newline. A document may fit exactly.
+		data = bytes.TrimSuffix(data, []byte{'\n'})
+	}
+	if len(data) > limit {
+		if admitting {
+			return nil, fmt.Errorf("%w: admission would leave too little room for unfinished jobs within the %d MiB queue state limit. "+
+				"Let pending jobs finish or reduce the request size. Queue history is unchanged", ports.ErrInvalidTransition, maxStateLen>>20)
+		}
+		return nil, fmt.Errorf("%w: write would exceed the %d MiB queue state limit. The previous state was left unchanged",
+			ports.ErrInvalidTransition, maxStateLen>>20)
+	}
+	if len(data) <= prettyStateLimit {
+		var pretty bytes.Buffer
+		if err := json.Indent(&pretty, data, "", "  "); err != nil {
+			return nil, err
+		}
+		if pretty.Len() <= min(prettyStateLimit, limit) {
+			return pretty.Bytes(), nil
+		}
+	}
+	return data, nil
+}
+
+// Inspect the version independently on a decoding failure, so an unknown
+// field from a future release still yields the appropriate upgrade guidance.
+// Valid snapshots avoid this second scan of the entire history.
+func stateSchemaError(data []byte, decodeErr error) error {
 	var probe struct {
 		Format  *string `json:"format"`
 		Version *int    `json:"version"`
 	}
 	if err := json.Unmarshal(data, &probe); err != nil {
-		return nil, corrupt("the state file is not valid JSON (%v)", err)
+		return corrupt("the state file is not valid JSON (%v)", err)
 	}
 	if probe.Format == nil || *probe.Format != StateFormat {
-		return nil, corrupt("the file is not XcodeQueue state (missing or unexpected format marker)")
+		return corrupt("the file is not XcodeQueue state (missing or unexpected format marker)")
 	}
 	switch {
 	case probe.Version == nil:
-		return nil, corrupt("the state file has no version")
+		return corrupt("the state file has no version")
 	case *probe.Version > StateVersion:
-		return nil, &StateError{
+		return &StateError{
 			Reason: fmt.Sprintf("state version %d is newer than supported version %d", *probe.Version, StateVersion),
 			Hint:   "The file was left unchanged. Use the xq release that wrote it, or upgrade xq.",
 		}
 	case *probe.Version < 1:
-		return nil, &StateError{
+		return &StateError{
 			Reason: fmt.Sprintf("state version %d is not supported (supported versions 1 through %d)", *probe.Version, StateVersion),
 			Hint:   corruptHint,
 		}
 	}
+	return corrupt("the state file does not match version %d (%v)", *probe.Version, decodeErr)
+}
 
-	var doc stateDoc
+func decodeState(data []byte) (*state, error) {
+	// Override the two required header fields on input. Decoding null into
+	// a scalar silently retains any earlier value of a repeated JSON key.
+	var input struct {
+		stateDoc
+		Format  *string `json:"format"`
+		Version *int    `json:"version"`
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&doc); err != nil {
-		return nil, corrupt("the state file does not match version %d (%v)", *probe.Version, err)
+	if err := dec.Decode(&input); err != nil || input.Format == nil || *input.Format != StateFormat ||
+		input.Version == nil || *input.Version < 1 || *input.Version > StateVersion {
+		return nil, stateSchemaError(data, err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, corrupt("the state file has trailing data")
 	}
+	doc := &input.stateDoc
+	doc.Format, doc.Version = *input.Format, *input.Version
 
 	poolSetup := hasPoolSetup(doc.Maintenance, doc.Block)
 	for _, m := range []*maintenanceDoc{doc.Maintenance, blockMaintenance(doc.Block)} {
@@ -274,7 +343,12 @@ func decodeState(data []byte) (*state, error) {
 	if (doc.Version == 1 && poolOwnership) || (doc.Version == poolStateVersion && !poolOwnership) {
 		return nil, corrupt("state version disagrees with pool ownership or setup evidence")
 	}
-	st := &state{revision: doc.Revision, nextSequence: doc.NextSequence, pool: doc.Slots != nil}
+	st := &state{
+		revision:           doc.Revision,
+		nextSequence:       doc.NextSequence,
+		loadedNextSequence: doc.NextSequence,
+		pool:               doc.Slots != nil,
+	}
 	s := &st.snap
 	s.Registration = model.Registration{
 		Repository: model.Repository{
@@ -355,6 +429,9 @@ func jobToDoc(j *model.Job) jobDoc {
 		diag := diagnosticDoc(*j.Diagnostic)
 		d.Diagnostic = &diag
 	}
+	if n := len(j.AssetDiagnostics); n > 0 {
+		d.AssetDiagnostics = make([]assetDiagnosticDoc, 0, n)
+	}
 	for _, a := range j.AssetDiagnostics {
 		d.AssetDiagnostics = append(d.AssetDiagnostics, assetDiagnosticDoc{
 			Path: a.Path, ObjectID: a.ObjectID, Code: a.Code, Message: a.Message, Hint: a.Hint,
@@ -395,6 +472,9 @@ func jobFromDoc(d *jobDoc) model.Job {
 	if d.Diagnostic != nil {
 		diag := model.Diagnostic(*d.Diagnostic)
 		j.Diagnostic = &diag
+	}
+	if n := len(d.AssetDiagnostics); n > 0 {
+		j.AssetDiagnostics = make([]model.AssetDiagnostic, 0, n)
 	}
 	for _, a := range d.AssetDiagnostics {
 		j.AssetDiagnostics = append(j.AssetDiagnostics, model.AssetDiagnostic{
