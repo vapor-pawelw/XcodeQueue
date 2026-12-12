@@ -41,6 +41,7 @@ private actor MutationRunner: CommandRunning {
         queue["jobs"] = jobs
         queue["schema_version"] = 2
         queue["guarded_abort"] = true
+        queue["guarded_cancel"] = true
         queue["paused"] = !running
         queue["ready_to_edit"] = !running
         queue["active_job_id"] = nil
@@ -134,7 +135,7 @@ private actor MutationRunner: CommandRunning {
 @Suite struct QueueMutationRefreshTests {
     @Test(arguments: [true, false])
     func resumeAndRefusedCancelRequireEvidenceAfterTheCommand(cancel: Bool) async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         let runner = try MutationRunner(cli, refuse: cancel)
         let model = QueueViewModel(settings: cli.settings, runner: { runner })
         await model.poll()
@@ -144,7 +145,7 @@ private actor MutationRunner: CommandRunning {
         try await runner.waitFor(.oldRead)
 
         let action = Task {
-            if cancel { await model.cancel(queued) } else { await model.resume() }
+            if cancel { await model.cancelAction(for: queued)() } else { await model.resume() }
         }
         try await runner.waitFor(.command)
         #expect(model.actionInFlight)
@@ -164,7 +165,7 @@ private actor MutationRunner: CommandRunning {
         #expect(model.runningJobs.count == 2 && model.queuedJobs.isEmpty)
         if cancel { #expect(model.actionError?.contains("request refused") == true) }
         else { #expect(model.actionError == nil) }
-        #expect(await runner.commands == (cancel ? [["cancel", "job-1"]] : [["resume"]]))
+        #expect(await runner.commands == (cancel ? [["cancel", "job-1", "--if-queued"]] : [["resume"]]))
         #expect(await runner.freshReads == 1)
     }
 
@@ -207,13 +208,13 @@ private actor MutationRunner: CommandRunning {
 
     @Test(arguments: [true, false])
     func confirmedCommandsReadAgainAfterTheirPreflight(cancel: Bool) async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         let runner = try MutationRunner(cli, paused: false)
         let model = QueueViewModel(settings: cli.settings, runner: { runner })
         await model.poll()
         let old = Task { await model.poll() }
         try await runner.waitFor(.oldRead)
-        if cancel { await model.cancel(try #require(model.selectedJob)) }
+        if cancel { await model.cancelAction(for: try #require(model.selectedJob))() }
         else { model.requestAbortAndPause() }
         let confirmation = try #require(model.pendingConfirmation)
         let action = Task { await model.confirm(confirmation) }

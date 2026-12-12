@@ -177,13 +177,13 @@ private actor StatusScript: CommandRunning {
     }
 
     @Test func confirmationRechecksTheActiveJobAndKeepsTheWindowAfterAnAction() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         let active = try report(cli, "active", omitted: 300)
         let changed = try report(cli, "paused", omitted: 301)
         let runner = StatusScript([cut, active, changed, changed])
         let model = QueueViewModel(settings: cli.settings, runner: { runner })
         await model.poll()
-        await model.cancel(try #require(model.activeJob))
+        await model.cancelAction(for: try #require(model.activeJob))()
         await model.confirm(try #require(model.pendingConfirmation))
         #expect(model.pendingConfirmation == nil && model.actionError == nil)
         #expect(model.editSafety == .safeToEdit && model.status?.omittedHistory == 301)

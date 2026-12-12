@@ -12,6 +12,7 @@ var (
 	ErrStateMissing      = errors.New("queue state is missing")
 	ErrInvalidState      = errors.New("queue state is corrupt or unsupported")
 	ErrJobNotFound       = errors.New("job not found")
+	ErrJobNotQueued      = errors.New("job is no longer queued")
 	ErrJobIDConflict     = errors.New("job ID already exists")
 	ErrRequestConflict   = errors.New("request ID already used for different input")
 	ErrLeaseConflict     = errors.New("queue lease no longer matches")
@@ -76,13 +77,18 @@ type Store interface {
 	// ID returns ErrJobNotFound.
 	Cancel(ctx context.Context, jobID string, now time.Time) (model.Job, error)
 
+	// CancelGuarded checks the target before cancellation in the same transaction.
+	// With ifQueued, active and terminal jobs are left unchanged with an error
+	// matching ErrJobNotQueued and ErrInvalidTransition.
+	CancelGuarded(ctx context.Context, target JobTarget, ifQueued bool, now time.Time) (model.Job, error)
+
 	// Pause sets pause and, with abort, records active cancellation in the
 	// same transaction. The ID is empty when there is no active job to abort.
 	Pause(ctx context.Context, abort bool, now time.Time) (abortedJobID string, err error)
 
-	// PauseIfActive pauses dispatch and requests cancellation only if jobID
+	// PauseIfActive pauses dispatch and requests cancellation only if target
 	// still owns the active lease and can be cancelled. A mismatch changes nothing.
-	PauseIfActive(ctx context.Context, jobID string, now time.Time) (abortedJobID string, err error)
+	PauseIfActive(ctx context.Context, target JobTarget, now time.Time) (abortedJobID string, err error)
 
 	// Resume clears pause without clearing any builder block or lease.
 	// A live conditional pool upgrade that requires pause refuses resume.
@@ -123,6 +129,13 @@ type PoolStore interface {
 	// LocalizeCheckoutBlock retains the slot's recovery evidence after the
 	// caller proves that both Git and the isolated job are quiescent.
 	LocalizeCheckoutBlock(context.Context, string, model.Diagnostic) error
+}
+
+// JobTarget always uses a stored ID. A nonempty ControlToken additionally
+// requires the queue and admission to match the one seen by the caller.
+type JobTarget struct {
+	ID           string
+	ControlToken string
 }
 
 type Admission struct {

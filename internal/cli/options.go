@@ -19,14 +19,15 @@ const usage = `Usage:
   xq status [JOB | --history-limit N] [--json]
   xq logs JOB [--tail N] [--follow | -f]
   xq wait JOB [--timeout DURATION]
-  xq cancel JOB
-  xq pause [--abort [--if-active JOB]]
+  xq cancel JOB [--if-queued] [--if-job TOKEN]
+  xq pause [--abort [--if-active JOB [--if-job TOKEN]]]
   xq resume
   xq doctor [--json]
   xq recover
 
 --builder-pool enables two dedicated builders. --isolated asserts that the
 command avoids shared outputs, daemons, simulators and devices.
+Use --if-job with the control_token from status --json to require the same queue and job.
 Use a job reference such as job-1. Wait defaults to five minutes.
 Queue status shows all history by default. --history-limit 0 shows only active and queued jobs.
 Logs show the last 100 lines by default. --follow streams new output until
@@ -40,7 +41,9 @@ type command struct {
 	poolIf   ports.PoolCondition
 	json     bool
 	abort    bool
+	ifQueued bool
 	ifActive string
+	ifJob    string
 	tail     int
 	follow   bool
 	timeout  time.Duration
@@ -59,6 +62,15 @@ func parse(args []string) (command, error) {
 	args = args[1:]
 	flags := flag.NewFlagSet(cmd.name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	if cmd.name == "cancel" || cmd.name == "pause" {
+		flags.Func("if-job", "", func(token string) error {
+			if token == "" || cmd.ifJob != "" {
+				return errors.New("expected one nonempty job control token")
+			}
+			cmd.ifJob = token
+			return nil
+		})
+	}
 	switch cmd.name {
 	case "init":
 		flags.BoolVar(&cmd.main, "use-main-worktree", false, "")
@@ -121,7 +133,9 @@ func parse(args []string) (command, error) {
 			cmd.ifActive = ref
 			return nil
 		})
-	case "cancel", "resume", "recover":
+	case "cancel":
+		flags.BoolVar(&cmd.ifQueued, "if-queued", false, "")
+	case "resume", "recover":
 	default:
 		return command{}, fmt.Errorf("unknown command %q. Run xq --help", cmd.name)
 	}
@@ -161,6 +175,8 @@ func parse(args []string) (command, error) {
 		return command{}, errors.New("xq status: --history-limit cannot be used with a job reference")
 	case cmd.ifActive != "" && !cmd.abort:
 		return command{}, errors.New("xq pause: --if-active requires --abort")
+	case cmd.name == "pause" && cmd.ifJob != "" && cmd.ifActive == "":
+		return command{}, errors.New("xq pause: --if-job requires --abort --if-active JOB")
 	case cmd.request.WaitTimeout < 0 || cmd.request.RunTimeout < 0:
 		return command{}, errors.New("xq run: timeouts must be non-negative")
 	case cmd.name == "wait" && cmd.timeout <= 0:

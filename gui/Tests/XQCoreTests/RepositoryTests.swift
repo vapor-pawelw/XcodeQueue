@@ -7,8 +7,8 @@ private struct RepositorySandbox {
     let domain = "xq-repositories-\(UUID().uuidString)"
     let defaults: UserDefaults
 
-    init() throws {
-        cli = try FakeCLI()
+    init(controllable: Bool = false) throws {
+        cli = try controllable ? FakeCLI.controlQueue() : FakeCLI()
         defaults = UserDefaults(suiteName: domain)!
     }
 
@@ -289,12 +289,12 @@ private struct PrivateHomeRunner: CommandRunning {
     }
 
     @Test func switchingCannotBypassAnActiveConfirmationOrCleanupSheet() async throws {
-        let box = try RepositorySandbox(); defer { box.cleanUp() }
+        let box = try RepositorySandbox(controllable: true); defer { box.cleanUp() }
         let other = try box.folder("Another project")
         try box.cli.setStatus("active")
         let model = box.cli.viewModel()
         await model.refresh()
-        await model.cancel(try #require(model.activeJob))
+        await model.cancelAction(for: try #require(model.activeJob))()
         let pending = try #require(model.pendingConfirmation)
         #expect(!model.canSwitchRepository)
         try model.openRepository(at: other, defaults: box.defaults)
@@ -343,7 +343,7 @@ private struct PrivateHomeRunner: CommandRunning {
     }
 
     @Test func menuActionsFromAnEarlierQueueCannotAffectTheReplacement() async throws {
-        let box = try RepositorySandbox(); defer { box.cleanUp() }
+        let box = try RepositorySandbox(controllable: true); defer { box.cleanUp() }
         let replacement = try FakeCLI(); defer { replacement.cleanUp() }
         try box.cli.setStatus("active")
         try replacement.setStatus("active")

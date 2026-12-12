@@ -66,7 +66,7 @@ private actor RepositorySwitchRunner: CommandRunning {
     }
 
     @Test func poolShowsBothActiveJobsAndTargetsTheSelectedJob() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try cli.setStatus("active") { object in
             var jobs = object["jobs"] as! [[String: Any]]
             jobs[1]["phase"] = "running"
@@ -90,7 +90,7 @@ private actor RepositorySwitchRunner: CommandRunning {
         #expect(model.editSafety == .poolBusy(count: 2))
         #expect(model.editSafety?.isSafeToEdit == false)
         let selected = try #require(model.selectedJob)
-        await model.cancel(selected)
+        await model.cancelAction(for: selected)()
         #expect(model.pendingConfirmation?.jobID == "job-2")
         #expect(mutations(cli).isEmpty)
         model.dismissConfirmation()
@@ -183,7 +183,7 @@ private actor RepositorySwitchRunner: CommandRunning {
 
     @Test(arguments: [true, false])
     func mainModeAbortNeedsConfirmationThenShowsStopping(guarded: Bool) async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try mainActive(cli, guarded: guarded)
         let model = cli.viewModel()
         await model.refresh()
@@ -215,12 +215,12 @@ private actor RepositorySwitchRunner: CommandRunning {
 
     @Test(arguments: [true, false], [true, false])
     func confirmationRejectsHandoffsDuringPollingAndAtConfirmation(pollBeforeConfirm: Bool, pause: Bool) async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try mainActive(cli)
         let model = cli.viewModel()
         await model.refresh()
         if pause { model.requestAbortAndPause() }
-        else { await model.cancel(try #require(model.activeJob)) }
+        else { await model.cancelAction(for: try #require(model.activeJob))() }
         let displayed = try #require(model.pendingConfirmation)
 
         try cli.setStatus("active") { status in
@@ -243,14 +243,14 @@ private actor RepositorySwitchRunner: CommandRunning {
 
     @Test(arguments: [true, false], [true, false])
     func confirmationExpiresOnAChangedRepositoryOrExecutable(changeRepository: Bool, pause: Bool) async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
-        let replacement = try FakeCLI(); defer { replacement.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
+        let replacement = try FakeCLI.controlQueue(); defer { replacement.cleanUp() }
         try mainActive(cli)
         try mainActive(replacement)
         let model = cli.viewModel()
         await model.refresh()
         if pause { model.requestAbortAndPause() }
-        else { await model.cancel(try #require(model.activeJob)) }
+        else { await model.cancelAction(for: try #require(model.activeJob))() }
         let original = try #require(model.pendingConfirmation)
 
         var newSettings = cli.settings
@@ -261,7 +261,7 @@ private actor RepositorySwitchRunner: CommandRunning {
         await model.refresh()
         #expect(model.activeJob?.id == original.jobID)
         if pause { model.requestAbortAndPause() }
-        else { await model.cancel(try #require(model.activeJob)) }
+        else { await model.cancelAction(for: try #require(model.activeJob))() }
         let current = try #require(model.pendingConfirmation)
         await model.confirm(original)
         #expect(model.pendingConfirmation == current)
@@ -270,12 +270,12 @@ private actor RepositorySwitchRunner: CommandRunning {
 
     @Test(arguments: [true, false], [true, false])
     func confirmationStaysExpiredAfterConnectionReturns(pollBeforeConfirm: Bool, pause: Bool) async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try mainActive(cli)
         let model = cli.viewModel()
         await model.refresh()
         if pause { model.requestAbortAndPause() }
-        else { await model.cancel(try #require(model.activeJob)) }
+        else { await model.cancelAction(for: try #require(model.activeJob))() }
         let original = try #require(model.pendingConfirmation)
 
         try cli.write("queue state is temporarily unavailable\n", as: "fail-status")
@@ -291,7 +291,7 @@ private actor RepositorySwitchRunner: CommandRunning {
     }
 
     @Test func guardedAbortRefusalDoesNotFallBackToUnguardedAbort() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try mainActive(cli, guarded: true)
         try cli.write("the active job changed", as: "fail-pause-abort")
         let model = cli.viewModel()
@@ -304,7 +304,7 @@ private actor RepositorySwitchRunner: CommandRunning {
 
     @Test(arguments: [true, false])
     func changedAbortCapabilityRequiresNewConfirmation(initiallyGuarded: Bool) async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try mainActive(cli, guarded: initiallyGuarded)
         let model = cli.viewModel()
         await model.refresh()
@@ -346,31 +346,32 @@ private actor RepositorySwitchRunner: CommandRunning {
         #expect(model.isDedicated && !model.isMainWorktree)
     }
 
-    @Test func cancellingTheActiveJobAsksFirstButQueuedJobsDoNot() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
-        try cli.setStatus("active")
+    @Test func cancellingTheActiveJobAsksFirstButGuardedQueuedJobsDoNot() async throws {
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
+        try cli.setStatus("active") { $0["guarded_cancel"] = true }
         let model = cli.viewModel()
         await model.refresh()
         let active = try #require(model.activeJob)
         let queued = try #require(model.queuedJobs.first)
 
-        await model.cancel(active)
+        await model.cancelAction(for: active)()
         let confirmation = try #require(model.pendingConfirmation)
         #expect(confirmation.action == .cancelActive && confirmation.jobID == "job-1")
         #expect(mutations(cli).isEmpty)
         await model.confirm(confirmation)
         #expect(mutations(cli) == [["cancel", "job-1"]])
 
-        await model.cancel(queued)
-        #expect(mutations(cli) == [["cancel", "job-1"], ["cancel", "job-2"]])
+        await model.cancelAction(for: queued)()
+        #expect(model.pendingConfirmation == nil)
+        #expect(mutations(cli) == [["cancel", "job-1"], ["cancel", "job-2", "--if-queued"]])
     }
 
     @Test func aDismissedCancelCannotExecuteFromItsOldButton() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try cli.setStatus("active")
         let model = cli.viewModel()
         await model.refresh()
-        await model.cancel(try #require(model.activeJob))
+        await model.cancelAction(for: try #require(model.activeJob))()
 
         let captured = try #require(model.pendingConfirmation)
         model.dismissConfirmation()
@@ -380,24 +381,24 @@ private actor RepositorySwitchRunner: CommandRunning {
     }
 
     @Test func dismissedConfirmationSendsNothing() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try cli.setStatus("active")
         let model = cli.viewModel()
         await model.refresh()
-        await model.cancel(try #require(model.activeJob))
+        await model.cancelAction(for: try #require(model.activeJob))()
         model.dismissConfirmation() // Keep Running / Escape: no confirm call follows
         await model.refresh()
         #expect(mutations(cli).isEmpty)
     }
 
     @Test func confirmedCancelIgnoresStaleJobAndDuplicateTaps() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try cli.setStatus("active")
         let model = cli.viewModel()
         await model.refresh()
-        await model.cancel(try #require(model.activeJob))
+        await model.cancelAction(for: try #require(model.activeJob))()
         let confirmation = try #require(model.pendingConfirmation)
-        await model.cancel(try #require(model.activeJob))
+        await model.cancelAction(for: try #require(model.activeJob))()
         #expect(model.pendingConfirmation == confirmation)
         #expect(mutations(cli).isEmpty)
 
@@ -418,7 +419,7 @@ private actor RepositorySwitchRunner: CommandRunning {
         await model.refresh()
         let done = try #require(model.historyJobs.first)
         #expect(!model.canCancel(done))
-        await model.cancel(done)
+        await model.cancelAction(for: done)()
         #expect(mutations(cli).isEmpty)
     }
 
@@ -602,10 +603,11 @@ private actor RepositorySwitchRunner: CommandRunning {
         let queued = try #require(model.queuedJobs.first)
         #expect(model.editSafety == nil)
         #expect(model.snapshot?.worktreePath == cli.repository.path)
-        await model.cancel(queued)
+        await model.cancelAction(for: queued)()
         #expect(mutations(cli).isEmpty)
 
         try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
+        try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
         await model.refresh()
         #expect(model.editSafety == .safeToEdit)
         #expect(model.canCancel(queued))

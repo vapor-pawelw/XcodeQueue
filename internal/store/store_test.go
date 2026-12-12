@@ -344,6 +344,68 @@ func TestQueuedCancellation(t *testing.T) {
 	}
 }
 
+func TestCancelIfQueuedOnlyWritesForAWaitingJob(t *testing.T) {
+	ctx := t.Context()
+	s := newStore(t, model.BuilderDedicated)
+	for _, id := range []string{"active", "waiting", "next"} {
+		mustEnqueue(t, s, id, request(id), at(0))
+	}
+	mustClaim(t, s, "lease", at(1))
+	cancelled, err := s.CancelGuarded(ctx, ports.JobTarget{ID: "waiting"}, true, at(2))
+	if err != nil || cancelled.Outcome != model.OutcomeCancelled || cancelled.Phase != "" ||
+		cancelled.ClaimedAt != nil || cancelled.CancelRequestedAt == nil || !cancelled.CancelRequestedAt.Equal(at(2)) ||
+		cancelled.FinishedAt == nil || !cancelled.FinishedAt.Equal(at(2)) {
+		t.Fatalf("guarded cancellation: %+v, %v", cancelled, err)
+	}
+	before := mustSnapshot(t, s)
+	s.hooks.beforeReplace = func() error {
+		t.Error("refused cancellation attempted to replace state")
+		return nil
+	}
+	for _, id := range []string{"active", "waiting"} {
+		_, err := s.CancelGuarded(ctx, ports.JobTarget{ID: id}, true, at(3))
+		wantErr(t, err, ports.ErrJobNotQueued)
+		wantErr(t, err, ports.ErrInvalidTransition)
+	}
+	_, err = s.CancelGuarded(ctx, ports.JobTarget{ID: "missing"}, true, at(3))
+	wantErr(t, err, ports.ErrJobNotFound)
+	if after := mustSnapshot(t, s); !reflect.DeepEqual(before, after) {
+		t.Fatalf("refused cancellation changed the queue: %+v", after)
+	}
+}
+
+func TestControlTokenCheckedAgainstLockedAdmission(t *testing.T) {
+	ctx := t.Context()
+	s := newStore(t, model.BuilderDedicated)
+	job := mustEnqueue(t, s, "job", request("build"), at(0))
+	repo := mustSnapshot(t, s).Registration.Repository
+	stale := job
+	stale.AdmittedAt = stale.AdmittedAt.Add(time.Nanosecond)
+	target := ports.JobTarget{ID: job.ID, ControlToken: stale.ControlToken(repo)}
+	rejectWrites := func() {
+		s.hooks.beforeReplace = func() error {
+			t.Fatal("refusal attempted to write queue state")
+			return nil
+		}
+	}
+	rejectWrites()
+	_, err := s.CancelGuarded(ctx, target, true, at(1))
+	wantErr(t, err, ports.ErrInvalidTransition)
+	s.hooks.beforeReplace = nil
+	mustClaim(t, s, "lease", at(2))
+	rejectWrites()
+	_, err = s.CancelGuarded(ctx, target, false, at(3))
+	wantErr(t, err, ports.ErrInvalidTransition)
+	_, err = s.PauseIfActive(ctx, target, at(3))
+	wantErr(t, err, ports.ErrInvalidTransition)
+	s.hooks.beforeReplace = nil
+	target.ControlToken = job.ControlToken(repo)
+	active, err := s.CancelGuarded(ctx, target, false, at(4))
+	if err != nil || active.CancelRequestedAt == nil {
+		t.Fatalf("matching active cancellation: %+v, %v", active, err)
+	}
+}
+
 func TestActiveCancellationSuppliesOutcome(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t, model.BuilderDedicated)

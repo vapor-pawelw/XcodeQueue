@@ -7,9 +7,10 @@ public enum XQCommand: Equatable, Sendable {
     case limitedStatus(historyLimit: Int)
     case jobStatus(String)
     case logs(String, tail: Int)
-    case cancel(String)
+    case cancel(String, ifJob: String? = nil)
+    case cancelIfQueued(String, ifJob: String? = nil)
     case pause(abort: Bool)
-    case pauseIfActive(String)
+    case pauseIfActive(String, ifJob: String? = nil)
     case resume
     case cleanPreview
     case cleanApply
@@ -21,18 +22,23 @@ public enum XQCommand: Equatable, Sendable {
         case .limitedStatus(let limit): ["status", "--json", "--history-limit", String(limit)]
         case .jobStatus(let id): ["status", id, "--json"]
         case .logs(let id, let tail): ["logs", id, "--tail", String(tail)]
-        case .cancel(let id): ["cancel", id]
+        case .cancel(let id, let token): ["cancel", id] + Self.jobGuard(token)
+        case .cancelIfQueued(let id, let token): ["cancel", id, "--if-queued"] + Self.jobGuard(token)
         case .pause(let abort): abort ? ["pause", "--abort"] : ["pause"]
-        case .pauseIfActive(let id): ["pause", "--abort", "--if-active", id]
+        case .pauseIfActive(let id, let token): ["pause", "--abort", "--if-active", id] + Self.jobGuard(token)
         case .resume: ["resume"]
         case .cleanPreview: ["clean", "--json"]
         case .cleanApply: ["clean", "--apply", "--json"]
         }
     }
 
+    private static func jobGuard(_ token: String?) -> [String] {
+        token.map { ["--if-job", $0] } ?? []
+    }
+
     var jobID: String? {
         switch self {
-        case .jobStatus(let id), .logs(let id, _), .cancel(let id), .pauseIfActive(let id): id
+        case .jobStatus(let id), .logs(let id, _), .cancel(let id, _), .cancelIfQueued(let id, _), .pauseIfActive(let id, _): id
         default: nil
         }
     }
@@ -44,6 +50,7 @@ public enum XQError: Error, Equatable, Sendable, LocalizedError {
     case notConfigured
     case executableUnavailable(path: String)
     case repositoryUnavailable(path: String)
+    case worktreeChanged
     case launchFailed(String)
     case timedOut(command: String)
     /// The CLI ran and rejected the request (not registered, refused, ...).
@@ -69,6 +76,8 @@ public enum XQError: Error, Equatable, Sendable, LocalizedError {
             "The xq executable was not found or is not executable at \(p). Reinstall the app, or choose another xq under Advanced in Settings."
         case .repositoryUnavailable(let p):
             "The repository folder \(p) is unavailable. Check that it exists and is mounted."
+        case .worktreeChanged:
+            "The repository changed. Check the selected worktree and refresh the queue before trying again."
         case .launchFailed(let m): "Could not launch xq: \(m)"
         case .timedOut(let c): "xq \(c) did not finish in time."
         case .commandFailed(let c, let code, let err):
@@ -159,9 +168,16 @@ public struct XQClient: Sendable {
         return result.stdoutString
     }
 
-    public func cancel(_ id: String) async throws { _ = try await execute(.cancel(id)) }
+    public func cancel(_ id: String, ifJob token: String? = nil) async throws {
+        _ = try await execute(.cancel(id, ifJob: token))
+    }
+    public func cancelIfQueued(_ id: String, ifJob token: String? = nil) async throws {
+        _ = try await execute(.cancelIfQueued(id, ifJob: token))
+    }
     public func pause(abort: Bool = false) async throws { _ = try await execute(.pause(abort: abort)) }
-    public func pauseIfActive(_ id: String) async throws { _ = try await execute(.pauseIfActive(id)) }
+    public func pauseIfActive(_ id: String, ifJob token: String? = nil) async throws {
+        _ = try await execute(.pauseIfActive(id, ifJob: token))
+    }
     public func resume() async throws { _ = try await execute(.resume) }
 
     public func cleanPreview() async throws -> CleanReport {

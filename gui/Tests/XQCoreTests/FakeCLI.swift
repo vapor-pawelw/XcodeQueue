@@ -65,3 +65,13 @@ struct FakeCLI {
         QueueViewModel(settings: settings, now: now)
     }
 }
+
+extension FakeCLI {
+    /// Like an initialized xq repository, a controllable queue has a Git marker.
+    static func controlQueue() throws -> FakeCLI {
+        let cli = try FakeCLI()
+        try FileManager.default.createDirectory(at: cli.repository.appendingPathComponent(".git"),
+                                                withIntermediateDirectories: false)
+        return cli
+    }
+}

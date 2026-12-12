@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -193,6 +195,119 @@ func TestGuardedAbortRejectsHandoffBeforeStoreMutation(t *testing.T) {
 	}
 }
 
+func TestGuardedCancelRejectsClaimAfterLookup(t *testing.T) {
+	f := newFixture(t)
+	f.mustRun(t, "init", "--use-main-worktree")
+	target := strings.TrimSpace(f.mustRun(t, "run", "--", "build"))
+	f.mustRun(t, "run", "--", "test")
+	var claimed model.Job
+	// Dispatch after the CLI resolves the public reference but before the
+	// cancellation transaction. Checking only the CLI snapshot would lose.
+	f.cli.now = func() time.Time {
+		now := time.Now()
+		claim, err := f.state.Claim(t.Context(), "lease", now)
+		if err != nil || claim.Job == nil || model.JobReference(claim.Job.Sequence) != target {
+			t.Fatalf("claim: %+v, %v", claim, err)
+		}
+		claimed = *claim.Job
+		return now
+	}
+	out := invoke(t.Context(), f.cli, f.cwd, "cancel", target, "--if-queued")
+	f.cli.now = time.Now
+	snap, err := f.state.Snapshot(t.Context())
+	want := "xq cancel: " + target + " is no longer queued. No cancellation was sent. Check xq status " + target + "\n"
+	if out.code != 1 || out.stdout != "" || out.stderr != want || err != nil || snap.Paused ||
+		model.ActiveJobReference(snap) != target || snap.Jobs[0].CancelRequestedAt != nil ||
+		snap.Jobs[1].Phase != model.PhaseQueued {
+		t.Fatalf("guarded cancel: %+v, snapshot %+v, error %v", out, snap, err)
+	}
+	checkPin(t, f.cwd, claimed.ID, claimed.Request.Source.Commit)
+
+	// A waiting job can still be cancelled using its original opaque ID.
+	waiting := snap.Jobs[1]
+	if got := f.mustRun(t, "cancel", "--if-queued", waiting.ID); got != "Job job-2 cancelled.\n" {
+		t.Fatalf("guarded cancel: %s", got)
+	}
+	checkPin(t, f.cwd, waiting.ID, "")
+	if got := f.mustRun(t, "cancel", target); got != "Cancellation requested for "+target+".\n" {
+		t.Fatalf("plain cancel: %s", got)
+	}
+}
+
+func TestGuardedCancelDoesNotUnpinAlreadyCancelledJob(t *testing.T) {
+	f := newFixture(t)
+	f.mustRun(t, "init", "--use-main-worktree")
+	f.cli.candidateID = func() string { return "opaque-id" }
+	ref := strings.TrimSpace(f.mustRun(t, "run", "--", "test"))
+	// Another caller cancelled the waiting job but hasn't released its pin.
+	job, err := f.state.Cancel(t.Context(), "opaque-id", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := invoke(t.Context(), f.cli, f.cwd, "cancel", ref, "--if-queued")
+	if out.code != 1 || out.stdout != "" || !strings.Contains(out.stderr, "no longer queued") {
+		t.Fatalf("terminal job: %+v", out)
+	}
+	checkPin(t, f.cwd, job.ID, job.Request.Source.Commit)
+}
+
+func TestControlTokenBindsQueueEvenWithIdenticalJobIDsAndAdmissionTimes(t *testing.T) {
+	now := time.Now().UTC()
+	const stored = "opaque-fixed"
+	prepare := func(f fixture) string {
+		f.cli.candidateID = func() string { return stored }
+		f.cli.now = func() time.Time { return now }
+		f.mustRun(t, "init", "--use-main-worktree")
+		f.mustRun(t, "run", "--", "build")
+		var status model.QueueStatus
+		if err := json.Unmarshal([]byte(f.mustRun(t, "status", "--json")), &status); err != nil {
+			t.Fatal(err)
+		}
+		job := status.Jobs[0]
+		if job.ID != "job-1" || job.ControlToken == "" || strings.Contains(job.ControlToken, stored) {
+			t.Fatalf("expected an opaque control token for job-1: %+v", job)
+		}
+		return job.ControlToken
+	}
+	a, b := newFixture(t), newFixture(t)
+	tokenA, tokenB := prepare(a), prepare(b)
+	if tokenA == tokenB {
+		t.Fatal("two repositories share a control token")
+	}
+	refuse := func(args ...string) {
+		t.Helper()
+		before, err := b.state.Snapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := invoke(t.Context(), b.cli, b.cwd, args...)
+		after, err := b.state.Snapshot(t.Context())
+		if out.code != 1 || out.stdout != "" || !strings.Contains(out.stderr, "queue or job changed") ||
+			err != nil || !reflect.DeepEqual(before, after) {
+			t.Fatalf("redirected control: %+v, snapshot %+v, error %v", out, after, err)
+		}
+		checkPin(t, b.cwd, stored, before.Jobs[0].Request.Source.Commit)
+	}
+	refuse("cancel", "job-1", "--if-queued", "--if-job", tokenA)
+	a.mustRun(t, "cancel", "--if-job", tokenA, stored, "--if-queued")
+	checkPin(t, a.cwd, stored, "")
+	if claim, err := b.state.Claim(t.Context(), "lease", now); err != nil || claim.Job == nil {
+		t.Fatalf("claim: %+v, %v", claim, err)
+	}
+	var status model.SingleJobStatus
+	if err := json.Unmarshal([]byte(b.mustRun(t, "status", "job-1", "--json")), &status); err != nil ||
+		status.Job.ControlToken != tokenB {
+		t.Fatalf("token changed on dispatch: %+v, %v", status.Job, err)
+	}
+	refuse("cancel", "job-1", "--if-job", tokenA)
+	refuse("pause", "--abort", "--if-active", "job-1", "--if-job", tokenA)
+	b.mustRun(t, "pause", "--abort", "--if-active", "job-1", "--if-job", tokenB)
+	after, err := b.state.Snapshot(t.Context())
+	if err != nil || !after.Paused || after.Jobs[0].CancelRequestedAt == nil {
+		t.Fatalf("matching abort: %+v, %v", after, err)
+	}
+}
+
 func TestWaitTimeoutReportsNumberForLegacyID(t *testing.T) {
 	const id = "opaque-waiting-job"
 	snapshot := model.QueueSnapshot{Jobs: []model.Job{{ID: id, Sequence: 5, Phase: model.PhaseQueued}}}
@@ -213,7 +328,10 @@ func TestInvalidUsage(t *testing.T) {
 		{"run", "--run-timeout=-1s", "--", "build"}, {"status", "a", "b"},
 		{"wait", "a", "--timeout", "0s"}, {"wait"}, {"logs", "a", "--tail", "0"},
 		{"cancel"}, {"pause", "a"}, {"resume", "--abort"}, {"doctor", "a"}, {"recover", "a"},
+		{"cancel", "--if-queued"}, {"cancel", "job-1", "--if-queued", "job-2"}, {"pause", "--if-queued"},
 		{"pause", "--if-active", "job-1"}, {"pause", "--abort", "--if-active="},
+		{"cancel", "job-1", "--if-job="}, {"cancel", "job-1", "--if-job", "a", "--if-job", "b"},
+		{"pause", "--abort", "--if-job", "token"}, {"pause", "--abort", "--if-active", "job-1", "--if-job="},
 	} {
 		got := invoke(t.Context(), cli, ".", args...)
 		if got.code != 2 || got.stdout != "" || got.stderr == "" {

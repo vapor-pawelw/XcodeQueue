@@ -135,7 +135,7 @@ struct ContentView: View {
                 }
                 if terminal.needsRestore { TerminalBanner(terminal: terminal) }
                 if let message = model.actionError {
-                    Notice(.failure, title: "Queue action failed", details: message,
+                    Notice(.failure, title: model.actionErrorTitle, details: message,
                            detailsID: "queue-action-details", detailsContext: "queue action failure") {
                         Button("Dismiss") { model.clearActionError() }
                             .accessibilityIdentifier("dismiss-queue-action")
@@ -202,13 +202,16 @@ private struct QueueConfirmationSheet: View {
     let keepRunning: () -> Void
     let confirm: () -> Void
 
-    private var pauses: Bool { confirmation.action != .cancelActive }
+    private var pauses: Bool { confirmation.action == .abortAndPause || targetsCurrentJob }
     private var targetsCurrentJob: Bool { confirmation.action == .abortCurrentAndPause }
+    private var queued: Bool { confirmation.action == .cancelQueuedWithoutGuard }
 
     private var explanation: String {
         switch confirmation.action {
         case .cancelActive:
             "xq asks this build to stop and restores its builder checkout."
+        case .cancelQueuedWithoutGuard:
+            "This version of xq can’t limit cancellation to queued jobs. If this job starts before xq handles the request, cancelling it will interrupt the build."
         case .abortAndPause:
             "This pauses dispatch and requests cancellation of this build if it is still active. Queued jobs stay in order. Edit the checkout after xq verifies restoration."
         case .abortCurrentAndPause:
@@ -218,13 +221,13 @@ private struct QueueConfirmationSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(pauses ? "Cancel and pause?" : "Cancel the active job?")
+            Text(pauses ? "Cancel and pause?" : queued ? "Cancel the queued job?" : "Cancel the active job?")
                 .font(.headline)
             Text("Job shown: \(confirmation.jobID)").font(.callout.monospaced())
             Text(explanation)
             HStack {
                 Spacer()
-                Button("Keep Running", role: .cancel, action: keepRunning)
+                Button(queued ? "Keep Job" : "Keep Running", role: .cancel, action: keepRunning)
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("keep-running")
                 Button(targetsCurrentJob ? "Cancel Current Job and Pause" : pauses ? "Cancel Job and Pause" : "Cancel Job",

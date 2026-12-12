@@ -485,12 +485,30 @@ func (s *Store) Finalize(ctx context.Context, token string, c Completion) (model
 
 // Cancel implements ports.Store.
 func (s *Store) Cancel(ctx context.Context, jobID string, now time.Time) (model.Job, error) {
+	return s.CancelGuarded(ctx, ports.JobTarget{ID: jobID}, false, now)
+}
+
+func checkControlToken(st *state, job *model.Job, token string) error {
+	if token != "" && job.ControlToken(st.snap.Registration.Repository) != token {
+		return fmt.Errorf("%w: the queue or job changed. No changes were made. Check xq status and try again", ports.ErrInvalidTransition)
+	}
+	return nil
+}
+
+// CancelGuarded implements ports.Store.
+func (s *Store) CancelGuarded(ctx context.Context, target ports.JobTarget, ifQueued bool, now time.Time) (model.Job, error) {
 	now = now.UTC()
 	var result model.Job
 	err := s.mutate(ctx, "cancel", false, func(st *state) (*state, bool, error) {
-		job := findJob(st, jobID)
+		job := findJob(st, target.ID)
 		if job == nil {
-			return nil, false, fmt.Errorf("%w: %s", ports.ErrJobNotFound, jobID)
+			return nil, false, fmt.Errorf("%w: %s", ports.ErrJobNotFound, target.ID)
+		}
+		if err := checkControlToken(st, job, target.ControlToken); err != nil {
+			return nil, false, err
+		}
+		if ifQueued && job.Phase != model.PhaseQueued {
+			return nil, false, fmt.Errorf("%w: %w", ports.ErrInvalidTransition, ports.ErrJobNotQueued)
 		}
 		changed := false
 		switch {
@@ -516,18 +534,18 @@ func (s *Store) Cancel(ctx context.Context, jobID string, now time.Time) (model.
 
 // Pause implements ports.Store.
 func (s *Store) Pause(ctx context.Context, abort bool, now time.Time) (string, error) {
-	return s.pause(ctx, abort, "", now)
+	return s.pause(ctx, abort, ports.JobTarget{}, now)
 }
 
 // PauseIfActive implements ports.Store.
-func (s *Store) PauseIfActive(ctx context.Context, jobID string, now time.Time) (string, error) {
-	if jobID == "" {
+func (s *Store) PauseIfActive(ctx context.Context, target ports.JobTarget, now time.Time) (string, error) {
+	if target.ID == "" {
 		return "", fmt.Errorf("%w: expected job ID is empty", ports.ErrInvalidTransition)
 	}
-	return s.pause(ctx, true, jobID, now)
+	return s.pause(ctx, true, target, now)
 }
 
-func (s *Store) pause(ctx context.Context, abort bool, expectedJobID string, now time.Time) (string, error) {
+func (s *Store) pause(ctx context.Context, abort bool, expected ports.JobTarget, now time.Time) (string, error) {
 	now = now.UTC()
 	var aborted string
 	err := s.mutate(ctx, "pause", false, func(st *state) (*state, bool, error) {
@@ -535,7 +553,7 @@ func (s *Store) pause(ctx context.Context, abort bool, expectedJobID string, now
 		if abort {
 			for _, slot := range st.snap.Slots {
 				a := slot.Active
-				if a == nil || (expectedJobID != "" && a.JobID != expectedJobID) {
+				if a == nil || (expected.ID != "" && a.JobID != expected.ID) {
 					continue
 				}
 				if target != nil {
@@ -544,9 +562,12 @@ func (s *Store) pause(ctx context.Context, abort bool, expectedJobID string, now
 				target = findJob(st, a.JobID)
 			}
 		}
-		if expectedJobID != "" {
+		if expected.ID != "" {
 			if target == nil {
 				return st, false, fmt.Errorf("%w: the active job changed. Check xq status and try again", ports.ErrInvalidTransition)
+			}
+			if err := checkControlToken(st, target, expected.ControlToken); err != nil {
+				return st, false, err
 			}
 			switch target.Phase {
 			case model.PhaseStaging, model.PhaseCheckingAssets, model.PhaseRunning:

@@ -6,7 +6,7 @@
 #   - the active job opens at the latest output, keeps scrollback and can jump to the latest lines,
 #   - Copy puts the job's reference on a private test pasteboard (the user's
 #     clipboard is never read or written),
-#   - Cancel Job + confirm runs `xq cancel JOB` and the job ends `cancelled`.
+#   - Confirming cancellation targets this admission, and the job ends `cancelled`.
 #
 # Needs: macOS, Go, Git, Xcode toolchain, and Accessibility permission for the
 # terminal that runs this script (System Settings > Privacy & Security).
@@ -95,6 +95,13 @@ n=0
 while [ "$(outcome)" != running ]; do
   n=$((n+1)); [ $n -gt 60 ] && fail "job never reached running (got '$(outcome)')"; sleep 0.5
 done
+expected_cancel="cancel $job"
+control_token=$(status_json | python3 -c 'import json,sys
+job=next(j for j in json.load(sys.stdin)["jobs"] if j["id"]==sys.argv[1])
+print(job.get("control_token", ""))' "$job")
+if [ -n "$control_token" ]; then
+  expected_cancel="$expected_cancel --if-job $control_token"
+fi
 
 XQ_TEST_PASTEBOARD=$board XQ_CLI_PATH=$work/xq-wrapper XQ_REPOSITORY=$work/repo "$gui_bin" >"$work/gui.log" 2>&1 &
 gui_pid=$!
@@ -161,7 +168,7 @@ echo "ok: Jump to Latest returns to live output"
 open_dialog
 [ "$(control confirm-queue-action click)" = ok ] || fail "could not confirm cancellation"
 n=0
-until grep -q "^cancel $job\$" "$work/xq-calls.log" 2>/dev/null; do
+until grep -Fqx "$expected_cancel" "$work/xq-calls.log" 2>/dev/null; do
   n=$((n+1)); [ $n -gt 20 ] && fail "confirming Cancel Job never ran 'xq cancel $job'"; sleep 0.5
 done
 echo "ok: xq cancel $job was invoked"

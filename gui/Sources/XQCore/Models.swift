@@ -159,6 +159,7 @@ public enum JobState: Equatable, Sendable {
 
 public struct Job: Codable, Equatable, Identifiable, Sendable {
     public var id: String
+    public var controlToken: String?
     public var sequence: UInt64
     public var phase: JobPhase?
     public var outcome: JobOutcome?
@@ -192,6 +193,7 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
+        controlToken = try c.decodeIfPresent(String.self, forKey: .controlToken)
         sequence = try c.decode(UInt64.self, forKey: .sequence)
         phase = try c.decodeIfPresent(JobPhase.self, forKey: .phase)
         outcome = try c.decodeIfPresent(JobOutcome.self, forKey: .outcome)
@@ -220,7 +222,7 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, sequence, phase, outcome, commit, branch, sourcePath, argv, admittedAt
+        case id, controlToken, sequence, phase, outcome, commit, branch, sourcePath, argv, admittedAt
         case sourceMode, workingDir, isolated
         case claimedAt, startedAt, exitedAt, finishedAt, lastOutputAt
         case queueSeconds, runSeconds, exitCode, diagnostic, assetDiagnostics
@@ -240,6 +242,7 @@ public struct BuilderSlotStatus: Codable, Equatable, Identifiable, Sendable {
 public struct QueueStatus: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var guardedAbort: Bool?
+    public var guardedCancel: Bool?
     public var paused: Bool
     public var builder: BuilderStatus
     public var readyToEdit: Bool

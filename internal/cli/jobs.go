@@ -75,7 +75,7 @@ func (c *CLI) wait(ctx context.Context, q queue, snapshot model.QueueSnapshot, j
 	for {
 		if job.Outcome != "" {
 			c.inspectSlots(ctx, &snapshot)
-			if err := writeJobWithBuilder(out, toJobStatus(*job, c.now()), snapshot); err != nil {
+			if err := writeJobWithBuilder(out, toJobStatus(*job, q.reg.Repository, c.now()), snapshot); err != nil {
 				return err
 			}
 			if job.Outcome != model.OutcomeSucceeded {
@@ -101,11 +101,15 @@ func (c *CLI) wait(ctx context.Context, q queue, snapshot model.QueueSnapshot, j
 	}
 }
 
-func (c *CLI) cancel(ctx context.Context, q queue, selected *model.Job, out, stderr io.Writer) error {
+func (c *CLI) cancel(ctx context.Context, q queue, selected *model.Job, cmd *command, out, stderr io.Writer) error {
 	id, reference := selected.ID, model.JobReference(selected.Sequence)
-	job, err := q.store.Cancel(ctx, id, c.now())
+	target := ports.JobTarget{ID: id, ControlToken: cmd.ifJob}
+	job, err := q.store.CancelGuarded(ctx, target, cmd.ifQueued, c.now())
 	if errors.Is(err, ports.ErrJobNotFound) {
 		return missingJob(reference)
+	}
+	if errors.Is(err, ports.ErrJobNotQueued) {
+		return fmt.Errorf("%s is no longer queued. No cancellation was sent. Check xq status %s", reference, reference)
 	}
 	if err != nil {
 		return err
@@ -128,17 +132,18 @@ func (c *CLI) cancel(ctx context.Context, q queue, selected *model.Job, out, std
 	return err
 }
 
-func (c *CLI) pause(ctx context.Context, q queue, snapshot model.QueueSnapshot, abort bool, ifActive string, out io.Writer) error {
+func (c *CLI) pause(ctx context.Context, q queue, snapshot model.QueueSnapshot, cmd *command, out io.Writer) error {
 	var id string
 	var err error
-	if ifActive != "" {
-		job := resolveJob(snapshot, ifActive)
+	if cmd.ifActive != "" {
+		job := resolveJob(snapshot, cmd.ifActive)
 		if job == nil {
-			return missingJob(ifActive)
+			return missingJob(cmd.ifActive)
 		}
-		id, err = q.store.PauseIfActive(ctx, job.ID, c.now())
+		target := ports.JobTarget{ID: job.ID, ControlToken: cmd.ifJob}
+		id, err = q.store.PauseIfActive(ctx, target, c.now())
 	} else {
-		id, err = q.store.Pause(ctx, abort, c.now())
+		id, err = q.store.Pause(ctx, cmd.abort, c.now())
 	}
 	if err != nil {
 		return err

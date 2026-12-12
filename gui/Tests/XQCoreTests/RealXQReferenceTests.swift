@@ -7,8 +7,23 @@ import Testing
 /// offers to copy. Set `XQ_BIN` to a built binary (`go build -o /tmp/xq ./cmd/xq`).
 /// Set `XQ_OLD_BIN` to a binary built before durable numbering (commit 3c5475f)
 /// to prove the same flow with the opaque ids an older xq returns.
+/// `XQ_PRE_GUARD_BIN` exercises a numbered xq with only guarded abort (8bc2a52).
 private let realXQ: String? = ProcessInfo.processInfo.environment["XQ_BIN"]
 private let oldXQ: String? = ProcessInfo.processInfo.environment["XQ_OLD_BIN"]
+private let preGuardXQ: String? = ProcessInfo.processInfo.environment["XQ_PRE_GUARD_BIN"]
+
+/// Simulate a redirect in the last gap between GUI validation and CLI discovery.
+private struct RedirectCancel: CommandRunning {
+    let executable: URL
+    let repository: URL
+
+    func run(executable: URL, arguments: [String], workingDirectory: URL, timeout: TimeInterval) async throws -> CommandResult {
+        let redirect = arguments.first == "cancel"
+        return try await ProcessCommandRunner().run(
+            executable: redirect ? self.executable : executable, arguments: arguments,
+            workingDirectory: redirect ? repository : workingDirectory, timeout: timeout)
+    }
+}
 
 private struct RealQueue {
     let root: URL
@@ -75,12 +90,42 @@ private struct RealQueue {
 
     @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
     func currentXQNumberedReferencesResolve() async throws {
-        try await scenario(xq: realXQ!, expectNumbered: true)
+        try await scenario(xq: realXQ!, expectNumbered: true, guardedCancel: true)
+    }
+
+    @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
+    func redirectedCommandRefusesTheOtherQueuesJobOne() async throws {
+        let a = try RealQueue(xq: realXQ!); defer { a.cleanUp() }
+        let b = try RealQueue(xq: realXQ!); defer { b.cleanUp() }
+        for queue in [a, b] {
+            try queue.xq("init", "--use-main-worktree")
+            try queue.xq("pause")
+            #expect(try queue.xq("run", "--", "/usr/bin/true") == "job-1")
+        }
+        let redirect = RedirectCancel(executable: b.wrapper, repository: b.repo)
+        let model = QueueViewModel(settings: GUISettings(cliPath: a.wrapper.path, repositoryPath: a.repo.path),
+                                   runner: { redirect })
+        await model.refresh()
+        let displayed = try #require(model.queuedJobs.first)
+        let token = try #require(displayed.controlToken)
+        await model.cancelAction(for: displayed)()
+        #expect(model.actionError?.contains("queue or job changed") == true)
+        #expect(b.recordedCalls().filter { $0.hasPrefix("cancel ") } == ["cancel job-1 --if-queued --if-job \(token)"])
+        for queue in [a, b] {
+            let client = XQClient(executable: queue.wrapper, repository: queue.repo)
+            let status = try await client.queueStatus()
+            #expect(status.paused && status.jobs.first?.phase == .queued)
+        }
+    }
+
+    @Test(.enabled(if: preGuardXQ != nil, "set XQ_PRE_GUARD_BIN to an xq built from 8bc2a52"))
+    func numberedXQWithoutGuardRequiresConfirmation() async throws {
+        try await scenario(xq: preGuardXQ!, expectNumbered: true, guardedCancel: false)
     }
 
     @Test(.enabled(if: oldXQ != nil, "set XQ_OLD_BIN to an xq built from 3c5475f"))
     func olderXQOpaqueIDsStillResolve() async throws {
-        try await scenario(xq: oldXQ!, expectNumbered: false)
+        try await scenario(xq: oldXQ!, expectNumbered: false, guardedCancel: false)
     }
 
     @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
@@ -118,7 +163,7 @@ private struct RealQueue {
 
     /// Submit three jobs like an agent, then drive the GUI model with whatever
     /// ids that xq returned. Every command and copied text must be those ids.
-    private func scenario(xq: String, expectNumbered: Bool) async throws {
+    private func scenario(xq: String, expectNumbered: Bool, guardedCancel: Bool) async throws {
         let queue = try RealQueue(xq: xq); defer { queue.cleanUp() }
         try queue.xq("init")
         let done = try queue.xq("run", "--", "sh", "-c", "echo done-output")
@@ -162,14 +207,25 @@ private struct RealQueue {
         #expect(agentView.contains("\"id\":\"\(live)\"") || agentView.contains("\"id\": \"\(live)\""))
         #expect(try queue.xq("logs", live, "--tail", "5").contains("live-output"))
 
-        // Controls: the queued job, then the active job after confirmation.
-        await model.cancel(try #require(model.queuedJobs.first))
+        // Only a CLI advertising the guard can cancel a waiting job in one click.
+        #expect((model.status?.guardedCancel == true) == guardedCancel)
+        let waitingJob = try #require(model.queuedJobs.first)
+        #expect((waitingJob.controlToken != nil) == guardedCancel)
+        await model.cancelAction(for: waitingJob)()
+        if guardedCancel {
+            #expect(model.pendingConfirmation == nil)
+        } else {
+            let queued = try #require(model.pendingConfirmation)
+            #expect(queued.action == .cancelQueuedWithoutGuard && queued.jobID == waiting)
+            #expect(!queue.recordedCalls().contains { $0.hasPrefix("cancel ") })
+            await model.confirm(queued)
+        }
         try await until("waiting job cancelled") {
             await model.refresh()
             return model.historyJobs.contains { $0.reference == waiting && $0.outcome == .cancelled }
         }
         let active = try #require(model.activeJob)
-        await model.cancel(active)
+        await model.cancelAction(for: active)()
         let confirmation = try #require(model.pendingConfirmation)
         #expect(confirmation.action == .cancelActive && confirmation.jobID == active.id)
         await model.confirm(confirmation)
@@ -180,8 +236,11 @@ private struct RealQueue {
 
         let calls = queue.recordedCalls()
         #expect(calls.contains("logs \(live) --tail 200"))
-        #expect(calls.contains("cancel \(waiting)"))
-        #expect(calls.contains("cancel \(live)"))
+        func guardArguments(_ job: Job) -> String {
+            job.controlToken.map { " --if-job \($0)" } ?? ""
+        }
+        let waitingCancel = "cancel \(waiting)" + (guardedCancel ? " --if-queued" : "") + guardArguments(waitingJob)
+        #expect(calls.filter { $0.hasPrefix("cancel ") } == [waitingCancel, "cancel \(live)" + guardArguments(active)])
         let targets = calls.compactMap { call -> String? in
             let words = call.split(separator: " ").map(String.init)
             return ["logs", "cancel"].contains(words.first ?? "") ? words.dropFirst().first : nil
@@ -197,11 +256,31 @@ private struct RealQueue {
         model.selectedJobID = done
         try await until("history output") { await model.refresh(); return model.logText?.contains("done-output") == true }
 
+        try queue.xq("pause")
         let next = try queue.xq("run", "--", "sh", "-c", "echo next-output; sleep 60")
+        await model.refresh()
+        let staleRow = try #require(model.queuedJobs.first { $0.id == next })
+        let cancel = model.cancelAction(for: staleRow)
+        try queue.xq("resume")
+        // A separate client observes dispatch while the GUI still shows a waiting job.
+        let observer = try model.settings.makeClient()
         try await until("next job running") {
-            await model.refresh()
-            return model.activeJob?.id == next && model.activeJob?.phase == .running
+            (try? await observer.jobStatus(next).phase) == .running
         }
+        await cancel()
+        if guardedCancel {
+            #expect(model.actionError?.contains("no longer queued") == true)
+            #expect(queue.recordedCalls().filter { $0.hasPrefix("cancel \(next)") }
+                == ["cancel \(next) --if-queued" + guardArguments(staleRow)])
+        } else {
+            let queued = try #require(model.pendingConfirmation)
+            #expect(queued.action == .cancelQueuedWithoutGuard)
+            await model.confirm(queued)
+            #expect(!queue.recordedCalls().contains { $0.hasPrefix("cancel \(next)") })
+        }
+        #expect(model.actionErrorTitle.contains("\(next) started"))
+        #expect(model.pendingConfirmation == nil)
+        #expect(model.activeJob?.id == next && model.activeJob?.phase == .running)
         model.requestAbortAndPause()
         let pause = try #require(model.pendingConfirmation)
         #expect(pause.action == (expectNumbered ? .abortAndPause : .abortCurrentAndPause))
@@ -210,7 +289,7 @@ private struct RealQueue {
             await model.refresh()
             return model.status?.paused == true && model.historyJobs.contains { $0.id == next && $0.outcome == .cancelled }
         }
-        let expectedPause = expectNumbered ? "pause --abort --if-active \(next)" : "pause --abort"
+        let expectedPause = expectNumbered ? "pause --abort --if-active \(next)" + guardArguments(staleRow) : "pause --abort"
         #expect(queue.recordedCalls().filter { $0.hasPrefix("pause ") } == [expectedPause])
     }
 }
