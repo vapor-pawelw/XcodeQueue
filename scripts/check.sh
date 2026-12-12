@@ -28,7 +28,9 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/xq-check.XXXXXXXX")
 scratch=$(cd "$scratch" && pwd -P)
 trap 'rm -rf -- "$scratch"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-unset XQ_BIN XQ_OLD_BIN XQ_TEST_XCODE
+unset XQ_BIN XQ_OLD_BIN XQ_PRE_GUARD_BIN XQ_TEST_XCODE XQ_JOB_ID
+unset XQ_TEST_BARRIER_DIR XQ_TEST_POLL_INTERVAL XQ_TEST_CANCEL_POLL_INTERVAL
+unset XQ_TEST_RECHECK_INTERVAL XQ_TEST_IDLE_TIMEOUT
 
 echo "Checking Go packages and running the CLI against disposable repositories"
 go vet ./...
@@ -39,16 +41,21 @@ python3 -B integrations/codex/test_adapter.py
 echo "Building the current xq for the macOS tests"
 go build -trimpath -o "$scratch/xq" ./cmd/xq
 export XQ_BIN="$scratch/xq"
-legacy=3c5475fb2a89b9fea17c8271277330c132eef15c
-if git cat-file -e "$legacy^{commit}" 2>/dev/null; then
-    echo "Building the older xq to verify compatibility with opaque job IDs"
-    mkdir "$scratch/legacy"
-    git archive "$legacy" | tar -xf - -C "$scratch/legacy"
-    (cd "$scratch/legacy" && go build -trimpath -o "$scratch/xq-legacy" ./cmd/xq)
-    export XQ_OLD_BIN="$scratch/xq-legacy"
-else
-    echo "Skipped the older CLI check. Use a full clone to include it." >&2
-fi
+build_previous_cli() {
+    local revision=$1 name=$2
+    if ! git cat-file -e "$revision^{commit}" 2>/dev/null; then
+        echo "Skipped $name CLI checks. Use a full clone to include them." >&2
+        return 0
+    fi
+    echo "Building the $name CLI to check compatibility"
+    mkdir "$scratch/$name"
+    git archive "$revision" | tar -xf - -C "$scratch/$name"
+    (cd "$scratch/$name" && go build -trimpath -o "$scratch/xq-$name" ./cmd/xq)
+}
+build_previous_cli 3c5475fb2a89b9fea17c8271277330c132eef15c legacy
+build_previous_cli 8bc2a524ee0c3c7e0ea4083e80700a7e7d958d4b pre-guard
+if [[ -x "$scratch/xq-legacy" ]]; then export XQ_OLD_BIN="$scratch/xq-legacy"; fi
+if [[ -x "$scratch/xq-pre-guard" ]]; then export XQ_PRE_GUARD_BIN="$scratch/xq-pre-guard"; fi
 if ! git cat-file -e '5ea0939^{commit}' 2>/dev/null; then
     echo "The Go suite skipped released-worker tests. Use a full clone to include them." >&2
 fi
