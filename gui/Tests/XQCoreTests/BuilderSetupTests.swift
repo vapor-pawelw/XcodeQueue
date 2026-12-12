@@ -3,7 +3,8 @@ import Testing
 @testable import XQCore
 
 private extension FakeCLI {
-    func setPoolStatus(as file: String = "status.json", paused: Bool = false) throws {
+    func setPoolStatus(as file: String = "status.json", paused: Bool = false,
+                       transform: (inout [String: Any]) -> Void = { _ in }) throws {
         let current = try XQDecoding.decoder().decode(QueueStatus.self, from: fixture("idle"))
         try setStatus("idle", as: file) { object in
             object["schema_version"] = 2
@@ -14,6 +15,7 @@ private extension FakeCLI {
                 ["id": "slot-1", "path": current.builder.path, "health": "healthy", "checkout_verified": true],
                 ["id": "slot-2", "path": "/builder-2", "health": "healthy", "checkout_verified": true],
             ]
+            transform(&object)
         }
     }
 
@@ -98,6 +100,58 @@ private extension FakeCLI {
         #expect(setup.reviewNotice?.contains("xq status") == true && applied == nil)
         #expect(setup.registration == .registered(.pool) && setup.existingQueueSettings != nil)
         #expect(flow.cli.calls().filter { $0.first != "status" } == [["init", "--builder-pool"]])
+    }
+
+    @Test(arguments: ["slotPath", "summaryPath", "reorderedSlots", "restoringOutcome"])
+    func inconsistentUpgradeResponseCannotVerifyOrAdoptAPool(_ change: String) async throws {
+        let flow = try SetupFixture(registered: true); defer { flow.cleanUp() }
+        try flow.cli.setPausedDedicated()
+        try flow.cli.setPoolStatus(as: "after-init.json", paused: true) { response in
+            var slots = response["builders"] as! [[String: Any]]
+            switch change {
+            case "slotPath": slots[0]["path"] = "/replacement"
+            case "summaryPath":
+                response["builder"] = ["mode": "dedicated_pool", "path": "/unexpected", "health": "healthy"]
+            case "reorderedSlots": slots.reverse()
+            default:
+                var jobs = response["jobs"] as! [[String: Any]]
+                jobs[0]["phase"] = "restoring" // the idle fixture already has an outcome
+                response["jobs"] = jobs
+            }
+            response["builders"] = slots
+        }
+        let setup = flow.model()
+        setup.installTerminalCommand = false
+        var applied = false
+        setup.onApplied = { _ in applied = true }
+        await setup.checkQueue()
+        setup.builderChoice = .pool
+        await setup.confirm()
+        #expect(setup.hasRun && !applied && setup.queueSetupError != nil)
+        #expect(setup.existingQueueSettings == nil && !setup.canConfirm)
+        guard case .unavailable = setup.registration else {
+            Issue.record("The contradictory pool response must not be accepted as a registration")
+            return
+        }
+    }
+
+    @Test func contradictoryJobAtPreflightCannotAuthorizeAnUpgrade() async throws {
+        let flow = try SetupFixture(registered: true); defer { flow.cleanUp() }
+        try flow.cli.setPausedDedicated()
+        let setup = flow.model()
+        await setup.checkQueue()
+        setup.builderChoice = .pool
+        #expect(setup.canConfirm)
+        try flow.cli.setStatus("idle") { response in
+            response["paused"] = true
+            response["ready_to_edit"] = true
+            var jobs = response["jobs"] as! [[String: Any]]
+            jobs[0]["phase"] = "restoring"
+            response["jobs"] = jobs
+        }
+        await setup.confirm()
+        #expect(!setup.hasRun && !setup.canConfirm && setup.reviewNotice != nil)
+        #expect(flow.cli.calls().allSatisfy { $0 == ["status", "--json"] } && flow.homeIsEmpty)
     }
 
     @Test(arguments: ["active", "restoring", "unverified", "held", "blocked", "unknown", "missingJob"])

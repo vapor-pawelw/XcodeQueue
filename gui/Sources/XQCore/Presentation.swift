@@ -36,7 +36,9 @@ public enum EditSafety: Equatable, Sendable {
         if status.builder.mode == .pool && status.activeJobs.count > 1 {
             self = .poolBusy(count: status.activeJobs.count); return
         }
-        if let job = status.activeJob ?? status.jobs.first(where: { !$0.isTerminal && $0.phase != .queued }) {
+        // Even a contradictory in-memory job must not hide a restoration
+        // behind a terminal outcome. The wire decoder rejects such pairs.
+        if let job = status.activeJob ?? status.jobs.first(where: { $0.isTerminal ? $0.phase != nil : $0.phase != .queued }) {
             switch job.phase {
             case .stopping?: self = .stopping(jobID: job.id)
             case .restoring?: self = .restoring(jobID: job.id)
@@ -52,10 +54,8 @@ public enum EditSafety: Equatable, Sendable {
         guard status.paused else { self = .notPaused; return }
         let verified: Bool
         switch status.builder.mode {
-        case .dedicated, .mainWorktree: verified = slots.isEmpty && !status.builder.path.isEmpty
-        case .pool:
-            verified = slots.count == 2 && slots[0].id != slots[1].id && slots[0].path != slots[1].path
-                && slots.allSatisfy { $0.checkoutVerified && !$0.id.isEmpty && !$0.path.isEmpty }
+        case .dedicated, .mainWorktree: verified = status.schemaVersion == 1 && slots.isEmpty && !status.builder.path.isEmpty
+        case .pool: verified = status.hasConsistentPoolRegistration && slots.allSatisfy(\.checkoutVerified)
         case .unknown: verified = false
         }
         self = status.readyToEdit && verified ? .safeToEdit : .awaitingVerification

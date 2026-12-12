@@ -178,8 +178,7 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
     public var diagnostic: Diagnostic?
     public var assetDiagnostics: [AssetDiagnostic]?
 
-    /// Exactly one of phase/outcome is present on the wire; an outcome wins if
-    /// a future CLI ever sends both.
+    /// Decoded jobs have exactly one of phase or outcome.
     public var state: JobState {
         if let outcome { return .outcome(outcome) }
         return .phase(phase ?? .unknown("missing"))
@@ -193,9 +192,9 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
         sequence = try c.decode(UInt64.self, forKey: .sequence)
         phase = try c.decodeIfPresent(JobPhase.self, forKey: .phase)
         outcome = try c.decodeIfPresent(JobOutcome.self, forKey: .outcome)
-        if phase == nil && outcome == nil {
+        guard (phase == nil) != (outcome == nil) else {
             throw DecodingError.dataCorruptedError(
-                forKey: .phase, in: c, debugDescription: "job has neither phase nor outcome")
+                forKey: .phase, in: c, debugDescription: "expected exactly one of phase or outcome")
         }
         commit = try c.decode(String.self, forKey: .commit)
         branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? ""
@@ -242,6 +241,15 @@ public struct QueueStatus: Codable, Equatable, Sendable {
     public var builders: [BuilderSlotStatus]?
     public var dispatchHeld: Bool?
     public var jobs: [Job]
+
+    /// Slot 1 is the original dedicated registration. Its path must agree with
+    /// the summary used by setup to identify the builder across an upgrade.
+    var hasConsistentPoolRegistration: Bool {
+        guard schemaVersion == 2, builder.mode == .pool, let slots = builders, slots.count == 2 else { return false }
+        return slots[0].id == "slot-1" && slots[1].id == "slot-2"
+            && !builder.path.isEmpty && slots[0].path == builder.path
+            && !slots[1].path.isEmpty && slots[1].path != builder.path
+    }
 
     public var activeJobs: [Job] {
         let ids = Set(activeJobIds ?? [activeJobId].compactMap { $0 })

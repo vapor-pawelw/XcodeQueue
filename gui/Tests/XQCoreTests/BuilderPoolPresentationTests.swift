@@ -48,6 +48,8 @@ import Testing
             { $0.builders?[1].checkoutVerified = false }, { $0.builders?[1].health = .unknown("new") },
             { $0.builders?[0].health = .blocked }, { $0.builder.health = .degraded }, { $0.builders = nil },
             { $0.builders?[1].id = "slot-1" }, { $0.builders?[1].path = "/builders/1" },
+            { $0.builders?[0].path = "/replacement" }, { $0.builder.path = "/unexpected" },
+            { $0.builders?.reverse() }, { $0.schemaVersion = 1 },
         ] {
             var changed = pool
             change(&changed)
@@ -57,6 +59,16 @@ import Testing
         var pending = pool
         pending.builders?[1].checkoutVerified = false
         #expect(pending.builders?[1].shortState == "Unverified")
+    }
+
+    @Test func aTerminalOutcomeCannotHideAnUnfinishedRestoration() throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        var queue = verifiedPool()
+        queue.jobs = try XQDecoding.decoder().decode(QueueStatus.self, from: cli.fixture("idle")).jobs
+        queue.jobs[0].phase = .restoring
+        #expect(queue.jobs[0].isTerminal)
+        #expect(EditSafety(queue) == .restoring(jobID: queue.jobs[0].id))
+        #expect(presentation(queue).state?.contains("Safe to edit") != true)
     }
 
     @Test func longDiagnosticHasOneShortReasonAndCompleteCopyableDetails() throws {
