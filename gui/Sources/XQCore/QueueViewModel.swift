@@ -59,6 +59,8 @@ public final class QueueViewModel {
     public private(set) var logText: String?
     public private(set) var logError: String?
     public private(set) var cleanup: CleanupState = .idle
+    // Settings equality alone cannot detect a switch away and back.
+    public private(set) var cleanupSessionID = UUID()
     public private(set) var pendingConfirmation: PendingConfirmation?
 
     public var logTail = 200
@@ -146,6 +148,7 @@ public final class QueueViewModel {
     /// Mirrors the CLI's cleanup preconditions so the UI explains refusals up
     /// front. The CLI remains the authority and is re-checked on apply.
     public var cleanupUnavailableReason: String? {
+        guard connectionError == nil else { return "Reconnect to the queue before cleaning." }
         guard let status else { return "Status is not loaded." }
         guard isDedicated else {
             return "Cleanup applies only to a dedicated builder."
@@ -157,7 +160,9 @@ public final class QueueViewModel {
         guard status.activeJobs.isEmpty else {
             return isPool ? "Wait for active jobs to finish." : "Wait for the active job to finish."
         }
-        if isPool && !status.readyToEdit { return "Wait for the pool checkouts to be verified." }
+        guard status.readyToEdit else {
+            return isPool ? "Wait for the pool checkouts to be verified." : "Wait for the builder checkout to be verified."
+        }
         return nil
     }
 
@@ -169,7 +174,7 @@ public final class QueueViewModel {
         settings = new
         snapshot = nil
         connectionError = nil
-        cleanup = .idle
+        dismissCleanup()
         Task { await refresh() }
     }
 
@@ -310,30 +315,60 @@ public final class QueueViewModel {
 
     // MARK: Cleanup
 
+    public var cleanupApplyUnavailableReason: String? {
+        guard case .preview(let report) = cleanup else { return "Preview cleanup first." }
+        guard let token = report.previewToken, CleanReport.usableToken(token) else {
+            return "This preview is read-only. Update xq or choose the bundled xq in Settings under Advanced, then open a new preview."
+        }
+        guard report.schemaVersion == 1, report.applied == false, report.failures.isEmpty else {
+            return "The preview is incomplete. Check the reported paths and preview again."
+        }
+        guard !report.entries.isEmpty else {
+            return "No registered outputs to clean. Directories created by older xq versions stay unregistered unless explicitly added to the cleanup inventory."
+        }
+        return cleanupUnavailableReason
+    }
+
     public func previewCleanup() async {
+        guard cleanup != .applying else { return }
+        let session = UUID()
+        cleanupSessionID = session
         if let reason = cleanupUnavailableReason { cleanup = .failed(reason); return }
         cleanup = .previewing
         do {
             let client = try settings.makeClient(runner: runnerFactory())
-            cleanup = .preview(try await client.cleanPreview())
+            let report = try await client.cleanPreview()
+            guard cleanupSessionID == session else { return }
+            cleanup = .preview(report)
         } catch {
+            guard cleanupSessionID == session else { return }
             cleanup = .failed((error as? XQError)?.errorDescription ?? error.localizedDescription)
         }
     }
 
     /// Only valid from a displayed preview, which is the confirmation step.
-    public func confirmCleanup() async {
-        guard case .preview = cleanup else { return }
-        if let reason = cleanupUnavailableReason { cleanup = .failed(reason); return }
+    public func confirmCleanup(_ session: UUID) async {
+        guard cleanupSessionID == session, case .preview(let preview) = cleanup,
+              cleanupApplyUnavailableReason == nil, let token = preview.previewToken else { return }
         cleanup = .applying
         do {
             let client = try settings.makeClient(runner: runnerFactory())
-            cleanup = .finished(try await client.cleanApply())
+            let report = try await client.cleanApply(ifPreview: token)
+            guard cleanupSessionID == session else { return }
+            if report.failures.isEmpty && (report.entries != preview.entries || report.estimatedBytes != preview.estimatedBytes) {
+                cleanup = .failed("The cleanup result differs from the preview. Check the output paths before trying again.")
+            } else {
+                cleanup = .finished(report)
+            }
         } catch {
+            guard cleanupSessionID == session else { return }
             cleanup = .failed((error as? XQError)?.errorDescription ?? error.localizedDescription)
         }
         await refresh()
     }
 
-    public func dismissCleanup() { cleanup = .idle }
+    public func dismissCleanup() {
+        cleanupSessionID = UUID()
+        cleanup = .idle
+    }
 }

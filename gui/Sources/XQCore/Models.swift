@@ -258,8 +258,7 @@ public struct SingleJobStatus: Codable, Equatable, Sendable {
     public var job: Job
 }
 
-/// Assumed shape of `xq clean [--apply] --json` (see gui/README.md, "Interface
-/// assumptions"). Decoding is lenient so a richer CLI payload still works.
+/// Older xq versions can still provide a read-only preview without a token.
 public struct CleanReport: Codable, Equatable, Sendable {
     public struct Entry: Codable, Equatable, Sendable, Identifiable {
         public var path: String
@@ -274,22 +273,39 @@ public struct CleanReport: Codable, Equatable, Sendable {
     }
     public var schemaVersion: Int?
     public var applied: Bool?
+    public var previewToken: String?
     public var estimatedBytes: Int64
     public var entries: [Entry]
     public var failures: [Failure]
+    /// Also preserve stderr on partial applies, including any lease diagnostic.
+    public internal(set) var applyDiagnostic: String?
+
+    static func usableToken(_ token: String) -> Bool {
+        !token.isEmpty && !token.hasPrefix("-") && !token.contains("\0") && !token.contains(where: \.isWhitespace)
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion)
         applied = try c.decodeIfPresent(Bool.self, forKey: .applied)
+        previewToken = try c.decodeIfPresent(String.self, forKey: .previewToken)
         entries = try c.decodeIfPresent([Entry].self, forKey: .entries) ?? []
         failures = try c.decodeIfPresent([Failure].self, forKey: .failures) ?? []
-        estimatedBytes = try c.decodeIfPresent(Int64.self, forKey: .estimatedBytes)
-            ?? entries.reduce(0) { $0 + ($1.bytes ?? 0) }
+        if let estimate = try c.decodeIfPresent(Int64.self, forKey: .estimatedBytes) {
+            estimatedBytes = estimate
+        } else {
+            estimatedBytes = try entries.reduce(Int64.zero) { total, entry in
+                let (next, overflow) = total.addingReportingOverflow(entry.bytes ?? 0)
+                guard !overflow else {
+                    throw DecodingError.dataCorruptedError(forKey: .entries, in: c, debugDescription: "cleanup size overflow")
+                }
+                return next
+            }
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, applied, estimatedBytes, entries, failures
+        case schemaVersion, applied, previewToken, estimatedBytes, entries, failures
     }
 }
 

@@ -10,9 +10,10 @@ import (
 )
 
 type cleanReport struct {
-	SchemaVersion  int   `json:"schema_version"`
-	Applied        bool  `json:"applied"`
-	EstimatedBytes int64 `json:"estimated_bytes"`
+	SchemaVersion  int    `json:"schema_version"`
+	PreviewToken   string `json:"preview_token"`
+	Applied        bool   `json:"applied"`
+	EstimatedBytes int64  `json:"estimated_bytes"`
 	Entries        []struct {
 		Path  string `json:"path"`
 		Bytes int64  `json:"bytes"`
@@ -22,6 +23,100 @@ type cleanReport struct {
 		Path    string `json:"path"`
 		Message string `json:"message"`
 	} `json:"failures"`
+}
+
+// Exercise the real producer. No fixture inventory tells xq what to delete.
+func TestCleanGuardedPoolOutputs(t *testing.T) {
+	f := newFixture(t)
+	f.initPool()
+	f.ok(f.task, "pause")
+	var jobs, releases []string
+	for _, name := range []string{"a", "b"} {
+		release := f.releasePath(name)
+		releases = append(releases, release)
+		argv := []string{"/bin/sh", "-ec", `
+			mkdir -p "$XQ_SLOT_OUTPUT_DIR/DerivedData"
+			printf %s "$XQ_BUILDER_SLOT" > "$XQ_SLOT_OUTPUT_DIR/DerivedData/marker"
+			exec "$@"
+		`, "build"}
+		argv = append(argv, fixtureArgv("touch="+f.path(name), "await="+release)...)
+		ref, _ := f.submit(f.task, []string{"--isolated"}, argv)
+		jobs = append(jobs, ref)
+	}
+	f.ok(f.repo, "resume")
+	f.awaitFile(f.path("a"))
+	f.awaitFile(f.path("b"))
+	f.ok(f.repo, "pause")
+	for i, ref := range jobs {
+		f.release(releases[i])
+		if job, result := f.waitDone(ref); job.Outcome != "succeeded" {
+			t.Fatalf("marker job %+v\n%s", job, result)
+		}
+	}
+	slots := f.poolStatus().Builders
+	first, _ := f.clean("--json")
+	if first.PreviewToken == "" || first.Applied || len(first.Entries) != len(slots) || first.EstimatedBytes != 12 {
+		t.Fatalf("pool preview %+v", first)
+	}
+	for i, slot := range slots {
+		entry := first.Entries[i]
+		if entry.Path != slot.OutputDir || entry.Kind != "output_directory" || entry.Bytes != 6 {
+			t.Fatalf("entry %+v for %+v", entry, slot)
+		}
+	}
+
+	// A token is valid only for the reviewed queue. Try a populated second
+	// repository so a fallback to an ordinary apply would destroy evidence.
+	other := newFixture(t)
+	other.initQueue(other.task)
+	other.ok(other.repo, "pause")
+	foreign := filepath.Join(other.stateDir, "cleanup-outputs", "keep")
+	writeFile(t, foreign, "do not remove")
+	writeFile(t, filepath.Join(other.stateDir, "cleanup-outputs.json"),
+		`{"schema_version":1,"outputs":[{"name":"keep","kind":"artifact"}]}`)
+	guarded := []string{"clean", "--apply", "--if-preview", first.PreviewToken, "--json"}
+	if result := other.refuse(other.repo, guarded...); result.stdout != "" || !strings.Contains(result.stderr, "preview changed") ||
+		readFile(t, foreign) != "do not remove" || !other.status().ReadyToEdit {
+		t.Fatalf("wrong-repository apply: %s", result)
+	}
+
+	added := filepath.Join(slots[1].OutputDir, "DerivedData", "new")
+	writeFile(t, added, "new")
+	if result := f.refuse(f.repo, guarded...); result.stdout != "" || !strings.Contains(result.stderr, "preview changed") ||
+		readFile(t, added) != "new" || !f.poolStatus().ReadyToEdit {
+		t.Fatalf("stale apply: %s", result)
+	}
+	for _, slot := range slots {
+		if readFile(t, filepath.Join(slot.OutputDir, "DerivedData", "marker")) != slot.ID {
+			t.Fatalf("stale apply changed %s", slot.OutputDir)
+		}
+	}
+	fresh, _ := f.clean("--json")
+	if fresh.EstimatedBytes != 15 || fresh.PreviewToken == first.PreviewToken {
+		t.Fatalf("fresh preview %+v", fresh)
+	}
+	applied, _ := f.clean("--apply", "--if-preview", fresh.PreviewToken, "--json")
+	if !applied.Applied || !slices.Equal(applied.Entries, fresh.Entries) || len(applied.Failures) != 0 {
+		t.Fatalf("guarded apply %+v", applied)
+	}
+	for _, slot := range slots {
+		if exists(slot.OutputDir) || !exists(filepath.Join(slot.Path, ".git")) {
+			t.Fatalf("unexpected result for %+v", slot)
+		}
+	}
+
+	// A manually recreated slot is still usable but never adopted.
+	manual := filepath.Join(slots[0].OutputDir, "manual")
+	writeFile(t, manual, "kept")
+	f.ok(f.repo, "resume")
+	next, _ := f.submit(f.task, nil, fixtureArgv("slot-output=more"))
+	if job, result := f.waitDone(next); job.Outcome != "succeeded" {
+		t.Fatalf("reuse job %+v\n%s", job, result)
+	}
+	f.ok(f.repo, "pause")
+	if report, _ := f.clean("--apply", "--json"); len(report.Entries) != 0 || readFile(t, manual) != "kept" {
+		t.Fatalf("manual directory was adopted: %+v", report)
+	}
 }
 
 func (f *fixture) clean(args ...string) (cleanReport, result) {

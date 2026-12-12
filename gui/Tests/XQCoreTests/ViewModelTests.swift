@@ -461,12 +461,13 @@ private actor RepositorySwitchRunner: CommandRunning {
     func cleanScenario(_ cli: FakeCLI, mode: String = "dedicated", paused: Bool = true, active: Bool = false) throws {
         try cli.setStatus(active ? "active" : "idle") { object in
             object["paused"] = paused
+            object["ready_to_edit"] = paused && !active
             var builder = object["builder"] as! [String: Any]
             builder["mode"] = mode
             object["builder"] = builder
         }
         try cli.write(#"""
-        {"schema_version":1,"applied":false,"estimated_bytes":3145728,"entries":[
+        {"schema_version":1,"applied":false,"preview_token":"reviewed","estimated_bytes":3145728,"entries":[
           {"path":"/builders/repo/DerivedData","bytes":2097152,"kind":"derived_data"},
           {"path":"/builders/repo/.build","bytes":1048576,"kind":"build_output"}]}
         """#, as: "clean-preview.json")
@@ -484,7 +485,7 @@ private actor RepositorySwitchRunner: CommandRunning {
         await model.refresh()
         #expect(model.cleanupUnavailableReason == nil)
 
-        await model.confirmCleanup()  // no preview shown yet
+        await model.confirmCleanup(model.cleanupSessionID)  // no preview shown yet
         #expect(model.cleanup == .idle)
         #expect(!cli.calls().contains { $0.contains("--apply") })
 
@@ -495,15 +496,18 @@ private actor RepositorySwitchRunner: CommandRunning {
         #expect(!cli.calls().contains { $0.contains("--apply") })
         #expect(cli.calls().contains(["clean", "--json"]))
 
+        let previous = model.cleanupSessionID
         model.dismissCleanup()  // user backs out
         #expect(model.cleanup == .idle)
         #expect(!cli.calls().contains { $0.contains("--apply") })
 
         await model.previewCleanup()
-        await model.confirmCleanup()
+        await model.confirmCleanup(previous)
+        #expect(mutations(cli).isEmpty)
+        await model.confirmCleanup(model.cleanupSessionID)
         guard case .finished(let done) = model.cleanup else { Issue.record("\(model.cleanup)"); return }
         #expect(done.applied == true && done.failures.map(\.message) == ["in use"])
-        #expect(cli.calls().filter { $0.contains("--apply") } == [["clean", "--apply", "--json"]])
+        #expect(mutations(cli) == [["clean", "--apply", "--if-preview", "reviewed", "--json"]])
     }
 
     @Test func cleanupRefusedInMainWorktreeWithoutCallingTheCLI() async throws {

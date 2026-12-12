@@ -78,6 +78,43 @@ private struct RealQueue {
         try await scenario(xq: realXQ!, expectNumbered: true)
     }
 
+    @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
+    func realPoolCleanupRequiresAFreshPreview() async throws {
+        let queue = try RealQueue(xq: realXQ!); defer { queue.cleanUp() }
+        try queue.xq("init", "--builder-pool")
+        let ref = try queue.xq("run", "--isolated", "--", "/bin/sh", "-ec",
+                               #"mkdir -p "$XQ_SLOT_OUTPUT_DIR/DerivedData"; printf test > "$XQ_SLOT_OUTPUT_DIR/DerivedData/marker""#)
+        try queue.xq("wait", ref, "--timeout", "30s")
+        try queue.xq("pause")
+        let model = QueueViewModel(settings: GUISettings(cliPath: queue.wrapper.path, repositoryPath: queue.repo.path))
+        await model.refresh()
+        await model.previewCleanup()
+        guard case .preview(let preview) = model.cleanup else { Issue.record("\(model.cleanup)"); return }
+        let path = try #require(preview.entries.first?.path)
+        let token = try #require(preview.previewToken)
+        #expect(preview.estimatedBytes == 4 && preview.entries.count == 1)
+        let dir = URL(fileURLWithPath: path, isDirectory: true)
+        let marker = dir.appendingPathComponent("DerivedData/marker")
+        let added = dir.appendingPathComponent("added")
+        try "extra".write(to: added, atomically: true, encoding: .utf8)
+        await model.confirmCleanup(model.cleanupSessionID)
+        guard case .failed(let reason) = model.cleanup else { Issue.record("\(model.cleanup)"); return }
+        #expect(reason.contains("preview changed"))
+        #expect(try String(contentsOf: marker, encoding: .utf8) == "test")
+        #expect(try String(contentsOf: added, encoding: .utf8) == "extra")
+        await model.previewCleanup()
+        guard case .preview(let fresh) = model.cleanup else { Issue.record("\(model.cleanup)"); return }
+        let freshToken = try #require(fresh.previewToken)
+        #expect(freshToken != token && fresh.estimatedBytes == 9)
+        await model.confirmCleanup(model.cleanupSessionID)
+        guard case .finished(let result) = model.cleanup else { Issue.record("\(model.cleanup)"); return }
+        #expect(result.applied == true && result.failures.isEmpty && result.entries == fresh.entries)
+        #expect(!FileManager.default.fileExists(atPath: path))
+        #expect(queue.recordedCalls().filter { $0.hasPrefix("clean --apply") } == [
+            "clean --apply --if-preview \(token) --json", "clean --apply --if-preview \(freshToken) --json",
+        ])
+    }
+
     @Test(.enabled(if: oldXQ != nil, "set XQ_OLD_BIN to an xq built from 3c5475f"))
     func olderXQOpaqueIDsStillResolve() async throws {
         try await scenario(xq: oldXQ!, expectNumbered: false)

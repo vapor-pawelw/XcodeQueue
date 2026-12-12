@@ -33,6 +33,7 @@ type Report struct {
 	EstimatedBytes int64     `json:"estimated_bytes"`
 	Entries        []Entry   `json:"entries"`
 	Failures       []Failure `json:"failures"`
+	PreviewToken   string    `json:"preview_token,omitempty"`
 }
 
 type Entry struct {
@@ -51,10 +52,10 @@ type Failure struct {
 // reading the inventory or inspecting any output. A nil report is a refusal.
 // A non-nil report can have path failures and a separate lease release error.
 func Clean(ctx context.Context, reg model.Registration, store Store, lookup IdentityLookup, apply bool) (*Report, error) {
-	return clean(ctx, reg, store, lookup, nil, apply)
+	return clean(ctx, reg, store, lookup, nil, apply, "")
 }
 
-func clean(ctx context.Context, reg model.Registration, store Store, lookup IdentityLookup, verify SlotVerifier, apply bool) (report *Report, err error) {
+func clean(ctx context.Context, reg model.Registration, store Store, lookup IdentityLookup, verify SlotVerifier, apply bool, ifPreview string) (report *Report, err error) {
 	if reg.Builder.Mode != model.BuilderDedicated {
 		return nil, denied("cleanup requires a dedicated builder")
 	}
@@ -88,22 +89,25 @@ func clean(ctx context.Context, reg model.Registration, store Store, lookup Iden
 		defer func() {
 			err = errors.Join(err, endMaintenance(ctx, store, lease.Token))
 		}()
-	}
-
-	if verify != nil {
-		// Read again under the maintenance lease on apply. Setup may have
+		// Read again under the maintenance lease. Setup may have
 		// added a slot after our initial snapshot but before acquisition.
 		snapshot, err = store.Snapshot(ctx)
 		if err != nil {
 			return nil, err
 		}
+		if snapshot.Registration != reg || snapshot.Maintenance == nil || *snapshot.Maintenance != lease {
+			return nil, denied("registration or cleanup lease changed; inspect xq doctor")
+		}
+	}
+
+	if verify != nil {
 		for i := range snapshot.Slots {
 			if err := verify(ctx, reg, i); err != nil {
 				return nil, denied(fmt.Sprintf("%s could not be verified: %v", model.SlotID(i), err))
 			}
 		}
 	}
-	return cleanOutputs(ctx, reg, apply)
+	return cleanOutputs(ctx, snapshot, apply, ifPreview)
 }
 
 func checkReady(snapshot model.QueueSnapshot) error {

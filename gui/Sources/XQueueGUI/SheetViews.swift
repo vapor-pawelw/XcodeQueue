@@ -166,33 +166,58 @@ struct CleanupSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Clean dedicated builder").font(.title3.bold())
+            Text(model.isPool ? "Clean builder outputs" : "Clean dedicated builder").font(.title3.bold())
+            Text(model.settings.repositoryPath)
+                .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             switch model.cleanup {
             case .idle: EmptyView()
-            case .previewing: ProgressView("Computing preview…")
+            case .previewing:
+                HStack {
+                    ProgressView("Computing preview…")
+                    Spacer()
+                    Button("Cancel", role: .cancel) { model.dismissCleanup() }.keyboardShortcut(.cancelAction)
+                }
             case .applying: ProgressView("Cleaning…")
             case .failed(let message):
                 Text(message).foregroundStyle(.red).textSelection(.enabled)
-                HStack { Spacer(); Button("Close") { model.dismissCleanup() } }
+                HStack {
+                    Spacer()
+                    Button("Close") { model.dismissCleanup() }.keyboardShortcut(.cancelAction)
+                    Button("Preview Again") { Task { await model.previewCleanup() } }
+                        .disabled(model.cleanupUnavailableReason != nil)
+                }
             case .preview(let report):
-                Text("Nothing has been deleted. Applying removes only these XcodeQueue-owned items and keeps queue history, logs, the builder checkout and shared caches.")
-                    .foregroundStyle(.secondary)
-                ReportList(report: report)
-                Text("Estimated space to free: \(Display.bytes(report.estimatedBytes))").bold()
+                let session = model.cleanupSessionID
+                if !report.entries.isEmpty || !report.failures.isEmpty {
+                    Text("Review the paths below. Deleting a directory removes all its contents. Queue history, logs, checkouts and shared caches are kept.")
+                        .foregroundStyle(.secondary)
+                    ReportList(report: report)
+                    Text("Estimated space to free: \(Display.bytes(report.estimatedBytes))").bold()
+                }
+                if let reason = model.cleanupApplyUnavailableReason {
+                    Text(reason).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack {
                     Spacer()
                     Button("Cancel", role: .cancel) { model.dismissCleanup() }.keyboardShortcut(.cancelAction)
-                    Button("Delete \(Display.bytes(report.estimatedBytes))…", role: .destructive) {
-                        Task { await model.confirmCleanup() }
-                    }
-                    .disabled(report.entries.isEmpty || model.cleanupUnavailableReason != nil)
-                }
-                if let reason = model.cleanupUnavailableReason {
-                    Text(reason).font(.caption).foregroundStyle(.orange)
+                    Button("Delete Outputs", role: .destructive) {
+                        Task { await model.confirmCleanup(session) }
+                    }.disabled(model.cleanupApplyUnavailableReason != nil)
                 }
             case .finished(let report):
-                Label("Cleanup finished", systemImage: report.failures.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                if report.failures.isEmpty {
+                    Label("Cleanup finished", systemImage: "checkmark.circle.fill")
+                } else {
+                    Label("Some outputs could not be removed", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
                 ReportList(report: report)
+                if let diagnostic = report.applyDiagnostic {
+                    DisclosureGroup("xq diagnostics") {
+                        ScrollView { Text(diagnostic).font(.caption.monospaced()).textSelection(.enabled) }
+                            .frame(maxHeight: 100)
+                    }
+                }
                 HStack { Spacer(); Button("Done") { model.dismissCleanup() }.keyboardShortcut(.defaultAction) }
             }
         }
@@ -208,7 +233,8 @@ struct ReportList: View {
             ForEach(report.entries) { entry in
                 HStack {
                     VStack(alignment: .leading) {
-                        Text(entry.path).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                        Text(entry.path).font(.caption.monospaced()).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                         if let kind = entry.kind { Text(kind).font(.caption2).foregroundStyle(.secondary) }
                     }
                     Spacer()
