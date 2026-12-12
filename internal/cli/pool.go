@@ -58,7 +58,11 @@ func describeQueueBuilders(out *strings.Builder, summary model.BuilderStatus, bu
 func (c *CLI) inspectSlots(ctx context.Context, snapshot *model.QueueSnapshot) {
 	if len(snapshot.Slots) == 0 {
 		if snapshot.Block == nil {
-			if _, err := c.repository.Registration(ctx, snapshot.Registration.Repository); err != nil {
+			verified, err := c.repository.Registration(ctx, snapshot.Registration.Repository)
+			if err == nil && verified != snapshot.Registration {
+				err = fmt.Errorf("builder registration changed during verification")
+			}
+			if err != nil {
 				snapshot.CheckoutVerified = false
 				snapshot.Block = &model.BuilderBlock{Diagnostic: model.Diagnostic{
 					Code: "checkout_unverified", Message: err.Error(),
@@ -68,22 +72,45 @@ func (c *CLI) inspectSlots(ctx context.Context, snapshot *model.QueueSnapshot) {
 		}
 		return
 	}
+	make(slotChecks).inspect(ctx, c, snapshot)
+}
+
+// Each idle slot needs at most one Git check per report. After a concurrent
+// commit, apply its result only to the same still-idle slot. Check any newly
+// idle slot before reporting readiness, even when the other slot stays busy.
+type slotChecks map[int]struct {
+	identity model.WorktreeIdentity
+	err      error
+}
+
+func (checked slotChecks) inspect(ctx context.Context, c *CLI, snapshot *model.QueueSnapshot) bool {
 	check, ok := c.worker.(interface {
 		VerifyPoolSlot(context.Context, model.Registration, int) error
 	})
 	if !ok {
-		return
+		return false
 	}
+	ran := false
 	for i := range snapshot.Slots {
 		slot := &snapshot.Slots[i]
 		if !slot.CheckoutVerified || snapshot.Maintenance != nil {
 			continue
 		}
-		if err := check.VerifyPoolSlot(ctx, snapshot.Registration, i); err != nil {
+		result, seen := checked[i]
+		if !seen {
+			ran = true
+			result.identity = slot.Identity
+			result.err = check.VerifyPoolSlot(ctx, snapshot.Registration, i)
+			checked[i] = result
+		} else if result.identity != slot.Identity {
+			result.err = fmt.Errorf("builder identity changed during verification")
+		}
+		if result.err != nil {
 			slot.CheckoutVerified = false
 			slot.Block = &model.BuilderBlock{Diagnostic: model.Diagnostic{
-				Code: "slot_unverified", Message: err.Error(), Hint: "Inspect this slot and run xq recover.",
+				Code: "slot_unverified", Message: result.err.Error(), Hint: "Inspect this slot and run xq recover.",
 			}}
 		}
 	}
+	return ran
 }

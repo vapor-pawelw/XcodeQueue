@@ -11,7 +11,7 @@ import (
 	"xcodequeue/internal/model"
 )
 
-func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, asJSON bool, now time.Time) error {
+func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, asJSON bool, historyLimit *int, now time.Time) error {
 	if job != nil {
 		status := toJobStatus(*job, now)
 		if asJSON {
@@ -20,7 +20,7 @@ func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, as
 		return writeJobWithBuilder(out, status, snapshot)
 	}
 
-	status := toQueueStatus(snapshot, now)
+	status := toQueueStatus(snapshot, historyLimit, now)
 	if asJSON {
 		return json.NewEncoder(out).Encode(status)
 	}
@@ -30,7 +30,9 @@ func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, as
 	if status.ActiveJobID != "" {
 		fmt.Fprintf(&text, "Active job: %s\n", status.ActiveJobID)
 	}
-	if len(status.Jobs) == 0 {
+	if status.OmittedHistory > 0 {
+		fmt.Fprintf(&text, "Completed jobs omitted: %d\n", status.OmittedHistory)
+	} else if len(status.Jobs) == 0 {
 		fmt.Fprintln(&text, "No jobs.")
 	}
 	for _, job := range status.Jobs {
@@ -40,14 +42,26 @@ func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, as
 	return err
 }
 
-func toQueueStatus(snapshot model.QueueSnapshot, now time.Time) model.QueueStatus {
+func toQueueStatus(snapshot model.QueueSnapshot, historyLimit *int, now time.Time) model.QueueStatus {
+	// Completions can be interleaved with active and queued jobs. Count
+	// only terminal rows so we can skip the oldest before formatting them.
+	skip := 0
+	if historyLimit != nil && *historyLimit < len(snapshot.Jobs) {
+		for i := range snapshot.Jobs {
+			if snapshot.Jobs[i].Outcome != "" {
+				skip++
+			}
+		}
+		skip = max(0, skip-*historyLimit)
+	}
 	status := model.QueueStatus{
-		GuardedAbort:  true,
-		SchemaVersion: model.StatusSchemaVersion,
-		Paused:        snapshot.Paused,
-		Builder:       toBuilderStatus(snapshot),
-		ReadyToEdit:   readyToEdit(snapshot),
-		Jobs:          make([]model.JobStatus, 0, len(snapshot.Jobs)),
+		GuardedAbort:   true,
+		SchemaVersion:  model.StatusSchemaVersion,
+		Paused:         snapshot.Paused,
+		Builder:        toBuilderStatus(snapshot),
+		ReadyToEdit:    readyToEdit(snapshot),
+		OmittedHistory: skip,
+		Jobs:           make([]model.JobStatus, 0, len(snapshot.Jobs)-skip),
 	}
 	if len(snapshot.Slots) == 0 {
 		status.ActiveJobID = model.ActiveJobReference(snapshot)
@@ -57,8 +71,12 @@ func toQueueStatus(snapshot model.QueueSnapshot, now time.Time) model.QueueStatu
 		status.Builders, status.ActiveJobIDs, status.DispatchHeld = poolStatus(snapshot)
 	}
 	// The store returns snapshots in ascending admission sequence.
-	for _, job := range snapshot.Jobs {
-		status.Jobs = append(status.Jobs, queueJobPreview(toJobStatus(job, now)))
+	for i := range snapshot.Jobs {
+		if skip > 0 && snapshot.Jobs[i].Outcome != "" {
+			skip--
+			continue
+		}
+		status.Jobs = append(status.Jobs, queueJobPreview(toJobStatus(snapshot.Jobs[i], now)))
 	}
 	return status
 }

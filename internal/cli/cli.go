@@ -135,16 +135,10 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 	if err != nil {
 		return err
 	}
-	snapshot, err := q.snapshot(ctx)
+	inspect := cmd.name == "status" && (cmd.jobRef == "" || !cmd.json)
+	snapshot, err := c.currentSnapshot(ctx, q, cmd.name, inspect)
 	if err != nil {
 		return err
-	}
-	// A displaced checkout must not disable inspection, pause, cancellation
-	// or lease recovery. Check live ownership before admitting new work.
-	if len(snapshot.Slots) == 0 && (cmd.name == "run" || cmd.name == "resume" && snapshot.Active == nil) {
-		if _, err := c.repository.Registration(ctx, loc.Repository); err != nil {
-			return err
-		}
 	}
 
 	var job *model.Job
@@ -163,10 +157,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		}
 		return c.submit(ctx, q, snapshot, loc, cmd, stdout, stderr)
 	case "status":
-		if job == nil || !cmd.json {
-			c.inspectSlots(ctx, &snapshot)
-		}
-		return writeStatus(stdout, snapshot, job, cmd.json, c.now())
+		return writeStatus(stdout, snapshot, job, cmd.json, cmd.historyLimit, c.now())
 	case "logs":
 		if cmd.follow {
 			return c.followLogs(ctx, q, job, cmd.tail, stdout, stderr)
@@ -207,6 +198,10 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 	case "recover":
 		if err := c.worker.Recover(ctx, q.reg); err != nil {
 			return err
+		}
+		snapshot, err = q.snapshot(ctx)
+		if err != nil {
+			return fmt.Errorf("recovery checks passed but could not read the queue for dispatch: %w", err)
 		}
 		if !snapshot.Paused && hasQueuedJobs(snapshot) {
 			if err := c.worker.Activate(ctx, q.reg); err != nil {

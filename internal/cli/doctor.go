@@ -42,10 +42,9 @@ func (c *CLI) doctor(ctx context.Context, loc model.Location, discoverErr error,
 		checkErr = err
 		if err == nil {
 			code = "state_unavailable"
-			snapshot, err := q.snapshot(ctx)
+			snapshot, err := c.currentSnapshot(ctx, q, "doctor", true)
 			checkErr = err
 			if err == nil {
-				c.inspectSlots(ctx, &snapshot)
 				report.record(snapshot)
 			}
 		}

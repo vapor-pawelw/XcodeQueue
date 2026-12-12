@@ -28,7 +28,7 @@ func TestQueueStatusPreviewsLegacyAssetsWithoutChangingJob(t *testing.T) {
 		{ID: "small", Sequence: 11, Outcome: model.OutcomeFailed, Diagnostic: &original, AssetDiagnostics: assets[:2]},
 	}}
 	var queue bytes.Buffer
-	if err := writeStatus(&queue, snapshot, nil, true, now); err != nil {
+	if err := writeStatus(&queue, snapshot, nil, true, nil, now); err != nil {
 		t.Fatal(err)
 	}
 	var report model.QueueStatus
@@ -50,7 +50,7 @@ func TestQueueStatusPreviewsLegacyAssetsWithoutChangingJob(t *testing.T) {
 		t.Fatal("original remediation or small output was lost")
 	}
 	var single bytes.Buffer
-	if err := writeStatus(&single, snapshot, &snapshot.Jobs[0], true, now); err != nil {
+	if err := writeStatus(&single, snapshot, &snapshot.Jobs[0], true, nil, now); err != nil {
 		t.Fatal(err)
 	}
 	var full model.SingleJobStatus
@@ -76,7 +76,7 @@ func TestQueueStatusBoundsLegacyAssetErrorsWithoutRecords(t *testing.T) {
 			}}
 			var queue, single bytes.Buffer
 			now := time.Now().UTC()
-			if err := writeStatus(&queue, snapshot, nil, true, now); err != nil {
+			if err := writeStatus(&queue, snapshot, nil, true, nil, now); err != nil {
 				t.Fatal(err)
 			}
 			if queue.Len() > 8<<10 {
@@ -92,7 +92,7 @@ func TestQueueStatusBoundsLegacyAssetErrorsWithoutRecords(t *testing.T) {
 				!strings.Contains(d.Hint, "xq status job-9 --json") {
 				t.Fatal("aggregate view must give a valid preview, remediation and full-report command")
 			}
-			if err := writeStatus(&single, snapshot, &snapshot.Jobs[0], true, now); err != nil {
+			if err := writeStatus(&single, snapshot, &snapshot.Jobs[0], true, nil, now); err != nil {
 				t.Fatal(err)
 			}
 			var individual model.SingleJobStatus

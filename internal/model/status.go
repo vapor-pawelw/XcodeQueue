@@ -40,6 +40,8 @@ type QueueStatus struct {
 	Builders      []BuilderSlotStatus `json:"builders,omitempty"`
 	DispatchHeld  bool                `json:"dispatch_held,omitempty"`
 	Jobs          []JobStatus         `json:"jobs"`
+	// OmittedHistory counts completed jobs hidden by an explicit history limit.
+	OmittedHistory int `json:"omitted_history,omitempty"`
 }
 
 type BuilderStatus struct {
