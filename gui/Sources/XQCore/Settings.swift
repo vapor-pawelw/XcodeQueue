@@ -79,6 +79,15 @@ public struct GUISettings: Equatable, Sendable {
         ["\(home)/.local/bin/xq", "/opt/homebrew/bin/xq", "/usr/local/bin/xq"]
     }
 
+    private static func argument(_ name: String, in arguments: [String]) -> String? {
+        guard let i = arguments.firstIndex(of: name), i + 1 < arguments.count else { return nil }
+        return arguments[i + 1]
+    }
+
+    private static func launchRepository(_ arguments: [String], _ environment: [String: String]) -> String? {
+        argument("--repo", in: arguments) ?? environment[repositoryEnvironmentKey]
+    }
+
     /// Precedence for the executable: launch argument (`--xq-path P`), environment
     /// (fixtures and tests inject the CLI this way), a saved custom path that
     /// still exists, the copy bundled in the app, then the first conventional
@@ -97,13 +106,9 @@ public struct GUISettings: Equatable, Sendable {
         fileManager: FileManager = .default,
         bundled: URL? = BundledCLI.locate()
     ) -> GUISettings {
-        func argument(_ name: String) -> String? {
-            guard let i = arguments.firstIndex(of: name), i + 1 < arguments.count else { return nil }
-            return arguments[i + 1]
-        }
-        let repo = argument("--repo") ?? environment[repositoryEnvironmentKey]
+        let repo = launchRepository(arguments, environment)
             ?? defaults.string(forKey: repoDefaultsKey) ?? ""
-        if let override = argument("--xq-path") ?? environment[cliEnvironmentKey], !override.isEmpty {
+        if let override = argument("--xq-path", in: arguments) ?? environment[cliEnvironmentKey], !override.isEmpty {
             return GUISettings(cliPath: override, repositoryPath: repo, cliSource: .launchOverride)
         }
         var settings = defaultCLI(repositoryPath: repo, bundled: bundled, fileManager: fileManager)
@@ -159,8 +164,21 @@ public struct GUISettings: Equatable, Sendable {
     /// follows the app. An earlier version's automatic choice that was set aside
     /// is kept, unmarked, until the user picks an executable, so the switch back
     /// stays offered.
-    public func save(to defaults: UserDefaults = .standard) {
-        defaults.set(repositoryPath, forKey: Self.repoDefaultsKey)
+    /// Opening a folder only changes the repository. In particular it must not
+    /// accept a fallback for a temporarily unavailable custom executable.
+    public func save(
+        to defaults: UserDefaults = .standard, repositoryOnly: Bool = false,
+        arguments: [String] = CommandLine.arguments,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        let previous = defaults.string(forKey: Self.repoDefaultsKey)
+        // A launch override in an unchanged Settings or Setup draft belongs to this run.
+        let changed = repositoryPath != (previous ?? "")
+        if repositoryOnly || (changed && repositoryPath != Self.launchRepository(arguments, environment)) {
+            RecentRepository.remember(repositoryPath, previous: previous, in: defaults)
+            if changed { defaults.set(repositoryPath, forKey: Self.repoDefaultsKey) }
+        }
+        guard !repositoryOnly else { return }
         switch cliSource {
         case .custom:
             defaults.set(cliPath, forKey: Self.cliDefaultsKey)

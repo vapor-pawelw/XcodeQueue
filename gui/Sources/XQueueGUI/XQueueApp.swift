@@ -16,24 +16,35 @@ struct XQueueApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = QueueViewModel(settings: .resolve())
     @State private var terminal = TerminalCommandModel()
+    @State private var setupPresentation: SetupPresentation?
+    @State private var settingsPresented = false
 
     var body: some Scene {
-        WindowGroup("XcodeQueue") {
-            ContentView(model: model, terminal: terminal)
+        // The entire app shares one queue, selection, and set of confirmations.
+        Window("XcodeQueue", id: "queue") {
+            ContentView(model: model, terminal: terminal,
+                        setupPresentation: $setupPresentation, settingsPresented: $settingsPresented)
                 .frame(minWidth: 860, minHeight: 540)
                 .task { model.startPolling() }
         }
-        .commands { QueueRefreshCommands() }
+        .commands { QueueCommands() }
         Settings {
             SettingsView(model: model, terminal: terminal)
+                .disabled(setupPresentation != nil || !model.canSwitchRepository || terminal.isWorking)
+                .onAppear { settingsPresented = true }
+                .onDisappear { settingsPresented = false }
         }
     }
 }
 
-private struct QueueRefreshCommands: Commands {
+private struct QueueCommands: Commands {
     @FocusedValue(\.queueForRefresh) private var model
+    @FocusedValue(\.repositoryActions) private var repositories
 
     var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            RepositoryMenuItems(actions: repositories, shortcut: KeyboardShortcut("o"))
+        }
         CommandGroup(after: .toolbar) {
             Button("Refresh Queue") {
                 if let model { Task { await model.refresh() } }
@@ -48,9 +59,50 @@ private struct QueueRefreshKey: FocusedValueKey {
     typealias Value = QueueViewModel
 }
 
+private struct RepositoryActionsKey: FocusedValueKey {
+    typealias Value = RepositoryActions
+}
+
 extension FocusedValues {
+    var repositoryActions: RepositoryActions? {
+        get { self[RepositoryActionsKey.self] }
+        set { self[RepositoryActionsKey.self] = newValue }
+    }
+
     var queueForRefresh: QueueViewModel? {
         get { self[QueueRefreshKey.self] }
         set { self[QueueRefreshKey.self] = newValue }
+    }
+}
+
+struct RepositoryActions {
+    let recent: [RecentRepository]
+    let choose: () -> Void
+    let open: (String) -> Void
+    let clear: () -> Void
+}
+
+/// File owns the keyboard shortcut. More offers the same choices in the queue.
+struct RepositoryMenuItems: View {
+    let actions: RepositoryActions?
+    var shortcut: KeyboardShortcut?
+
+    var body: some View {
+        Button("Open Repository…") { actions?.choose() }
+            .keyboardShortcut(shortcut)
+            .accessibilityIdentifier("open-repository")
+            .disabled(actions == nil)
+        Menu("Open Recent") {
+            ForEach(actions?.recent ?? []) { item in
+                Button(item.title) { actions?.open(item.path) }
+                    .help(item.path)
+                    .disabled(item.isCurrent)
+            }
+            Divider()
+            Button("Clear Menu") { actions?.clear() }
+                .accessibilityIdentifier("clear-recent-repositories")
+        }
+        .accessibilityIdentifier("open-recent")
+        .disabled(actions?.recent.isEmpty ?? true)
     }
 }
