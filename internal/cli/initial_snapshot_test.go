@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,30 +32,43 @@ func (r *inspectionRepository) Registration(context.Context, model.Repository) (
 
 type inspectionStore struct {
 	ports.Store
+	path     string
 	snapshot model.QueueSnapshot
 	err      error
 	reads    int
 }
 
+func (s *inspectionStore) StatePath() string { return s.path }
+
+func newInspectionStore(t *testing.T) *inspectionStore {
+	t.Helper()
+	s := &inspectionStore{path: filepath.Join(t.TempDir(), "state.json")}
+	writeFile(t, s.path, "revision")
+	return s
+}
+
 func (s *inspectionStore) Snapshot(context.Context) (model.QueueSnapshot, error) {
 	s.reads++
-	return s.snapshot, s.err
+	snapshot := s.snapshot
+	snapshot.Slots = slices.Clone(snapshot.Slots)
+	return snapshot, s.err
 }
 
 func TestOneInitialSnapshotPerCommand(t *testing.T) {
 	repo := &inspectionRepository{}
-	state := &inspectionStore{}
+	state := newInspectionStore(t)
 	state.snapshot.Jobs = []model.Job{{ID: "done", Sequence: 1, Outcome: model.OutcomeSucceeded}}
-	cli := New(repo, func(string) (ports.Store, error) { return state, nil }, nil,
+	worker := &inspectionWorker{verify: func(int) error { return nil }}
+	cli := New(repo, func(string) (ports.Store, error) { return state, nil }, worker,
 		fakeLogs(func(context.Context, ports.LogLocation, int) ([]byte, error) { return []byte("done"), nil }))
 	for _, mode := range []string{"single", "pool"} {
 		wantChecks := 1
 		if mode == "pool" {
-			state.snapshot.Slots = make([]model.BuilderSlot, model.PoolSize)
+			state.snapshot.Slots = []model.BuilderSlot{{CheckoutVerified: true}, {CheckoutVerified: true}}
 			wantChecks = 0
 		}
 		for _, args := range [][]string{
-			{"status"}, {"status", "--json", "--history-limit", "1"}, {"status", "job-1", "--json"},
+			{"status"}, {"status", "--json"}, {"status", "--json", "--history-limit", "1"}, {"status", "job-1", "--json"},
 			{"doctor", "--json"}, {"logs", "job-1"}, {"wait", "job-1"},
 		} {
 			state.reads, repo.verifications = 0, 0
@@ -76,7 +91,7 @@ func TestInitialSnapshotDiagnostics(t *testing.T) {
 		wantReads, wantChecks int
 	}{
 		{name: "unregistered", code: "unregistered", readErr: ports.ErrUnregistered},
-		{name: "missing", code: "state_missing", stateErr: ports.ErrStateMissing, wantReads: 1, wantChecks: 1},
+		{name: "missing", code: "state_missing", stateErr: ports.ErrStateMissing, wantReads: 2, wantChecks: 1},
 		{name: "corrupt", code: "invalid_state", stateErr: ports.ErrInvalidState, wantReads: 1},
 		{name: "mismatched state", code: "registration_unavailable", stored: changed, wantReads: 1},
 		{name: "changed registration", code: "registration_unavailable", verified: changed, wantReads: 1, wantChecks: 1},

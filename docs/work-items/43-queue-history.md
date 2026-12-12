@@ -22,10 +22,15 @@ Filtering leaves stored history, job references and logs intact.
 
 ## Read behavior
 
-The CLI reuses the initial validated snapshot for command dispatch and
-`doctor`. The store still reads and validates the whole state file. The limit
-reduces the number of job reports built and printed. It leaves worktree
-verification, independent pool slot checks, later wait polls, control
-transactions and pin reconciliation in place.
+The CLI keeps the current state file open across worktree checks without
+holding a queue lock. The store replaces this file on every commit. If the
+file changes during verification or its identity cannot be confirmed, the CLI
+reads the queue again before using the result. Pool checks apply only to the
+same idle slots. Recovery checks the latest queue before activating a worker.
 
-Run the focused checks with `go test ./internal/cli -run 'HistoryLimit|InitialSnapshot'`.
+The store still decodes and validates the whole state file. The limit reduces
+the number of job reports built and printed. Independent slot checks, later
+wait polls, control transactions and pin reconciliation retain their own reads.
+
+Run the focused checks with
+`go test -p 2 ./internal/cli -run 'HistoryLimit|InitialSnapshot|RecoverRechecks'`.
