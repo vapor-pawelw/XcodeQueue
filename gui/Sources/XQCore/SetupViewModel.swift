@@ -132,11 +132,17 @@ public final class SetupViewModel {
             // install a second copy in the other scope.
             selectedClients.subtract(outcomes.compactMap { $1.isSuccess ? $0 : nil })
             outcomes = [:]
+            migrations = [:]
             if !adjustedClients { selectedClients = suggestedClients }
-            selectedClients = selectedClients.filter { !installedForAccount($0) }
+            selectedClients = selectedClients.filter { !installedForAccount($0) && migration(for: $0) == nil }
         }
     }
-    public var agentSelection: AgentSelection { AgentSelection(scope: agentScope, clients: selectedClients) }
+    // A detection or an earlier install choice can never opt into removing
+    // project files. Each move requires its own selection and reviewed token.
+    private var migrations: [AgentClient: String] = [:]
+    public var agentSelection: AgentSelection {
+        AgentSelection(scope: agentScope, clients: selectedClients.union(migrations.keys), migrations: migrations)
+    }
     private var accountFiles: AgentFileReport?
     private var accountCheckFailed = false
     public private(set) var checkingAgents = false
@@ -276,13 +282,21 @@ public final class SetupViewModel {
     public func redetectClients() {
         detected = locator.detectClients()
         adjustedClients = false
+        migrations = [:]
         selectedClients = suggestedClients
+    }
+
+    public func prepareIntegrationReview() {
+        adjustedClients = true
+        selectedClients = []
+        migrations = [:]
+        installTerminalCommand = false
     }
 
     public func detection(for client: AgentClient) -> DetectedClient? { detected.first { $0.client == client } }
 
     public func selectClient(_ client: AgentClient, selected: Bool) {
-        guard !isConfirming, !selected || !installedForAccount(client) else { return }
+        guard !isConfirming, !selected || (!installedForAccount(client) && migration(for: client) == nil) else { return }
         adjustedClients = true
         if selected { selectedClients.insert(client) } else { selectedClients.remove(client) }
     }
@@ -293,6 +307,28 @@ public final class SetupViewModel {
 
     public func installedForAccount(_ client: AgentClient) -> Bool {
         agentScope == .account && accountFiles(for: client)?.state == .installed
+    }
+
+    public func migration(for client: AgentClient) -> WorktreeAgentFiles? {
+        guard agentScope == .account, let files = accountFiles(for: client),
+              files.state != .unavailable, files.state != .conflict,
+              let local = files.worktree, local.canMigrate else { return nil }
+        return local
+    }
+
+    public func isMoving(_ client: AgentClient) -> Bool { migrations[client] != nil }
+
+    public var needsWorktreeInspection: Bool {
+        agentScope == .account && !checkingAgents && localIntegrations.contains {
+            accountFiles(for: $0)?.worktree == nil
+        }
+    }
+
+    public func selectMigration(_ client: AgentClient, selected: Bool) {
+        guard !isConfirming, !checkingAgents, let token = migration(for: client)?.previewToken else { return }
+        adjustedClients = true
+        selectedClients.remove(client)
+        migrations[client] = selected ? token : nil
     }
 
     private var suggestedClients: Set<AgentClient> {
@@ -308,6 +344,12 @@ public final class SetupViewModel {
     }
 
     public func integrationHint(for client: AgentClient) -> String? {
+        if migration(for: client) != nil {
+            return installedForAccount(client) ? "Remove project copy" : "Move to account"
+        }
+        if agentScope == .account, accountFiles(for: client)?.worktree?.detail != nil {
+            return "Review project files"
+        }
         if localIntegrations.contains(client) && accountFiles(for: client)?.state == .installed {
             return "In both locations"
         }
@@ -339,16 +381,13 @@ public final class SetupViewModel {
         let canInspect = cliSource == .bundled || root != nil
         var files: AgentFileReport?
         if !Task.isCancelled, canInspect {
-            if let result = try? await runnerFactory().run(
-                executable: URL(fileURLWithPath: original.cliPath, isDirectory: false), arguments: ["agents", "--json"],
-                workingDirectory: URL(fileURLWithPath: locator.home, isDirectory: true), timeout: 5
-            ) {
-                files = try? AgentFileReport.decode(result)
-            }
+            files = await AgentFileReport.inspect(executable: original.cliPath, home: locator.home, root: root,
+                                                  local: local, runner: runnerFactory())
         }
         guard !Task.isCancelled, agentInspection == token, settings == original, !isConfirming else { return }
-        localIntegrations = local
+        localIntegrations = local.union(files?.clients.compactMap { $0.worktree == nil ? nil : $0.target } ?? [])
         accountFiles = files
+        migrations = migrations.filter { migration(for: $0.key)?.previewToken == $0.value }
         accountCheckFailed = canInspect && files == nil
         if !adjustedClients && selectedClients == currentSelection && !hasRun {
             // A late inspection may remove redundant work on Review, never
@@ -356,13 +395,15 @@ public final class SetupViewModel {
             if page == .choose { selectedClients = suggestedClients }
             else { selectedClients.formIntersection(suggestedClients) }
         }
-        selectedClients = selectedClients.filter { !installedForAccount($0) }
+        selectedClients = selectedClients.filter { !installedForAccount($0) && migration(for: $0) == nil }
     }
 
     private func targetChanged() {
         agentInspection = UUID()
         checkingAgents = false
         localIntegrations = []
+        accountFiles?.clearWorktree()
+        migrations = [:]
         operation = UUID()
         activity = nil
         isConfirming = false
@@ -471,6 +512,17 @@ public final class SetupViewModel {
         let root = scope?.root ?? repositoryPath
         if let builderAction { actions.append(builderAction) }
         for client in pendingClients {
+            if isMoving(client), let local = migration(for: client) {
+                let ready = installedForAccount(client)
+                let title = ready ? "Remove the \(client.displayName) project copy" : "Move \(client.displayName) to my account"
+                var details = [ready ? "Verify the existing account integration." : "Install and verify the account skill, hook and shared xq."]
+                for path in local.paths ?? [] { details.append("Back up and remove \(path)") }
+                if let path = local.config { details.append("Back up and remove only the XcodeQueue hook in \(path)") }
+                let destinations = (accountFiles(for: client)?.paths ?? []) + [accountFiles?.helper].compactMap { $0 }
+                    + ["~/.local/share/xcodequeue/agents/installed.json"]
+                actions.append(PlannedAction(kind: .agent(client), title: title, details: details, files: destinations))
+                continue
+            }
             let details: [String]
             switch agentScope {
             case .account:
@@ -490,13 +542,19 @@ public final class SetupViewModel {
     }
 
     private var pendingClients: [AgentClient] {
-        AgentClient.allCases.filter { selectedClients.contains($0) && !installedForAccount($0) && outcomes[$0]?.isSuccess != true }
+        AgentClient.allCases.filter {
+            (isMoving($0) || (selectedClients.contains($0) && !installedForAccount($0))) && outcomes[$0]?.isSuccess != true
+        }
     }
 
     /// Reasons something chosen will not happen (for example an existing file).
     public var plannedNotes: [String] {
         var notes = installTerminalCommand ? terminalPlan.notes : []
+        if pendingClients.contains(where: isMoving) {
+            notes.append("Backups go in ~/.local/share/xcodequeue/agents/backups/. Changes to tracked files will appear in Git.")
+        }
         for client in pendingClients {
+            if isMoving(client) { continue }
             let files = accountFiles(for: client)
             if agentScope == .account, let detail = files?.detail {
                 notes.append("\(client.displayName) — \(detail)")
@@ -512,7 +570,7 @@ public final class SetupViewModel {
     /// command and one result per client so conflicts stay independent.
     public var reviewActions: [PlannedAction] {
         let actions = plannedActions
-        let agents = actions.filter { if case .agent = $0.kind { true } else { false } }
+        let agents = actions.filter { if case .agent(let client) = $0.kind { !isMoving(client) } else { false } }
         guard let first = agents.first else { return actions }
         let names = agents.map(\.title).joined(separator: ", ")
         var details = [names]
@@ -534,14 +592,14 @@ public final class SetupViewModel {
                                   title: agentScope == .account ? "Install skills and hooks for my account" : "Install skills and hooks in this worktree",
                                   details: details, files: files)
         return actions.compactMap { action in
-            guard case .agent = action.kind else { return action }
+            guard case .agent(let client) = action.kind, !isMoving(client) else { return action }
             return action.id == first.id ? group : nil
         }
     }
 
     public var canConfirm: Bool {
         canRunCLI && scope != nil && !isBusy && registrationIsKnown && builderRefusal == nil
-            && (!checkingAgents || selectedClients.isEmpty) && !plannedActions.isEmpty
+            && (!checkingAgents || agentSelection.clients.isEmpty) && !plannedActions.isEmpty
     }
 
     /// The queue was read, so the plan knows whether a builder is still needed.
@@ -637,7 +695,7 @@ public final class SetupViewModel {
         let selection = agentSelection
         for client in AgentClient.allCases where selection.clients.contains(client) {
             guard request == operation, selection == agentSelection else { return }
-            await runInstall(client, scope: selection.scope, request: request)
+            await runInstall(client, scope: selection.scope, request: request, migration: selection.migrations[client])
         }
     }
 
@@ -646,14 +704,19 @@ public final class SetupViewModel {
         await runInstall(client, scope: agentScope, request: operation)
     }
 
-    private func runInstall(_ target: AgentClient, scope: AgentInstallScope, request: UUID) async {
+    private func runInstall(_ target: AgentClient, scope: AgentInstallScope, request: UUID, migration token: String? = nil) async {
         guard targetIsCurrent(request), scope == agentScope else { return }
         activity = .installing(target)
-        let outcome: InstallOutcome
+        var outcome: InstallOutcome
         do {
-            outcome = try await client().install(target, scope: scope)
+            if let token {
+                outcome = try await client().migrate(target, token: token)
+            } else {
+                outcome = try await client().install(target, scope: scope)
+            }
         } catch {
             outcome = .notRun(target, scope: scope, message: (error as? XQError)?.errorDescription ?? error.localizedDescription)
+            if let token { outcome.arguments = XQSetupCommand.migrate(target, token: token).arguments }
         }
         guard targetIsCurrent(request) else { return }
         activity = nil
@@ -662,7 +725,9 @@ public final class SetupViewModel {
         if outcome.isSuccess {
             switch scope {
             case .worktree: localIntegrations.insert(target)
-            case .account: accountFiles?.markInstalled(target)
+            case .account:
+                accountFiles?.markInstalled(target, migrated: token != nil)
+                if token != nil { localIntegrations.remove(target) }
             }
         }
     }
@@ -711,7 +776,8 @@ public final class SetupViewModel {
             }
             switch action.kind {
             case .queue: break
-            case .agent(let client): await runInstall(client, scope: agents.scope, request: request)
+            case .agent(let client):
+                await runInstall(client, scope: agents.scope, request: request, migration: agents.migrations[client])
             case .terminal:
                 guard targetIsCurrent(request) else { return }
                 activity = .settingUpTerminal
@@ -723,6 +789,7 @@ public final class SetupViewModel {
         }
         guard request == operation else { return }
         hasRun = true
+        if !poolRefused { migrations = [:] }
         refreshTerminalStatus()
         await readQueue(request)
         guard request == operation else { return }

@@ -127,6 +127,109 @@ private struct RealRepo {
         #expect(!repo.exists(".agents", in: repo.home) && !repo.exists(".agents", in: repo.linked))
     }
 
+    @Test func accountReviewMovesOnlyExplicitChoicesAndRemovesAnExistingDuplicate() async throws {
+        let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
+        let source = model(repo, worktree: repo.linked)
+        source.agentScope = .worktree
+        source.selectedClients = Set(AgentClient.allCases)
+        await source.installSelected()
+        #expect(source.finishedOutcomes.allSatisfy { $0.isSuccess })
+        let account = model(repo, worktree: repo.main)
+        await account.install(.opencode)
+        #expect(account.outcomes[.opencode]?.isSuccess == true)
+        #expect(await AgentClient.worktreeClients(at: repo.main.path).isEmpty)
+        #expect(await AgentClient.worktreeClients(at: repo.linked.path) == AgentClient.allCases)
+        let setup = model(repo, worktree: repo.linked)
+        setup.prepareIntegrationReview()
+        await setup.inspectAgents()
+        await setup.checkQueue()
+        #expect(setup.installedForAccount(.opencode))
+        #expect(setup.integrationHint(for: .opencode) == "Remove project copy")
+        #expect(!setup.needsWorktreeInspection)
+        #expect(setup.integrationHint(for: .codex) == "Move to account")
+        #expect(setup.agentSelection.clients.isEmpty && !setup.installTerminalCommand)
+        setup.selectMigration(.opencode, selected: true)
+        setup.selectMigration(.codex, selected: true)
+        setup.goForward()
+        let actions = setup.reviewActions
+        #expect(actions.count == 3)
+        #expect(actions.contains { $0.details.contains("Back up and remove .opencode/plugins/xcodequeue.js") })
+        #expect(actions.contains { $0.details.contains("Back up and remove only the XcodeQueue hook in .codex/hooks.json") })
+        #expect(!setup.plannedNotes.contains { $0.contains("twice") })
+        #expect(setup.plannedNotes.filter { $0.contains("backups/") }.count == 1)
+        #expect(repo.exists(".opencode/plugins/xcodequeue.js", in: repo.linked))
+        #expect(!repo.exists(".codex/hooks.json", in: repo.home))
+        let reviewed = setup.agentSelection
+        setup.selectMigration(.codex, selected: false)
+        await setup.confirm(reviewedAgents: reviewed)
+        #expect(!setup.hasRun && setup.reviewNotice != nil)
+        #expect(repo.exists(".opencode/plugins/xcodequeue.js", in: repo.linked))
+        #expect(!repo.exists(".local/state/xcodequeue", in: repo.home))
+        setup.selectMigration(.codex, selected: true)
+        await setup.confirm(reviewedAgents: setup.agentSelection)
+        #expect(setup.finishedOutcomes.map(\.client) == [.codex, .opencode])
+        for outcome in setup.finishedOutcomes {
+            #expect(outcome.isSuccess && outcome.isMigration && !outcome.changedNothing, "\(outcome.stderr)")
+            #expect(outcome.backupPath?.hasPrefix("~/.local/share/xcodequeue/agents/backups/") == true)
+        }
+        #expect(repo.exists(".codex/hooks.json", in: repo.home))
+        #expect(repo.exists(".config/opencode/plugins/xcodequeue.js", in: repo.home))
+        #expect(!repo.exists(".opencode/plugins/xcodequeue.js", in: repo.linked))
+        #expect(!repo.exists(".codex/hooks/xcodequeue-pre-command.py", in: repo.linked))
+        #expect(repo.exists(".claude/hooks/xcodequeue-pre-command.sh", in: repo.linked))
+        #expect(!repo.exists(".claude", in: repo.home))
+        #expect(!repo.exists(".local/bin/xq", in: repo.home))
+        #expect(setup.plannedActions.isEmpty)
+        #expect(await AgentClient.worktreeClients(at: repo.linked.path) == [.claude])
+    }
+
+    @Test func staleWorktreePreviewCannotTurnIntoAPlainAccountInstall() async throws {
+        let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
+        let setup = model(repo, worktree: repo.linked)
+        setup.agentScope = .worktree
+        await setup.install(.opencode)
+        setup.agentScope = .account
+        setup.prepareIntegrationReview()
+        await setup.inspectAgents()
+        await setup.checkQueue()
+        #expect(setup.migration(for: .opencode) != nil)
+        setup.selectMigration(.opencode, selected: true)
+        let plugin = repo.linked.appendingPathComponent(".opencode/plugins/xcodequeue.js")
+        try "edited plugin".write(to: plugin, atomically: true, encoding: .utf8)
+        setup.goForward()
+        await setup.confirm(reviewedAgents: setup.agentSelection)
+        let result = try #require(setup.outcomes[.opencode])
+        #expect(!result.isSuccess && result.isMigration && result.stderr.contains("changed"))
+        #expect(!repo.exists(".config/opencode", in: repo.home))
+        #expect(try String(contentsOf: plugin, encoding: .utf8) == "edited plugin")
+        setup.goBack()
+        await setup.inspectAgents()
+        #expect(setup.migration(for: .opencode) == nil)
+        #expect(setup.accountFiles(for: .opencode)?.worktree?.detail?.contains("custom content") == true)
+        #expect(!setup.isMoving(.opencode) && setup.selectedClients.isEmpty)
+    }
+
+    @Test func changingProjectOrScopeAlwaysDropsApprovalToMove() async throws {
+        let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
+        let setup = model(repo, worktree: repo.linked)
+        setup.agentScope = .worktree
+        await setup.install(.opencode)
+        setup.agentScope = .account
+        await setup.inspectAgents()
+        setup.selectMigration(.opencode, selected: true)
+        #expect(setup.isMoving(.opencode))
+        setup.agentScope = .worktree
+        #expect(setup.agentSelection.clients.isEmpty && !setup.isMoving(.opencode))
+        setup.agentScope = .account
+        setup.selectMigration(.opencode, selected: true)
+        #expect(setup.isMoving(.opencode))
+        setup.repositoryPath = repo.main.path
+        #expect(setup.migration(for: .opencode) == nil && setup.agentSelection.clients.isEmpty)
+        await setup.inspectAgents()
+        #expect(setup.migration(for: .opencode) == nil)
+        #expect(repo.exists(".opencode/plugins/xcodequeue.js", in: repo.linked))
+    }
+
     @Test func installsIdempotentlyIntoTheSelectedLinkedWorktreeOnly() async throws {
         let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
         let setup = model(repo, worktree: repo.linked)

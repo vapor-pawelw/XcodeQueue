@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var recentRepositories: [RecentRepository] = []
     @State private var choosingRepository = false
     @State private var openError: String?
+    @State private var worktreeAgents: [AgentClient] = []
 
     var body: some View {
         let diagnostic = model.diagnosticError.map(QueueDiagnostic.init(error:))
@@ -43,6 +44,14 @@ struct ContentView: View {
         .onChange(of: model.settings.repositoryPath, initial: true) { _, path in
             recentRepositories = RecentRepository.load(current: path)
         }
+        .task(id: model.settings.repositoryPath) {
+            let path = model.settings.repositoryPath
+            worktreeAgents = []
+            guard !path.isEmpty, setupPresentation == nil else { return }
+            let clients = await AgentClient.worktreeClients(at: path)
+            guard !Task.isCancelled, setupPresentation == nil, model.settings.repositoryPath == path else { return }
+            worktreeAgents = clients
+        }
         .alert("Can’t open repository", isPresented: Binding(
             get: { openError != nil }, set: { if !$0 { openError = nil } })
         ) {} message: { Text(openError ?? "") }
@@ -56,7 +65,8 @@ struct ContentView: View {
             }
         }
         .sheet(item: $setupPresentation) { presentation in
-            SetupSheet(settings: model.settings, isFirstRun: presentation.isFirstRun) { applied in
+            SetupSheet(settings: model.settings, isFirstRun: presentation.isFirstRun,
+                       reviewIntegrations: presentation.reviewIntegrations) { applied in
                 // A confirmed setup takes effect at once: remember the choices and
                 // read the queue again while the results are still on screen.
                 OnboardingPreference.markDismissed()
@@ -124,7 +134,11 @@ struct ContentView: View {
 
     @ViewBuilder
     private func notices(_ diagnostic: QueueDiagnostic?) -> some View {
-        if diagnostic != nil || terminal.needsRestore || model.actionError != nil {
+        // A missing or outdated Terminal command is precisely when a project
+        // hook may fail. Its repair must not hide the independent account move.
+        let suggestMove = !worktreeAgents.isEmpty && model.snapshot != nil && diagnostic == nil
+            && model.actionError == nil
+        if diagnostic != nil || terminal.needsRestore || model.actionError != nil || suggestMove {
             VStack(spacing: 6) {
                 if let diagnostic {
                     DiagnosticBanner(
@@ -134,6 +148,21 @@ struct ContentView: View {
                         openSetup: openSetup, refresh: { Task { await model.refresh() } })
                 }
                 if terminal.needsRestore { TerminalBanner(terminal: terminal) }
+                if suggestMove {
+                    let names = worktreeAgents.map(\.displayName).joined(separator: ", ")
+                    Notice(.information, title: "Worktree integration found for \(names)",
+                           message: "An account install works across worktrees without xq on PATH.") {
+                        Button("Review…") {
+                            guard canChooseRepository else { return }
+                            worktreeAgents = []
+                            setupPresentation = SetupPresentation(isFirstRun: false, reviewIntegrations: true)
+                        }
+                        .disabled(!canChooseRepository)
+                        .accessibilityIdentifier("review-worktree-agents")
+                        Button("Not Now") { worktreeAgents = [] }
+                            .accessibilityIdentifier("dismiss-worktree-agents")
+                    }
+                }
                 if let message = model.actionError {
                     Notice(.failure, title: model.actionErrorTitle, details: message,
                            detailsID: "queue-action-details", detailsContext: "queue action failure") {
@@ -149,6 +178,7 @@ struct ContentView: View {
 
     private func openSetup() {
         guard canChooseRepository else { return }
+        worktreeAgents = []
         setupPresentation = SetupPresentation(isFirstRun: false)
     }
 
@@ -385,4 +415,5 @@ struct TerminalBanner: View {
 struct SetupPresentation: Identifiable {
     let id = UUID()
     let isFirstRun: Bool
+    var reviewIntegrations = false
 }

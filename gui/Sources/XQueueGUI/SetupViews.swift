@@ -11,19 +11,22 @@ struct SetupSheet: View {
     @State private var advanced = false
     private let originalSettings: GUISettings
     private let isFirstRun: Bool
+    private let reviewIntegrations: Bool
     /// `settings` is nil when the user leaves without choosing to use them.
     private let finish: (GUISettings?) -> Void
 
     init(
-        settings: GUISettings, isFirstRun: Bool,
+        settings: GUISettings, isFirstRun: Bool, reviewIntegrations: Bool = false,
         applied: @escaping @MainActor (GUISettings) -> Void,
         finish: @escaping (GUISettings?) -> Void
     ) {
         let model = SetupViewModel(settings: settings)
+        if reviewIntegrations { model.prepareIntegrationReview() }
         model.onApplied = applied
         _setup = State(initialValue: model)
         originalSettings = settings
         self.isFirstRun = isFirstRun
+        self.reviewIntegrations = reviewIntegrations
         self.finish = finish
     }
 
@@ -50,6 +53,11 @@ struct SetupSheet: View {
         .task(id: setup.settings) {
             await setup.inspectAgents(debounce: true)
         }
+        .onChange(of: setup.page) { _, page in
+            if page == .choose && setup.hasRun {
+                Task { await setup.inspectAgents() }
+            }
+        }
         // Reading the queue is safe, so the review always knows whether a builder is still needed.
         .task(id: setup.settings) {
             guard setup.scope != nil, setup.canRunCLI else { return }
@@ -60,7 +68,11 @@ struct SetupSheet: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if setup.page == .choose {
+            if setup.page == .choose && reviewIntegrations {
+                Text("Review agent integrations").font(.title2.bold())
+                Text("Select the integrations you want to change, then review the files on the next page.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if setup.page == .choose {
                 Text(isFirstRun ? "Welcome to XcodeQueue" : "Set up XcodeQueue").font(.title2.bold())
                 Text("Choose a repository for your build queue.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -321,9 +333,28 @@ private struct AgentChoices: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    Text(setup.agentScope.explanation)
+                    let canMove = AgentClient.allCases.contains { setup.migration(for: $0) != nil }
+                    Text(canMove
+                         ? "Account integrations work across worktrees without xq on PATH. Moving one backs up its project copy first."
+                         : setup.agentScope.explanation)
                         .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("setup-agent-explanation")
+                    if setup.agentScope == .account {
+                        if setup.needsWorktreeInspection {
+                            Label("This xq couldn’t review the project files. Choose the bundled xq in Advanced or update your custom xq.",
+                                  systemImage: "info.circle")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("setup-review-unavailable")
+                        }
+                        ForEach(AgentClient.allCases) { client in
+                            if let detail = setup.accountFiles(for: client)?.worktree?.detail {
+                                Label("\(client.displayName) · \(detail)", systemImage: "info.circle")
+                                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                    .accessibilityIdentifier("setup-review-\(client.rawValue)")
+                            }
+                        }
+                    }
                 }
                 .padding(4)
             }
@@ -331,7 +362,22 @@ private struct AgentChoices: View {
     }
 
     @ViewBuilder private func choice(_ client: AgentClient) -> some View {
-        if setup.installedForAccount(client) {
+        if setup.migration(for: client) != nil {
+            Toggle(isOn: Binding(
+                get: { setup.isMoving(client) },
+                set: { setup.selectMigration(client, selected: $0) }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(client.displayName)
+                    Text(setup.integrationHint(for: client) ?? "Move to account")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.checkbox)
+            .disabled(setup.checkingAgents)
+            .accessibilityIdentifier("setup-migrate-\(client.rawValue)")
+            .help("Verify the account integration, then back up and remove only the reviewed XcodeQueue files and hook in this worktree.")
+        } else if setup.installedForAccount(client) {
             Label {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(client.displayName)
@@ -435,7 +481,7 @@ private struct ReviewPage: View {
                                             }.frame(maxWidth: .infinity, alignment: .leading)
                                         }
                                         .font(.caption).padding(.leading, 26)
-                                        .accessibilityIdentifier("setup-agent-files")
+                                        .accessibilityIdentifier(filesID(for: action))
                                     }
                                 }
                             }
@@ -459,6 +505,13 @@ private struct ReviewPage: View {
             }
             .padding()
         }
+    }
+
+    private func filesID(for action: PlannedAction) -> String {
+        if case .agent(let client) = action.kind, setup.isMoving(client) {
+            return "setup-migration-files-\(client.rawValue)"
+        }
+        return "setup-agent-files"
     }
 
     private func icon(for kind: PlannedAction.Kind) -> String {
@@ -588,13 +641,20 @@ private struct OutcomeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             switch outcome.state {
+            case .succeeded where outcome.isMigration:
+                Label("Using the account integration. Worktree copy removed.", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
             case .succeeded:
                 Label(outcome.changedNothing ? "Already installed. Nothing changed." : "Installed.",
                       systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             case .conflict:
                 Label("Conflict. Existing files were preserved.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             case .failed:
-                if outcome.exitCode == 2, outcome.arguments.contains("--global") {
+                if outcome.isMigration {
+                    Label("Couldn’t complete the move. Go back to review the current files.", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(outcome.stderr).font(.caption).textSelection(.enabled)
+                } else if outcome.exitCode == 2, outcome.arguments.contains("--global") {
                     Label("This xq could not install for your account. Choose the bundled xq in Advanced or update your custom xq.",
                           systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 } else {
@@ -602,6 +662,10 @@ private struct OutcomeView: View {
                 }
             case .notRun(let message):
                 Label(message, systemImage: "xmark.octagon.fill").foregroundStyle(.red).textSelection(.enabled)
+            }
+            if let backup = outcome.backupPath {
+                Text("Backup · \(backup)").font(.caption.monospaced()).textSelection(.enabled)
+                    .accessibilityIdentifier("setup-backup-\(outcome.client.rawValue)")
             }
             ForEach(outcome.conflicts, id: \.path) { conflict in
                 VStack(alignment: .leading, spacing: 2) {

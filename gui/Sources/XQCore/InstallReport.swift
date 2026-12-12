@@ -34,7 +34,12 @@ public struct InstallOutcome: Equatable, Sendable {
     public var repositoryInstructions: String?
 
     public var isSuccess: Bool { state == .succeeded }
-    public var changedNothing: Bool { isSuccess && changed.isEmpty }
+    public var isMigration: Bool { arguments.contains("--migrate-worktree") }
+    public var backupPath: String? {
+        guard isMigration, let line = stdout.split(separator: "\n").first(where: { $0.hasPrefix("Backup ") }) else { return nil }
+        return String(line.dropFirst("Backup ".count))
+    }
+    public var changedNothing: Bool { isSuccess && changed.isEmpty && !isMigration }
 
     public static func notRun(_ client: AgentClient, scope: AgentInstallScope = .worktree, message: String) -> InstallOutcome {
         InstallOutcome(

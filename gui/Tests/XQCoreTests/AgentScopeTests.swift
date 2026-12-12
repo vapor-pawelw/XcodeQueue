@@ -48,6 +48,7 @@ import Testing
         await setup.inspectAgents()
         await setup.checkQueue()
         #expect(setup.selectedClients.isEmpty && setup.integrationHint(for: .codex) == "In worktree")
+        #expect(setup.needsWorktreeInspection && setup.migration(for: .codex) == nil)
         setup.selectClient(.codex, selected: true)
         #expect(setup.plannedNotes.contains { $0.contains("twice") })
         await setup.confirm()

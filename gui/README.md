@@ -123,6 +123,19 @@ On **Choose**, select the repository or task worktree and any agent integrations
 **My account** is the default. One installation works in every checkout on this
 account, including worktrees created later. **This worktree** adds files only to
 the selected checkout. **Use xq in Terminal** is independent of account setup.
+
+If the queue shows **Worktree integration found**, choose **Review…** to
+open setup without preselecting any installations. Under **My account**,
+choose **Move to account** for each integration you want to move. Choose
+**Remove project copy** when the account files already match. **Not Now**
+dismisses the suggestion. Open **More → Set Up Queue and Agents…** to revisit it.
+
+**Review** lists the project files, any shared settings entry, and the account
+destinations. **Set Up** saves a private backup, verifies the account installation
+and removes only the approved project copy. The result shows the backup path.
+Restart the client and complete its trust steps. A customized integration needs
+manual review. See [migration and recovery](../docs/validation/agent-routing.md#move-a-project-integration).
+
 **Advanced** offers a custom `xq` and the
 builder choice. New queues default to one dedicated builder. A main-worktree
 builder switches the main checkout. Two dedicated builders use extra disk for
@@ -147,7 +160,8 @@ the condition. Refresh and review the current queue before trying again.
 On **Review**, check the queue, selected agents, installation scope and Terminal
 changes. Expand **Integration files** to see account paths. Setup reads the queue
 with `xq status --json`. Only **Set Up** applies changes. Each chosen client
-gets a separate `xq install <client> --global` or `xq install <client>` call. Opening,
+gets a separate `xq install <client> --global` or `xq install <client>` call.
+An approved move adds `--migrate-worktree TOKEN` to the account install. Opening,
 skipping, choosing, paging and swiping never register, install or edit a file. A
 run reports each step independently (builder, each client with its conflicts and
 trust steps, the Terminal command), then re-reads the queue and the Terminal
@@ -226,12 +240,13 @@ Terminal copy disappears.
 - Claude Code, Codex CLI and OpenCode are detected by file presence in PATH
   (absolute entries only) and conventional home, Homebrew and `/usr` locations.
   Detection never runs the agent executables. Setup asks the selected `xq` for
-  a read-only comparison with `xq agents --json`. **Installed** means the
+  a read-only comparison with `xq agents --json` and adds `--worktree` for
+  detected project files or hook settings. **Installed** means the
   files match. The client decides whether to trust and load them.
 - Detected clients are suggested when they need installation. Clients already
   configured in the other scope stay unchecked. A second installation can
-  cause two hooks to run. Setup warns before confirmation and preserves
-  existing files in the other scope.
+  cause two hooks to run. Only an explicitly selected move removes a
+  project integration. Changing the folder, CLI or scope clears approval.
 - An agent checks `xq -C DIR route --json` for its actual build directory.
   Switching projects in the app leaves that decision unchanged. See
   [agent routing and verification](../docs/validation/agent-routing.md).

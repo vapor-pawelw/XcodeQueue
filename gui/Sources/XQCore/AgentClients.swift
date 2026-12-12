@@ -32,6 +32,15 @@ public enum AgentClient: String, CaseIterable, Decodable, Identifiable, Sendable
         })
     }
 
+    /// Show a single, passive prompt on opening a queue. Only the CLI's
+    /// inspection in Set Up can authorize a migration of these files.
+    public static func worktreeClients(at path: String) async -> [AgentClient] {
+        await Task.detached {
+            let files = localIntegrations(at: WorktreeScope.resolve(path)?.root)
+            return allCases.filter(files.contains)
+        }.value
+    }
+
     /// Locations beyond PATH where each client's installer or package manager
     /// commonly places it, relative to the home folder.
     var conventionalHomeDirectories: [String] {
@@ -64,6 +73,20 @@ public enum AgentInstallScope: String, CaseIterable, Sendable {
 public struct AgentSelection: Equatable, Sendable {
     public let scope: AgentInstallScope
     public let clients: Set<AgentClient>
+    public let migrations: [AgentClient: String]
+}
+
+public struct WorktreeAgentFiles: Decodable, Equatable, Sendable {
+    public let paths: [String]?
+    public let config: String?
+    public let detail: String?
+    let previewToken: String?
+
+    var canMigrate: Bool {
+        guard detail == nil, paths?.isEmpty == false || config != nil,
+              let previewToken, previewToken.utf8.count == 64 else { return false }
+        return previewToken.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
 }
 
 /// File presence is separate from the client's runtime trust decision.
@@ -73,16 +96,47 @@ public struct AgentFiles: Decodable, Equatable, Sendable {
     public let state: State
     public let paths: [String]?
     public let detail: String?
+    public fileprivate(set) var worktree: WorktreeAgentFiles?
 }
 
 struct AgentFileReport: Decodable, Sendable {
     let schemaVersion: Int
     let helper: String
+    let worktreeRoot: String?
     private(set) var clients: [AgentFiles]
 
-    mutating func markInstalled(_ client: AgentClient) {
+    mutating func clearWorktree() {
+        for index in clients.indices { clients[index].worktree = nil }
+    }
+
+    mutating func markInstalled(_ client: AgentClient, migrated: Bool) {
         guard let index = clients.firstIndex(where: { $0.target == client }) else { return }
-        clients[index] = AgentFiles(target: client, state: .installed, paths: clients[index].paths, detail: nil)
+        clients[index] = AgentFiles(target: client, state: .installed, paths: clients[index].paths,
+                                    detail: nil, worktree: migrated ? nil : clients[index].worktree)
+    }
+
+    /// Older CLIs only support account inspection. Keep their response useful
+    /// for the ordinary install flow, without ever inventing migration tokens.
+    static func inspect(executable: String, home: String, root: String?, local: Set<AgentClient>,
+                        runner: any CommandRunning) async -> Self? {
+        let binary = URL(fileURLWithPath: executable, isDirectory: false)
+        func read(in directory: String, worktree: Bool) async -> Self? {
+            guard !Task.isCancelled,
+                  let result = try? await runner.run(
+                      executable: binary, arguments: worktree ? ["agents", "--worktree", "--json"] : ["agents", "--json"],
+                      workingDirectory: URL(fileURLWithPath: directory, isDirectory: true), timeout: 5)
+            else { return nil }
+            return try? decode(result)
+        }
+        if let root, !local.isEmpty || ["/.claude/settings.json", "/.codex/hooks.json"].contains(where: {
+            FileManager.default.fileExists(atPath: root + $0)
+        }), let files = await read(in: root, worktree: true), let reported = files.worktreeRoot,
+           URL(fileURLWithPath: reported, isDirectory: true).standardizedFileURL.path == root {
+            return files
+        }
+        var files = await read(in: home, worktree: false)
+        files?.clearWorktree()
+        return files
     }
 
     static func decode(_ result: CommandResult) throws -> Self {

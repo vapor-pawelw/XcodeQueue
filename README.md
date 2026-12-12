@@ -288,8 +288,32 @@ and [how to check or remove an integration](docs/validation/agent-routing.md).
 
 For project files instead, choose **This worktree** or run `xq install codex`
 in that checkout. This older mode needs `xq` on the hook PATH. A different
-worktree may need its own files. Existing local installations stay in place.
-Review them before enabling both scopes, since two hooks can run for one call.
+worktree may need its own files.
+
+### Move an existing project hook to your account
+
+If OpenCode reports `XcodeQueue hook error: cannot run xq` even for
+`git status`, it may be loading an older project plugin. Open that worktree
+in the updated app. Click **Review…** or open **More → Set Up Queue and Agents…**.
+Under **My account**,
+select **Move to account** for OpenCode. If the account files already match,
+choose **Remove project copy**. Click **Continue**, review the paths, click
+**Set Up**, then restart OpenCode.
+
+You can also review the changes from the affected checkout in Terminal.
+Use the token printed for the client you want to move.
+
+```sh
+xq agents --worktree
+xq install --global opencode --migrate-worktree TOKEN
+```
+
+The move backs up the selected XcodeQueue files, verifies the account
+installation, then removes only the reviewed project integration. Tracked
+changes appear in Git. Other worktrees keep their own project files. A plain
+`xq install --global` leaves every project copy in place, so both hooks may
+run. See [migration and recovery](docs/validation/agent-routing.md#move-a-project-integration)
+for backup paths and how to proceed without `xq` on PATH.
 
 ## State, logs, and cleanup
 

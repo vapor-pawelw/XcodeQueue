@@ -78,13 +78,61 @@ environment as your agent to inspect the actual paths.
 1. Restart the client. Review the Codex or Claude Code entry in `/hooks` and
    complete any required trust step. For OpenCode, review the plugin before
    restarting. A client can discover a skill while its hook still awaits review.
-2. Check for older project hooks. If the project already supplies one, enable
-   one scope per client to avoid duplicate calls. **This worktree** retains
-   the previous project-specific installation and requires `xq` on PATH.
+2. Check for older project hooks with `xq agents --worktree`. Use one scope
+   per client to avoid duplicate calls. **This worktree** keeps the
+   project-specific installation and requires `xq` on the hook PATH.
 3. After an upgrade, check `xq agents` with the new binary. `update` means
    some existing files need attention. Repeat the account install to update
    files that still match the install record. Investigate `conflict` or
    `unavailable` before retrying. Existing user edits are preserved.
+
+## Move a project integration
+
+Open the affected worktree in the updated app. Choose **Review…** or
+**More → Set Up Queue and Agents…**, then **My account**. Select **Move to account** for the
+affected client, or **Remove project copy** if the account files already
+match. Click **Continue** to review each path, then **Set Up** to apply.
+The Terminal switch is independent of this move.
+
+Alternatively, in Terminal, change to that worktree and run the updated
+helper directly if the shell cannot find `xq`. Adjust the app path if needed.
+
+```sh
+XQ="/Applications/XcodeQueue.app/Contents/Helpers/xq"
+"$XQ" agents --worktree
+```
+
+Read the preview and replace `TOKEN` with the value shown for OpenCode.
+For Claude Code or Codex, use the corresponding client and its own token.
+
+```sh
+"$XQ" install --global opencode --migrate-worktree TOKEN
+"$XQ" agents --worktree
+```
+
+The preview works before queue registration. It never runs a client or hook.
+The move affects only the reviewed checkout. A token expires if a project
+file changes. **Remove project copy** requires the account integration to
+remain installed. If it disappears, review a new plan before reinstalling.
+A customized file, symlink, conflicting account installation
+or ambiguous hook needs manual review. A normal `install --global` never
+removes a project hook.
+
+The installer first saves a private backup under
+`~/.local/share/xcodequeue/agents/backups/`. It verifies the account files
+before removing the local plugin, skill or hook script. For shared JSON
+settings it saves the matching hook group in `PreToolUse.json` and removes
+only that group. Tracked file changes appear in Git. Other worktrees can
+still contain project copies, so check those separately. A checkout that
+restores a tracked plugin can bring the old hook back.
+
+If a move stops partway through, rerun the preview and check the reported
+backup directory. Each saved file keeps its worktree-relative path.
+To restore a local integration, disable its account hook first, restore
+the desired files and insert any saved group into `hooks.PreToolUse` only
+if absent. Preserve the rest of the settings. Restart the client and
+complete its trust steps. For OpenCode, verify `git status` and check
+`xq -C DIR route --json` for the intended build directory.
 
 ## Disable or remove
 

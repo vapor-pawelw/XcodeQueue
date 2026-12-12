@@ -13,6 +13,8 @@
 #     the same xq and it runs, even though /etc/zprofile's path_helper and a
 #     Homebrew-style .zprofile line put a disposable prefix with an older xq first,
 #   - repeating setup changes nothing, and a separate local install stays local,
+#   - a project-only hook and a duplicate can be moved after review, leaving
+#     backups and the other worktree intact,
 #   - deleting the Terminal copy leaves the GUI working, and the explicit restore
 #     action brings it back,
 #   - a stale saved custom path falls back to the bundled xq, and so does a
@@ -249,8 +251,43 @@ ax setup-done click >/dev/null
 wait_for "the sheet to close" setup-repository exists notfound 40
 echo "ok: explicit worktree setup is limited to the chosen checkout"
 
-# --- the Terminal copy disappears: GUI keeps working, restore is explicit ---------------
+# --- review and move both a project-only install and a duplicate ------------------------
+stop_gui
+cleanenv "$helper" -C "$task" install opencode >"$work/project-install"
+before_move=$(hash_tree "$task")
 rm -f "$installed"
+launch_gui
+wait_for "Terminal copy missing" terminal-restore exists yes 60
+wait_for "worktree integration notice" review-worktree-agents enabled true 60
+ax dismiss-worktree-agents click >/dev/null
+wait_for "dismissed worktree notice" review-worktree-agents exists notfound 40
+[ "$(hash_tree "$task")" = "$before_move" ] && [ ! -e "$home/.codex" ] || fail "dismissal changed an integration"
+stop_gui
+launch_gui
+wait_for "worktree integration notice on next launch" review-worktree-agents enabled true 60
+ax review-worktree-agents click >/dev/null
+wait_for "Codex migration choice" setup-migrate-codex enabled true 60
+wait_for "duplicate OpenCode choice" setup-migrate-opencode enabled true 60
+[ "$(ax setup-migrate-codex value)" = 0 ] && [ "$(ax setup-migrate-opencode value)" = 0 ] || fail "migration was preselected"
+set_toggle setup-migrate-codex 1
+set_toggle setup-migrate-opencode 1
+ax setup-continue click >/dev/null
+wait_for "migration review" setup-confirm enabled true 60
+[ "$(hash_tree "$task")" = "$before_move" ] && [ ! -e "$home/.codex" ] || fail "migration changed files during review"
+ax setup-confirm click >/dev/null
+wait_for "migration results" setup-done exists yes 120
+wait_for "Codex backup" setup-backup-codex exists yes 40
+wait_for "OpenCode backup" setup-backup-opencode exists yes 40
+[ -f "$home/.codex/hooks.json" ] && [ ! -e "$task/.codex/hooks/xcodequeue-pre-command.py" ] || fail "Codex migration failed"
+[ ! -e "$task/.opencode/plugins/xcodequeue.js" ] && [ -f "$home/.config/opencode/plugins/xcodequeue.js" ] || fail "OpenCode migration failed"
+[ ! -e "$main/.opencode" ] && [ ! -e "$main/.codex" ] || fail "migration affected another worktree"
+[ ! -e "$installed" ] || fail "moving an agent integration also installed the Terminal command"
+cmp -s "$agent_xq" "$helper" || fail "account helper changed while moving the integration"
+ax setup-done click >/dev/null
+wait_for "migration sheet to close" setup-repository exists notfound 40
+echo "ok: reviewed account migration retired both project hooks and showed backups"
+
+# --- without a Terminal copy the GUI keeps working, restore is explicit ----------------
 sleep 3
 gui_reads_bundled_queue "queue status after deleting the Terminal copy"
 kill -0 "$gui_pid" 2>/dev/null || fail "GUI exited"

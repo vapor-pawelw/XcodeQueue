@@ -33,6 +33,7 @@ public enum BuilderInitialization: Equatable, Sendable {
 public enum XQSetupCommand: Equatable, Sendable {
     case initialize(BuilderInitialization)
     case install(AgentClient, scope: AgentInstallScope = .worktree)
+    case migrate(AgentClient, token: String)
 
     /// The argv after the executable path. One install target per call; the
     /// GUI never passes `all`, so one client's conflict cannot hide another.
@@ -44,6 +45,7 @@ public enum XQSetupCommand: Equatable, Sendable {
         case .initialize(.upgradeToPool): ["init", "--builder-pool", "--if-paused-single"]
         case .install(let client, .worktree): ["install", client.installTarget]
         case .install(let client, .account): ["install", client.installTarget, "--global"]
+        case .migrate(let client, let token): ["install", client.installTarget, "--global", "--migrate-worktree", token]
         }
     }
 
@@ -51,7 +53,7 @@ public enum XQSetupCommand: Equatable, Sendable {
     var timeout: TimeInterval {
         switch self {
         case .initialize: 120
-        case .install: 30
+        case .install, .migrate: 30
         }
     }
 }
@@ -76,6 +78,15 @@ extension XQClient {
         return InstallOutcome.parse(
             client: client, scope: scope, exitCode: result.exitCode,
             stdout: result.stdoutString, stderr: result.stderrString)
+    }
+
+    func migrate(_ client: AgentClient, token: String) async throws -> InstallOutcome {
+        let command = XQSetupCommand.migrate(client, token: token)
+        let result = try await runSetup(command)
+        var outcome = InstallOutcome.parse(client: client, scope: .account, exitCode: result.exitCode,
+                                           stdout: result.stdoutString, stderr: result.stderrString)
+        outcome.arguments = command.arguments
+        return outcome
     }
 
     private func runSetup(_ command: XQSetupCommand) async throws -> CommandResult {
