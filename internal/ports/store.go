@@ -77,18 +77,18 @@ type Store interface {
 	// ID returns ErrJobNotFound.
 	Cancel(ctx context.Context, jobID string, now time.Time) (model.Job, error)
 
-	// CancelIfQueued finalizes the job only if it is still queued in this
-	// transaction. It leaves active and terminal jobs unchanged and returns
-	// an error matching ErrJobNotQueued and ErrInvalidTransition.
-	CancelIfQueued(ctx context.Context, jobID string, now time.Time) (model.Job, error)
+	// CancelGuarded checks the target before cancellation in the same transaction.
+	// With ifQueued, active and terminal jobs are left unchanged with an error
+	// matching ErrJobNotQueued and ErrInvalidTransition.
+	CancelGuarded(ctx context.Context, target JobTarget, ifQueued bool, now time.Time) (model.Job, error)
 
 	// Pause sets pause and, with abort, records active cancellation in the
 	// same transaction. The ID is empty when there is no active job to abort.
 	Pause(ctx context.Context, abort bool, now time.Time) (abortedJobID string, err error)
 
-	// PauseIfActive pauses dispatch and requests cancellation only if jobID
+	// PauseIfActive pauses dispatch and requests cancellation only if target
 	// still owns the active lease and can be cancelled. A mismatch changes nothing.
-	PauseIfActive(ctx context.Context, jobID string, now time.Time) (abortedJobID string, err error)
+	PauseIfActive(ctx context.Context, target JobTarget, now time.Time) (abortedJobID string, err error)
 
 	// Resume clears pause without clearing any builder block or lease.
 	Resume(ctx context.Context) error
@@ -117,6 +117,13 @@ type PoolStore interface {
 	// LocalizeCheckoutBlock retains the slot's recovery evidence after the
 	// caller proves that both Git and the isolated job are quiescent.
 	LocalizeCheckoutBlock(context.Context, string, model.Diagnostic) error
+}
+
+// JobTarget always uses a stored ID. A nonempty ControlToken additionally
+// requires the queue and admission to match the one seen by the caller.
+type JobTarget struct {
+	ID           string
+	ControlToken string
 }
 
 type Admission struct {

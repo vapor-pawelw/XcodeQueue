@@ -1,6 +1,8 @@
 package model
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strconv"
 	"time"
 )
@@ -15,6 +17,14 @@ const (
 // JobReference formats a durable admission sequence for CLI clients.
 func JobReference(sequence uint64) string {
 	return "job-" + strconv.FormatUint(sequence, 10)
+}
+
+// ControlToken identifies one admission in one queue across phase changes and
+// linked worktrees. It is a stale-action guard, not an authorization secret.
+func (job Job) ControlToken(repo Repository) string {
+	sum := sha256.Sum256([]byte("xq-job-v1\x00" + repo.ID + "\x00" + repo.StateDir + "\x00" +
+		job.ID + "\x00" + JobReference(job.Sequence) + "\x00" + job.AdmittedAt.UTC().Format(time.RFC3339Nano)))
+	return hex.EncodeToString(sum[:])
 }
 
 // ActiveJobReference returns the public reference for the current lease.
@@ -69,6 +79,7 @@ type SingleJobStatus struct {
 // timestamps and elapsed times in seconds, with a fractional part when useful.
 type JobStatus struct {
 	ID               string            `json:"id"`
+	ControlToken     string            `json:"control_token,omitempty"`
 	Isolated         bool              `json:"isolated,omitempty"`
 	Sequence         uint64            `json:"sequence"`
 	Phase            JobPhase          `json:"phase,omitempty"`

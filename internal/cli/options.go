@@ -17,15 +17,16 @@ const usage = `Usage:
   xq status [JOB] [--json]
   xq logs JOB [--tail N]
   xq wait JOB [--timeout DURATION]
-  xq cancel JOB [--if-queued]
-  xq pause [--abort [--if-active JOB]]
+  xq cancel JOB [--if-queued] [--if-job TOKEN]
+  xq pause [--abort [--if-active JOB [--if-job TOKEN]]]
   xq resume
   xq doctor [--json]
   xq recover
 
 --builder-pool enables two dedicated builders. --isolated asserts that the
 command avoids shared outputs, daemons, simulators and devices.
-Use a job reference such as job-1. Wait defaults to five minutes.
+Use a job reference such as job-1. Use --if-job with the control_token
+from status --json to require the same queue and job. Wait defaults to five minutes.
 Log tail defaults to the last 100 lines.`
 
 type command struct {
@@ -37,6 +38,7 @@ type command struct {
 	abort    bool
 	ifQueued bool
 	ifActive string
+	ifJob    string
 	tail     int
 	timeout  time.Duration
 	request  model.JobRequest
@@ -52,6 +54,15 @@ func parse(args []string) (command, error) {
 	args = args[1:]
 	flags := flag.NewFlagSet(cmd.name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	if cmd.name == "cancel" || cmd.name == "pause" {
+		flags.Func("if-job", "", func(token string) error {
+			if token == "" || cmd.ifJob != "" {
+				return errors.New("expected one nonempty job control token")
+			}
+			cmd.ifJob = token
+			return nil
+		})
+	}
 	switch cmd.name {
 	case "init":
 		flags.BoolVar(&cmd.main, "use-main-worktree", false, "")
@@ -128,6 +139,8 @@ func parse(args []string) (command, error) {
 		return command{}, errors.New("xq run: --include requires --snapshot")
 	case cmd.ifActive != "" && !cmd.abort:
 		return command{}, errors.New("xq pause: --if-active requires --abort")
+	case cmd.name == "pause" && cmd.ifJob != "" && cmd.ifActive == "":
+		return command{}, errors.New("xq pause: --if-job requires --abort --if-active JOB")
 	case cmd.request.WaitTimeout < 0 || cmd.request.RunTimeout < 0:
 		return command{}, errors.New("xq run: timeouts must be non-negative")
 	case cmd.name == "wait" && cmd.timeout <= 0:

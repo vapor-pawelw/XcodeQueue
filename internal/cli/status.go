@@ -12,7 +12,7 @@ import (
 
 func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, asJSON bool, now time.Time) error {
 	if job != nil {
-		status := toJobStatus(*job, now)
+		status := toJobStatus(*job, snapshot.Registration.Repository, now)
 		if asJSON {
 			return json.NewEncoder(out).Encode(model.SingleJobStatus{SchemaVersion: model.StatusSchemaVersion, Job: status})
 		}
@@ -58,7 +58,7 @@ func toQueueStatus(snapshot model.QueueSnapshot, now time.Time) model.QueueStatu
 	}
 	// The store returns snapshots in ascending admission sequence.
 	for _, job := range snapshot.Jobs {
-		status.Jobs = append(status.Jobs, toJobStatus(job, now))
+		status.Jobs = append(status.Jobs, toJobStatus(job, snapshot.Registration.Repository, now))
 	}
 	return status
 }
@@ -112,7 +112,7 @@ func readyToEdit(snapshot model.QueueSnapshot) bool {
 	return true
 }
 
-func toJobStatus(job model.Job, now time.Time) model.JobStatus {
+func toJobStatus(job model.Job, repo model.Repository, now time.Time) model.JobStatus {
 	source := job.Request.Source
 	status := model.JobStatus{
 		ID:               model.JobReference(job.Sequence),
@@ -135,6 +135,11 @@ func toJobStatus(job model.Job, now time.Time) model.JobStatus {
 		AssetDiagnostics: job.AssetDiagnostics,
 	}
 
+	// History has no controls. Avoid adding a token to every completed job
+	// in large queue responses.
+	if job.Outcome == "" {
+		status.ControlToken = job.ControlToken(repo)
+	}
 	queueEnd := now
 	if job.ClaimedAt != nil {
 		queueEnd = *job.ClaimedAt
