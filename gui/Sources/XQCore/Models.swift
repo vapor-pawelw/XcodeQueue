@@ -266,6 +266,7 @@ public struct QueueStatus: Codable, Equatable, Sendable {
 
     public var activeJobs: [Job] {
         let ids = Set(activeJobIds ?? [activeJobId].compactMap { $0 })
+        guard !ids.isEmpty else { return [] }
         return jobs.filter { ids.contains($0.id) }
     }
 
@@ -316,14 +317,15 @@ public struct CleanReport: Codable, Equatable, Sendable {
 }
 
 public enum XQDecoding {
-    /// RFC 3339 UTC, with or without fractional seconds.
+    // Immutable, Sendable styles can be shared by concurrent status reads.
+    // Older macOS versions require the style to match the fractional part.
+    private static let wholeSeconds = Date.ISO8601FormatStyle()
+    private static let fractionalSeconds = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+
+    /// RFC 3339 timestamps, including the CLI's variable-width nanoseconds.
     public static func parseDate(_ s: String) -> Date? {
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        if let d = plain.date(from: s) { return d }
-        let frac = ISO8601DateFormatter()
-        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return frac.date(from: s)
+        let style = s.utf8.contains(UInt8(ascii: ".")) ? fractionalSeconds : wholeSeconds
+        return try? style.parse(s)
     }
 
     public static func decoder() -> JSONDecoder {

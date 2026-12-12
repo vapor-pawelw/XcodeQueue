@@ -210,7 +210,7 @@ public struct GUISettings: Equatable, Sendable {
         guard !cliPath.isEmpty else { throw XQError.executableUnavailable(path: "") }
         guard !repositoryPath.isEmpty else { throw XQError.notConfigured }
         return XQClient(
-            executable: URL(fileURLWithPath: cliPath),
+            executable: URL(fileURLWithPath: cliPath, isDirectory: false),
             repository: URL(fileURLWithPath: repositoryPath, isDirectory: true), runner: runner)
     }
 }

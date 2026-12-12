@@ -94,9 +94,8 @@ public struct XQClient: Sendable {
     }
 
     public func queueStatus() async throws -> QueueStatus {
-        let result = try await execute(.status)
-        try checkSchema(result)
-        let status: QueueStatus = try decode(result, command: "status")
+        let response: StatusResponse<QueueStatus> = try decode(try await execute(.status), command: "status")
+        let status = response.value
         if status.schemaVersion == 2 || status.builder.mode == .pool || status.builders?.isEmpty == false,
            !status.hasConsistentPoolRegistration {
             throw XQError.malformedOutput(
@@ -106,15 +105,18 @@ public struct XQClient: Sendable {
     }
 
     public func jobStatus(_ id: String) async throws -> Job {
-        let result = try await execute(.jobStatus(id))
-        try checkSchema(result)
-        let single: SingleJobStatus = try decode(result, command: "status")
-        return single.job
+        let response: StatusResponse<SingleJobStatus> = try decode(
+            try await execute(.jobStatus(id)), command: "status")
+        return response.value.job
     }
 
     /// Bounded tail of captured output as plain text.
     public func logs(_ id: String, tail: Int = 200) async throws -> String {
-        try await execute(.logs(id, tail: tail)).stdoutString
+        let result = try await execute(.logs(id, tail: tail))
+        guard !result.truncated else {
+            throw XQError.malformedOutput(command: "logs", detail: "output exceeded the size limit")
+        }
+        return result.stdoutString
     }
 
     public func cancel(_ id: String) async throws { _ = try await execute(.cancel(id)) }
@@ -145,6 +147,8 @@ public struct XQClient: Sendable {
             result = try await runner.run(
                 executable: executable, arguments: command.arguments,
                 workingDirectory: repository, timeout: timeout)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw XQError.launchFailed(error.localizedDescription)
         }
@@ -157,15 +161,20 @@ public struct XQClient: Sendable {
         return result
     }
 
-    /// Read only the version first so a newer, incompatible payload reports an
-    /// upgrade message instead of a decoding error.
-    private func checkSchema(_ result: CommandResult) throws {
-        struct Probe: Decodable { var schemaVersion: Int }
-        guard let probe = try? XQDecoding.decoder().decode(Probe.self, from: result.stdout) else {
-            throw XQError.malformedOutput(command: "status", detail: "missing schema_version")
-        }
-        guard supportedStatusSchemaVersions.contains(probe.schemaVersion) else {
-            throw XQError.unsupportedSchema(found: probe.schemaVersion)
+    /// Check the version before decoding incompatible fields, without scanning
+    /// a large JSON document a second time.
+    private struct StatusResponse<Value: Decodable>: Decodable {
+        let value: Value
+        private struct Probe: Decodable { let schemaVersion: Int }
+
+        init(from decoder: Decoder) throws {
+            guard let probe = try? Probe(from: decoder) else {
+                throw XQError.malformedOutput(command: "status", detail: "missing schema_version")
+            }
+            guard supportedStatusSchemaVersions.contains(probe.schemaVersion) else {
+                throw XQError.unsupportedSchema(found: probe.schemaVersion)
+            }
+            value = try Value(from: decoder)
         }
     }
 
@@ -173,6 +182,8 @@ public struct XQClient: Sendable {
         if result.truncated { throw XQError.malformedOutput(command: command, detail: "output exceeded the size limit") }
         do {
             return try XQDecoding.decoder().decode(T.self, from: result.stdout)
+        } catch let error as XQError {
+            throw error
         } catch {
             throw XQError.malformedOutput(command: command, detail: String(describing: error))
         }
