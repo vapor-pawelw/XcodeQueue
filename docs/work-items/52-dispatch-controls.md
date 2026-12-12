@@ -14,16 +14,34 @@ the repository in Settings, refresh the queue and use the new control. A
 disconnected queue or a status without a verified worktree disables both
 actions.
 
-The GUI runs plain `xq pause` and `xq resume` from the verified root on
-current and older CLIs. This also keeps a late redirect of the selected
-link from changing the working directory. Neither command checks a queue
-identity inside the CLI. Replacing the physical root or changing its Git
-marker between the GUI check and CLI discovery can still redirect a command.
-The [job-specific guards](42-queued-cancellation.md) are unchanged.
+The app asks Git for its actual worktree root and common directory before
+and after reading status. It compares their physical identities again before
+dispatch. This catches changes to a linked checkout's primary repository,
+including an unchanged marker that now leads to a different project.
+
+## Conditional dispatch
+
+The bundled `xq status --json` includes `queue_token`, even with
+`--history-limit 0`. Use the value associated with the selection on screen
+for `xq pause --if-queue TOKEN` or `xq resume --if-queue TOKEN`. The CLI
+checks the registration inside the transaction that changes dispatch.
+A mismatch leaves queued work and pause unchanged. The GUI never retries
+a refused action without its guard.
+
+The token is shared across linked worktrees. It depends on the repository,
+state directory, builder registration and slot count. Ordinary job progress
+and history filtering leave it unchanged. It can repeat if a registration is
+recreated with identical values. Keep the physical directory checks as well.
+Cancel and Pause uses its own [job-specific guard](42-queued-cancellation.md).
+
+Older CLIs omit the token. The app still verifies the selected worktree and
+runs the command from the verified Git root. A checkout change after that
+final check can still redirect an older CLI. Use the bundled command for
+transactional verification.
 
 ## Verification
 
-From the repository root, run the focused GUI tests with a temporary home.
+From the repository root, run the focused CLI and GUI tests with a temporary home.
 The fixtures record arguments and working directories, including on refusal.
 
 ```sh
@@ -31,7 +49,7 @@ The fixtures record arguments and working directories, including on refusal.
 set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-export DEVELOPER_DIR=/Applications/Xcode-27.3.0-Beta.2.app/Contents/Developer
+go test -count=1 ./tests/e2e -run '^TestDispatchGuardAcrossRepositories$'
 export HOME="$tmp" CFFIXED_USER_HOME="$tmp" GIT_CONFIG_GLOBAL=/dev/null
 swift test --jobs 2 --package-path gui --scratch-path "$tmp/build" \
   --filter 'QueueDispatchTests|RepositoryTests|QueueMutationRefreshTests|ViewModelTests'

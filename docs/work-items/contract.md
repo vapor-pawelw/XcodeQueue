@@ -36,24 +36,28 @@ compose them at the CLI entry point. The numbered work items refine
 
 | Command | Contract |
 | --- | --- |
+| `xq help [COMMAND]` / `xq version` | Read command usage, examples or the installed version, including outside a worktree. |
 | `xq init [--use-main-worktree \| --builder-pool]` | Register a builder or a pool of dedicated builders for the current repository. |
+| `xq init --builder-pool [--if-unregistered \| --if-paused-single]` | Guard pool setup against a competing registration or resume. A conditional refusal requires a fresh review. |
 | `xq run [--isolated] [--snapshot [--include PATH]...] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...` | Save an argv array and pinned commit, return a numbered job reference after admission. The worker runs it from the equivalent directory within the selected builder. |
-| `xq status [JOB] [--json]` | Return queue state or one job. JSON uses a versioned top-level envelope. |
-| `xq logs JOB [--tail N]` | Read a bounded tail of captured output. |
-| `xq wait JOB [--timeout DURATION]` | Return the terminal outcome. A client timeout leaves the job queued or running. |
-| `xq cancel JOB` | Cancel a queued job or request cancellation of the active job. |
-| `xq pause [--abort]` / `xq resume` | Pause the next dispatch. With `--abort`, also request cancellation of the job active at that instant. |
-| `xq pause --abort --if-active JOB` | Pause and request cancellation only if JOB is still active and cancellable when the transaction runs. A refusal leaves pause and the jobs unchanged. |
-| `xq doctor [--json]` / `xq recover` | Read-only diagnostics. Explicit recovery clears a blocked state only after verifying the checkout and process state are safe. |
-| `xq install <claude\|codex\|opencode\|all>` | Install the repo-local skill and hook integration. |
-| `xq clean [--apply] [--json]` | Preview dedicated builder cleanup by default. Apply only on explicit request. |
+| `xq status [JOB \| --history-limit N] [--json]` | Return the queue or one job. A limit keeps every queued and active job and the N most recently admitted completed jobs. |
+| `xq logs JOB [--tail N] [--follow \| -f]` | Read a bounded tail, optionally streaming subsequent output through completion. Interrupting the reader leaves the job alone. A possible rotation gap produces a warning and exit 1. |
+| `xq wait JOB [--timeout DURATION]` | Return the terminal outcome. A client timeout exits 124 and leaves the job queued or running. |
+| `xq cancel JOB [--if-queued] [--if-job TOKEN]` | Cancel a queued job or request cancellation of an active job. The guards require a still-queued job and a matching admission respectively. |
+| `xq pause [--if-queue TOKEN]` / `xq resume [--if-queue TOKEN]` | Pause or resume dispatch. The optional guard requires the registration from the displayed queue. |
+| `xq pause --abort` | Pause and request cancellation of the only active job. Multiple active jobs require a target. |
+| `xq pause --abort --if-active JOB [--if-job TOKEN]` | Atomically pause and request cancellation of a matching active job. A refusal leaves pause and the jobs unchanged. |
+| `xq doctor [--json]` / `xq recover` | Inspect diagnostics or explicitly recover interrupted work. Recovery preserves pause, rechecks pending deadlines and can dispatch work if unpaused. |
+| `xq install <claude\|codex\|opencode\|all>` | Install the worktree-local skill and hook integration. |
+| `xq clean [--apply [--if-preview TOKEN]] [--json]` | Preview dedicated builder cleanup by default. Guarded apply checks the inventory and physical checkout under maintenance before removing outputs. |
 
 - Admit in durable FIFO order. `--request-id` retries return the same reference for
   the same request and reject reuse with different input. Snapshot source identity
   is deterministic for the same parent and captured tree. Queue timeout starts at
   admission and expires only a waiting job. The worker publishes the timeout on
-  its next poll, even while another job holds the builder lease. Run timeout
-  starts at child launch.
+  its next poll, including while paused, blocked or provisioning a pool.
+  A stopped worker needs activation or recovery to enforce outstanding
+  deadlines. Run timeout starts at child launch.
 - A public job reference has the form `job-N`, where `N` is the durable
   admission sequence in decimal. Linked worktrees share the repository's
   counter. `status`, `logs`, `wait` and `cancel` accept both the numbered
@@ -70,14 +74,22 @@ compose them at the CLI entry point. The numbered work items refine
   timestamps, queue duration, run duration, last captured output time, exit code
   and diagnostic when available. Timestamps are UTC. Durations in JSON are seconds.
   Last output is optional until the first bytes arrive and is never a cancellation
-  trigger. No source-file activity watcher.
+  trigger. See the [optional job context](45-job-context.md) for
+  `source_mode`, `working_dir` and `isolated`. Limited responses report
+  `omitted_history` when they exclude completed jobs. The durable history
+  stays intact. [Large asset reports](32-large-diagnostics.md) include a
+  sample, a count and the local path to the complete report.
 - Use a short OS-locked transaction for state mutations and atomic replacement for
   durable state. The same mutation that claims a job checks pause and builder health.
   Abort-and-pause sets pause and records cancellation for the requested active job
   atomically. Multiple active jobs require `--if-active JOB`. Later jobs remain
   queued. `ready_to_edit` requires a paused queue with every builder idle and
   verified and with no maintenance lease. Queue status advertises
-  support for `--if-active` with the optional `guarded_abort: true` field.
+  support for `--if-active` with `guarded_abort` and for `--if-queued` with
+  `guarded_cancel`. The [queue token](52-dispatch-controls.md) in `queue_token`
+  guards plain pause and resume. A live job can carry a `control_token` for `--if-job`.
+  [These guards](42-queued-cancellation.md) are checked in the same store
+  transaction as the action. Older clients may omit the optional fields.
 - The worker survives submitter exit. A wedged or crashed worker with unverified child
   activity or checkout blocks dispatch. Clearing a stale PID alone cannot release a
   lease. Cancellation and timeout keep the job and its logs in history.
@@ -86,10 +98,11 @@ compose them at the CLI entry point. The numbered work items refine
   recording credentials or the environment in state, and document that child output
   can itself contain sensitive data. Preserve existing Bazel settings.
 - The CLI selects the repository from its current working directory. `xq logs`
-  writes its bounded tail as plain text to stdout. Command refusals exit nonzero
+  writes its initial bounded tail and any subsequent live output to stdout. Command refusals exit nonzero
   with an actionable diagnostic on stderr. GUI controls use the exit status to
   determine whether the CLI accepted the request.
-- `xq clean [--apply] --json` reports `schema_version` (currently `1`),
+- `xq clean --json` provides a `preview_token` for `--apply --if-preview`.
+  Both preview and apply report `schema_version` (currently `1`),
   `applied` (whether cleanup ran), `estimated_bytes`, `entries` (an array with
   `path`, `bytes` and `kind`) and `failures` (an array with `path` and `message`).
   Estimates count bytes before deletion. Emit both arrays even when empty. A
@@ -101,7 +114,7 @@ compose them at the CLI entry point. The numbered work items refine
 
 Use one skill and one shared command classifier. Three small adapters translate agent
 events into that classifier. Known build/test/generate/project launch commands in a
-registered repository are blocked with an `xq run` hint. Routine read-only commands,
+registered repository are blocked with a [hint about current edits and HEAD](51-agent-guidance.md). Routine read-only commands,
 already queued commands, and unrelated repos pass. The hook acts before execution and
 does not silently rewrite compound shell expressions. Document coverage by client
 and version. Project hooks, skill and repo instructions are complementary.

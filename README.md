@@ -99,8 +99,7 @@ same `--request-id ID` and the same inputs to retrieve its original reference.
 Share the reference, repository, and selected commit with the submitting
 agent so it can check the same job. In the app, right-click the job and
 choose **Copy for Agent** to copy that context without the command or logs.
-The CLI also accepts the exact opaque IDs
-printed by older versions. A client timeout from `xq wait` leaves the job
+The CLI also accepts the exact opaque IDs printed by older versions. A client timeout from `xq wait` leaves the job
 with the queue.
 
 ### Build current worktree edits
@@ -163,6 +162,11 @@ activation may leave an admitted job waiting. Keep its reference, inspect
 | `xq resume` | Resume dispatch. Resuming an empty, healthy queue leaves startup to the next submission. |
 | `xq doctor` | Inspect builder health and recovery diagnostics. |
 | `xq recover` | Recheck an interrupted or blocked queue after addressing the problem. An unpaused queue can start waiting jobs. |
+
+For a delayed pause or resume, take the `queue_token` from `xq status --json`
+when displaying the queue. Pass it to `xq pause --if-queue TOKEN` or
+`xq resume --if-queue TOKEN`. A changed queue causes a refusal, so refresh
+the selection before retrying. All linked worktrees share the same token.
 
 For automation, `xq status JOB --json` returns a `control_token` for a live
 job. Pass it as `--if-job TOKEN` to `cancel` or to `pause --abort --if-active JOB`
@@ -227,8 +231,9 @@ Plain pause holds dispatch globally. When multiple jobs are active, pass
 quarantined checkout with verified process termination can leave its peer
 available. Unverified build or Git activity holds dispatch until it can be
 verified. If a surviving Git operation leaves checkout changes after it stops,
-`xq recover` preserves those changes and keeps the affected checkout blocked. Do not edit builder worktrees until
-`ready_to_edit` is true for the paused pool.
+`xq recover` preserves those changes and keeps the affected checkout blocked.
+Wait for `ready_to_edit` to be true for the paused pool before editing any
+builder worktree.
 
 See [how to measure two builds on your Mac](docs/validation/parallel-xcode.md)
 and [how to compare your own project](docs/work-items/28-builder-pool.md#target-mac-benchmark).
@@ -311,6 +316,8 @@ Use `go test ./...` for just the Go suite.
 The [GUI guide](gui/README.md) covers native window tests.
 [Try parallel Xcode builds](docs/validation/parallel-xcode.md) in a disposable
 project to verify snapshots, Git LFS and both dedicated builder configurations.
+The [macOS test results](docs/validation/desktop-and-pool.md) include timings,
+large-queue measurements and the limits of these fixtures.
 
 ### Acceptance test controls
 

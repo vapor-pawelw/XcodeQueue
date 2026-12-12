@@ -16,8 +16,9 @@ names a different file.
 - After discovery, both operations recheck detached HEAD and open the
   [registered worktree](41-builder-identity.md). Before creating a temporary
   file and again before renaming it over the destination, they check the
-  registered directories, HEAD, linked checkout's Git files and lock. These
-  checks use filesystem metadata so the number of Git processes stays
+  registered directories, HEAD, checkout lock and Git links. This includes
+  the linked checkout's `commondir` file, which can redirect Git independently
+  of the worktree's `.git` marker. These checks use filesystem metadata so the number of Git processes stays
   independent of the number of LFS paths.
 
 A lost lock stops the batch with `checkoutlock.ErrUnverified`. Missing or

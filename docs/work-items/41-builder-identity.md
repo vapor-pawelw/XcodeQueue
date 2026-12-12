@@ -13,6 +13,13 @@ the identity and mutation lock checks from the [builder pool](28-builder-pool.md
   fixes the canonical paths and mode. A linked checkout must point back to
   the registered worktree. A main checkout uses the common directory as
   its administration directory.
+- New dedicated builders start without checked-out files. Setup checks the
+  Git links, creates a private index and installs it with a hard link only if
+  there is no index at the destination. Git populates the worktree without
+  forcing overwrites. This requires hard-link support inside the Git
+  administration directory. Interrupted setup may leave a private
+  `xq-setup-*` directory there. Preserve the checkout and inspect the
+  registration before retrying.
 - The worker loads this binding before dispatch or recovery. It checks the
   real checkout before a Git switch, before asset materialization and launch,
   and before reporting restoration. LFS writes check the opened root itself.

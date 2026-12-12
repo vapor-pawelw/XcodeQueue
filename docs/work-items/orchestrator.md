@@ -55,6 +55,11 @@ edits and concurrency. Develop in isolated branches. Integrate 26 first, then
 integrate 27 and 28 as their reviews pass. Check snapshot and pool storage
 compatibility and behavior against the composed CLI.
 
+For the subsequent work on the pool, worker lifecycle, search and packaging,
+use the [implementation index](README.md#queue-and-macos-follow-ups). Check
+the combined CLI and GUI with [scripts/check.sh](../../scripts/check.sh)
+and the [native window checks](../../gui/README.md#build-and-test).
+
 ## Assignment and integration protocol
 
 1. If this directory is still documentation-only, establish a versioned integration

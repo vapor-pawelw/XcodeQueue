@@ -63,9 +63,10 @@ metadata reports `dev`. See [packaging and signing](../docs/work-items/39-packag
 
 Live smoke with the real `xq` and a temporary repository, driven through macOS
 Accessibility (needs Accessibility permission for the terminal). It checks that
-Keep Running sends nothing, the log opens at its latest lines and keeps
-scrollback, Copy works through a private test pasteboard, and Cancel Job plus
-confirmation runs `xq cancel` and ends `cancelled`.
+Pause and Resume use the displayed queue and keep its active build running.
+It also checks that Keep Running sends no cancellation, the log opens at its
+latest lines and keeps scrollback, Copy uses a private test pasteboard, and
+confirming Cancel Job runs `xq cancel` and ends the job as `cancelled`.
 
 ```sh
 scripts/smoke-cancel.sh    # XQ_BIN / GUI_BIN override the built binaries
@@ -290,6 +291,12 @@ also verifies the real home folder was not touched.
   its last snapshot for context and cannot grant clearance.
 - Output age is informational. The output pane shows when 60 seconds pass
   without a new line from a running job.
+- **Pause** and **Resume** apply to the queue shown when you click. The app
+  rechecks the Git root and common directory. The bundled xq also verifies the
+  [queue token](../docs/work-items/52-dispatch-controls.md) as it changes
+  dispatch. If the project changed, refresh and check the title before retrying.
+  You can switch projects as soon as the command finishes, while the app
+  reloads the queue.
 - Cancelling a waiting job with the bundled CLI uses `--if-queued` and the
   job's `control_token`. If it has started in the meantime, the app refreshes
   and lets you decide whether to stop it. A CLI without this support requires
@@ -314,8 +321,8 @@ also verifies the real home folder was not touched.
 The [shared CLI contract](../docs/work-items/contract.md) defines status,
 logs, controls and cleanup reports. The app asks the CLI for every queue
 read and mutation. It never writes queue state or reads worker log files
-directly. The selected folder becomes the CLI working directory.
-`--repo` is an app launch option.
+directly. The app resolves the selected folder to its Git worktree root for
+queue controls. `--repo` is an app launch option.
 
 Use [the full check script](../scripts/check.sh) to build the app's tests with
 the current CLI, a numbered-reference CLI from before guarded cancellation

@@ -1,18 +1,33 @@
 # Git LFS benchmark on the target Mac
 
-Build the XQ-26 `xq` binary from XcodeQueue with `go build -o /tmp/xq-xq26 ./cmd/xq`.
-From the directory where you normally build in the already registered checkout,
-run the script with Python 3 and put your usual executable and arguments after `--`.
+Use an up-to-date `xq` and Python 3.9 or later. These commands submit **three
+real builds** of local HEAD to an existing queue. To test a disposable project
+first, use [the parallel Xcode fixture](parallel-xcode.md).
+
+From the XcodeQueue source directory, build a temporary CLI or use the
+[packaged command](../../gui/README.md#which-xq-the-app-runs).
 
 ```sh
-/path/to/XcodeQueue/docs/validation/lfs-benchmark.py --xq /tmp/xq-xq26 --runs 3 -- xcodebuild -scheme 'My Scheme' build
+queue_source="$PWD"
+tools=$(mktemp -d)
+go build -trimpath -o "$tools/xq" ./cmd/xq
+"$tools/xq" --version
 ```
 
-Replace the example `xcodebuild` argv with your real build argv. The script runs
-each sample through the normal queue and stops on a failed job, a degraded or
-blocked builder, or a client wait timeout. The default wait limit is 7,200 seconds per job. Set
-`--timeout-seconds` to adjust it. A timeout exits with status 124 and leaves the
-admitted job in the queue. The private status file identifies that job.
+In that same terminal, change to your usual build directory in a registered
+worktree. Replace the sample path, scheme and build arguments.
+
+```sh
+cd /path/to/your/project
+python3 -I -u "$queue_source/docs/validation/lfs-benchmark.py" \
+  --xq "$tools/xq" --runs 3 -- xcodebuild -scheme 'My Scheme' build
+```
+
+The script runs each sample through the normal queue and stops on a failed job,
+a degraded or blocked builder, or a client wait timeout. The default wait limit
+is 7,200 seconds per job. Set `--timeout-seconds` to adjust it. A timeout exits
+with status 124 and leaves the admitted job in the queue. The private status
+file identifies that job.
 
 The script uses the registered builder and the current `lfs-required-paths`
 setting. `all` means the state file was absent at the start. `explicit` includes

@@ -33,8 +33,9 @@ before requesting worker ownership. A queued deadline does not authorize a
 refused command to recover a crashed worker. For interrupted work, inspect
 `xq status` and run `xq recover`.
 
-Setup holds `worker-startup.lock` while it takes worker ownership, rechecks
-registration and requests maintenance. The reservation transaction checks
+Both ordinary and conditional upgrades of an existing queue hold
+`worker-startup.lock` while taking worker ownership, rechecking registration
+and requesting maintenance. The reservation transaction checks
 registration, single-builder layout, pause and builder availability. A resume
 that wins first prevents reservation, even on an empty queue. On refusal,
 setup releases worker ownership before startup so the winning client can
