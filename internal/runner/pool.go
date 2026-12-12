@@ -69,9 +69,10 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration, conditi
 	}
 	dir := reg.Repository.StateDir
 	var startup *workerLock
-	if condition == ports.PoolIfPausedSingle {
-		// Until the store accepts this upgrade, activation must not mistake
-		// our worker.lock for a worker that will handle the caller's jobs.
+	if condition != ports.PoolIfUnregistered {
+		// Both CLI and GUI upgrades borrow worker.lock before reservation.
+		// Concurrent resume and recovery must wait for an actual owner.
+		// Fresh registration has no queue until maintenance is reserved.
 		startup, err = r.waitForStartup(ctx, dir)
 		if err != nil {
 			return err

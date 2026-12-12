@@ -92,6 +92,11 @@ func TestConditionalPoolRefusesOrphanWithoutRecovery(t *testing.T) {
 			if variant == "alone" && exists(lockPath) {
 				t.Fatal("refused setup attempted worker ownership")
 			}
+			if variant == "timed" {
+				// The ordinary command also borrows worker.lock, but a
+				// refusal must not dispatch recovery for the existing lease.
+				f.refuse(f.task, "init", "--builder-pool")
+			}
 			unchanged()
 			if held, err := lockHeld(f.stateDir); err != nil || held || f.queueRefs() != refs || f.checkoutState(f.builder) != staged {
 				t.Fatalf("refusal triggered worker recovery: held=%v, err=%v", held, err)
