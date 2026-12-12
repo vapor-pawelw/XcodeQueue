@@ -12,12 +12,11 @@
 //
 // Activation and idle exit use one rule: whoever releases the worker lock
 // re-reads the queue after releasing it and either takes the lock again or
-// activates a new worker if dispatchable work exists. Activate returns at once
-// when it observes the lock held, because the holder's post-release check
-// happens after the caller's durable admission. Otherwise it spawns a detached
-// worker (Spawner) and waits until the lock is held or the child exits cleanly.
-// A starting worker retries the lock briefly so a concurrent probe cannot turn
-// it away; a worker that cannot obtain the lock exits successfully.
+// activates a new worker if dispatchable work or waiting deadlines remain.
+// Activate waits for any startup handshake before probing the lock. The
+// detached worker inherits ownership and must acknowledge readiness before
+// receiving permission to run. Recovery and upgrades use recovery.lock to
+// request a handoff between jobs. Only worker.lock grants queue ownership.
 //
 // A worker lingers for Options.IdleTimeout with an empty, healthy and unpaused
 // queue. It exits at once when the queue is paused or blocked, except that it
@@ -40,8 +39,8 @@
 // runs only when the child is verified stopped. The lease is released as safe
 // only after a verified restore; otherwise the builder is blocked and the job's
 // source ref stays pinned. Refs are released after finalization.
-// The worker polls queued wait deadlines every Options.PollInterval while
-// the lease is held, including during restoration.
+// The owner polls queued wait deadlines every Options.PollInterval during
+// execution, shutdown, restoration, maintenance recovery and upgrades.
 //
 // # Cancellation
 //

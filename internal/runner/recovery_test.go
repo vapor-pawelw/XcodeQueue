@@ -359,8 +359,8 @@ func TestStaleMaintenanceLease(t *testing.T) {
 	if h.snapshot().Maintenance == nil || h.job("job-1").ClaimedAt != nil {
 		t.Fatal("live maintenance lease was released")
 	}
-	if err := h.r.Recover(ctx, h.reg); err != nil {
-		t.Fatalf("recover with a live worker: %v", err)
+	if err := h.r.Recover(ctx, h.reg); !errors.Is(err, ports.ErrRecoveryUnsafe) {
+		t.Fatalf("recover while live maintenance holds the queue: %v", err)
 	}
 
 	// PID reuse: same PID, different start. The builder must still pass

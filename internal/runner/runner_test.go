@@ -26,13 +26,17 @@ func TestFullLifecycle(t *testing.T) {
 		p.behave = func(f *fakeHandle) {
 			now := time.Now().UTC()
 			f.output.Store(&now)
-			time.Sleep(20 * time.Millisecond)
-			f.exit(0)
 		}
 	})
 	h.enqueue("job-1", func(r *model.JobRequest) { r.Source.WorkingDir = "App/Sub" })
 	h.activate()
 
+	// Hold the fake child until a poll has persisted its output time. A
+	// short fixed lifetime could end before the first poll on a busy host.
+	h.waitFor("running job output", func(s model.QueueSnapshot) bool {
+		return findJob(s, "job-1").LastOutputAt != nil
+	})
+	h.proc.handle(0).exit(0)
 	job := h.waitTerminal("job-1")
 	if job.Outcome != model.OutcomeSucceeded || job.ExitCode == nil || *job.ExitCode != 0 {
 		t.Fatalf("unexpected outcome %+v", job)
@@ -56,10 +60,10 @@ func TestFullLifecycle(t *testing.T) {
 	if snap.Active != nil || snap.Block != nil || !snap.CheckoutVerified {
 		t.Fatalf("builder not released: %+v", snap)
 	}
+	h.waitWorkers() // Ref release follows the terminal state write.
 	if h.repo.pinned("job-1") || h.co.isStaged() {
 		t.Fatal("pin or staged checkout left behind")
 	}
-	h.waitWorkers()
 	if h.spawns.Load() != 1 {
 		t.Fatalf("spawned %d workers", h.spawns.Load())
 	}

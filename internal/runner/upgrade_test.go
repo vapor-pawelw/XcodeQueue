@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -104,8 +105,70 @@ func prepareSnapshotHandoff(t *testing.T, h *harness) func(context.Context) erro
 	}
 }
 
+func (h *harness) serveInherited(_ context.Context, lock *workerLock) error {
+	fd, err := syscall.Dup(int(lock.f.Fd()))
+	if err != nil {
+		return err
+	}
+	inherited := &workerLock{f: os.NewFile(uintptr(fd), "worker child")}
+	h.spawns.Add(1)
+	h.wg.Add(1)
+	go func() {
+		defer h.wg.Done()
+		if err := h.r.serve(h.ctx, h.dir, inherited, nil); err != nil && h.ctx.Err() == nil {
+			h.errs <- err
+		}
+	}()
+	return nil
+}
+
+func TestRefusedUpgradeRearmsPausedDeadline(t *testing.T) {
+	var offset atomic.Int64
+	h := newHarness(t, func(o *Options) {
+		o.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+		o.ActivateTimeout = time.Second
+	})
+	h.r.deps.Spawner = lockHandoffSpawner{start: h.serveInherited}
+	if _, err := h.store.Pause(t.Context(), false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	job := h.enqueue("waiting", waitForHour)
+	owner := model.ProcessIdentity{PID: 22, GroupID: 22, StartID: "1.0"}
+	h.proc.set(func(p *fakeProcess) {
+		p.lookup = func(int) (model.ProcessIdentity, error) { return owner, nil }
+	})
+	h.activate()
+	source := t.TempDir()
+	activationErr, writeErr := h.r.UpgradeState(t.Context(), h.reg, func(ctx context.Context) error {
+		// Cleanup can acquire its lease independently of the worker lock,
+		// between the upgrade's initial check and the v3 admission.
+		if err := h.store.AcquireMaintenance(ctx, model.MaintenanceLease{Token: "clean", Owner: owner}); err != nil {
+			return err
+		}
+		req := job.Request
+		req.SourceMode, req.Source.Worktree = model.SourceSnapshot, source
+		_, err := h.store.Enqueue(ctx, "rejected", req, time.Now())
+		return err
+	})
+	if activationErr != nil || !errors.Is(writeErr, ports.ErrStateUpgradeBusy) {
+		t.Fatalf("concurrent maintenance upgrade: %v, %v", activationErr, writeErr)
+	}
+	offset.Store(int64(2 * time.Hour))
+	h.waitWorkers()
+	snap := h.snapshot()
+	if snap.HasSnapshots() || !snap.Paused || snap.Maintenance == nil || snap.Maintenance.Token != "clean" ||
+		h.job(job.ID).Outcome != model.OutcomeTimedOut || h.repo.pinned(job.ID) || h.co.callList() != "" {
+		t.Fatalf("refused upgrade stranded a deadline or changed maintenance: %+v", snap)
+	}
+}
+
 func TestActivationObservesStartupBeforeHandoffIsReady(t *testing.T) {
-	h := newHarness(t, func(o *Options) { o.IdleTimeout = time.Second })
+	var offset atomic.Int64
+	h := newHarness(t, func(o *Options) {
+		o.IdleTimeout = time.Second
+		o.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	})
+	h.enqueue("waiting", waitForHour)
 	write := prepareSnapshotHandoff(t, h)
 	started, allowReady := make(chan struct{}), make(chan struct{})
 	h.r.deps.Spawner = lockHandoffSpawner{start: func(ctx context.Context, lock *workerLock) error {
@@ -115,20 +178,7 @@ func TestActivationObservesStartupBeforeHandoffIsReady(t *testing.T) {
 			return ctx.Err()
 		case <-allowReady:
 		}
-		fd, err := syscall.Dup(int(lock.f.Fd()))
-		if err != nil {
-			return err
-		}
-		inherited := &workerLock{f: os.NewFile(uintptr(fd), "worker child")}
-		h.spawns.Add(1)
-		h.wg.Add(1)
-		go func() {
-			defer h.wg.Done()
-			if err := h.r.serve(h.ctx, h.dir, inherited, nil); err != nil && h.ctx.Err() == nil {
-				h.errs <- err
-			}
-		}()
-		return nil
+		return h.serveInherited(ctx, lock)
 	}}
 	finished := make(chan error, 1)
 	go func() {
@@ -143,6 +193,10 @@ func TestActivationObservesStartupBeforeHandoffIsReady(t *testing.T) {
 	if job := h.job("snapshot"); job.Phase != model.PhaseQueued {
 		t.Fatalf("admission did not remain queued before readiness: %+v", job)
 	}
+	offset.Store(int64(2 * time.Hour))
+	h.waitFor("existing deadline during handoff", func(s model.QueueSnapshot) bool {
+		return findJob(s, "waiting").Outcome == model.OutcomeTimedOut && !h.repo.pinned("waiting")
+	})
 
 	// A lock probe alone would return success here, even though no child
 	// is ready and the upgrade still owns the worker lock.

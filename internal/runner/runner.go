@@ -206,8 +206,14 @@ func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, b
 		}
 		removeWorkerPID(stateDir)
 		lock.release()
-		if err != nil || ctx.Err() != nil {
+		if err != nil {
 			return err
+		}
+		if ctx.Err() != nil {
+			// A submission or resume during shutdown saw the lock held.
+			// Hand remaining work to a fresh worker after draining all slots.
+			r.activateIfNeeded(ctx, st, w.reg)
+			return nil
 		}
 		if r.hooks.afterRelease != nil {
 			r.hooks.afterRelease()
@@ -218,10 +224,8 @@ func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, b
 		if err != nil || !needsWorker(snap) {
 			return err
 		}
-		if len(snap.Slots) != 0 {
-			if requested, err := recoveryRequested(stateDir); requested || err != nil {
-				return err
-			}
+		if requested, err := recoveryRequested(stateDir); requested || err != nil {
+			return err
 		}
 		lock, ok, err = acquireLock(ctx, stateDir, r.opts.LockRetry)
 		if err != nil || !ok {
@@ -255,47 +259,44 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) error {
 				return fmt.Errorf("%w: %s: %v", ports.ErrRecoveryUnsafe, model.SlotID(i), err)
 			}
 		}
+		// A paused worker can die waiting for a deadline without leaving
+		// a lease. An unacknowledged startup isn't a live replacement.
+		if needsWorker(snap) {
+			return r.Activate(ctx, reg)
+		}
 		return nil
 	}
 
-	var lock, reservation *workerLock
-	var ok bool
-	if blocked && len(snap.Slots) != 0 {
-		reservation, ok, err = tryNamedLock(dir, recoveryLockName)
+	w := &worker{r: r, store: st, stateDir: dir, reg: reg}
+	lock, ok, err := tryLock(dir)
+	if err != nil {
+		return err
+	}
+	if !ok && !blocked {
+		// A live worker owns its active job. Maintenance has an independent
+		// owner. If that owner died, ask the polling worker to yield and
+		// recheck the evidence under the worker lock.
+		m := snap.Maintenance
+		if m == nil {
+			return nil
+		}
+		if gone, err := w.ownerGone(ctx, m.Owner); err != nil || !gone {
+			return fmt.Errorf("%w: maintenance process %d is still live or could not be verified", ports.ErrRecoveryUnsafe, m.Owner.PID)
+		}
+	}
+	defer r.activateIfNeeded(ctx, st, reg)
+	if !ok {
+		// Wait for the worker and any unrelated slot to yield ownership.
+		lock, ok, err = requestWorkerLock(ctx, dir, r.opts.RecoverLockWait)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("%w: another recovery session already owns the queue", ports.ErrRecoveryUnsafe)
-		}
-		defer reservation.release()
-	}
-	if !blocked {
-		// A live worker owns its lease and recovers stale maintenance
-		// itself; only state left without a worker needs recovery here.
-		if lock, ok, err = tryLock(dir); err == nil && !ok {
-			if snap.Maintenance != nil && snap.Maintenance.PoolSetupLock.Inode != 0 {
-				return fmt.Errorf("%w: the queue is held for builder pool setup", ports.ErrRecoveryUnsafe)
-			}
-			return nil
-		}
-	} else {
-		// Wait for the worker and any unrelated slot to yield ownership.
-		lock, ok, err = acquireLock(ctx, dir, r.opts.RecoverLockWait)
-		if err == nil && !ok {
-			err = fmt.Errorf("%w: the queue worker is still running; retry xq recover when it is idle", ports.ErrRecoveryUnsafe)
+			return fmt.Errorf("%w: the queue worker is still running; retry xq recover when it is idle", ports.ErrRecoveryUnsafe)
 		}
 	}
-	if err != nil {
-		return err
-	}
-	defer func() {
-		lock.release()
-		reservation.release()
-		r.activateIfNeeded(ctx, st, reg)
-	}()
+	defer lock.release()
 
-	w := &worker{r: r, store: st, stateDir: dir, reg: reg}
 	if err := w.checkRegistration(ctx); err != nil {
 		return err
 	}
@@ -306,34 +307,39 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) error {
 	if err != nil {
 		return err
 	}
-	if m := after.Maintenance; m != nil && m.PoolSetupLock.Inode != 0 {
+	if m := after.Maintenance; m != nil {
+		if m.PoolSetupLock.Inode == 0 {
+			return fmt.Errorf("%w: maintenance process %d is still live or could not be verified", ports.ErrRecoveryUnsafe, m.Owner.PID)
+		}
 		err := w.verifySetupIdle(ctx, *m)
 		if err == nil {
 			err = errors.New("builder pool setup owner is still live or could not be verified")
 		}
 		return fmt.Errorf("%w: builder pool setup still holds dispatch: %v", ports.ErrRecoveryUnsafe, err)
 	}
-	return w.recoverBlock(ctx)
+	return w.recoverBlock(ctx, after)
 }
 
-// activateIfNeeded applies the release rule for callers other than a worker.
+// activateIfNeeded applies the release rule when the owner cannot keep serving.
 func (r *Runner) activateIfNeeded(ctx context.Context, st ports.Store, reg model.Registration) {
+	if r.deps.Spawner == nil {
+		return
+	}
 	ctx = context.WithoutCancel(ctx)
-	snap, err := st.Snapshot(ctx)
-	if err != nil || !needsWorker(snap) || r.deps.Spawner == nil {
+	readCtx, cancel := context.WithTimeout(ctx, r.opts.StoreTimeout)
+	defer cancel()
+	snap, err := st.Snapshot(readCtx)
+	if err != nil || snap.Registration != reg || !needsWorker(snap) {
 		return
 	}
 	if err := r.Activate(ctx, reg); err != nil {
-		r.opts.Logf("activate worker after recovery: %v", err)
+		r.opts.Logf("reactivate queue worker: %v", err)
 	}
 }
 
 // needsWorker reports whether queued work requires a live worker: dispatch
 // is enabled, or a waiting deadline needs expiring.
 func needsWorker(snap model.QueueSnapshot) bool {
-	if snap.Block != nil {
-		return false
-	}
 	dispatch := snap.CanDispatch()
 	if snap.Maintenance != nil && !snap.Paused {
 		dispatch = true // The owner will release it, or the worker will recover it.

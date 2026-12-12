@@ -29,24 +29,30 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration) (err er
 	if !ok {
 		return errors.New("the queue store does not support a builder pool")
 	}
-	snap, err := st.Snapshot(ctx)
-	if err != nil || len(snap.Slots) != 0 {
+	enabled := func() (bool, error) {
+		snap, err := st.Snapshot(ctx)
+		if err != nil {
+			return false, err
+		}
+		if snap.Registration != reg {
+			return false, ports.ErrRegistrationConflict
+		}
+		return len(snap.Slots) != 0, nil
+	}
+	if ready, err := enabled(); err != nil || ready {
 		return err
 	}
 	dir := reg.Repository.StateDir
-	lock, ok, err := acquireLock(ctx, dir, r.opts.LockRetry)
+	defer r.activateIfNeeded(ctx, st, reg)
+	lock, ok, err := requestWorkerLock(ctx, dir, r.opts.LockRetry)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return fmt.Errorf("%w: a queue worker still owns the queue. Pause dispatch and let the worker exit before retrying xq init --builder-pool. If the worker was suspended, continue it so it can observe the pause", ports.ErrMaintenanceDenied)
 	}
-	defer func() {
-		lock.release()
-		r.activateIfNeeded(ctx, st, reg)
-	}()
-	snap, err = st.Snapshot(ctx)
-	if err != nil || len(snap.Slots) != 0 {
+	defer lock.release()
+	if ready, err := enabled(); err != nil || ready {
 		return err
 	}
 
@@ -92,6 +98,7 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration) (err er
 		}
 	}()
 
+	defer w.pollWaiting(ctx)()
 	w.identities, err = repo.PreparePool(setupCtx, reg)
 	if err != nil {
 		return err
@@ -267,6 +274,10 @@ func (w *worker) servePool(parent context.Context, n int) (err error) {
 	running := 0
 	defer func() {
 		cancel()
+		if running != 0 {
+			// The dispatch loop no longer polls while slots stop and restore.
+			defer w.pollWaiting(parent)()
+		}
 		for ; running > 0; running-- {
 			err = errors.Join(err, (<-results).err)
 		}

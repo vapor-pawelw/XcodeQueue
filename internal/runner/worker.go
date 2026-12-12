@@ -53,6 +53,9 @@ func (w *worker) serve(ctx context.Context, beforeDispatch func() error) error {
 
 	var idleSince, nextClaim time.Time
 	for ctx.Err() == nil {
+		if requested, err := recoveryRequested(w.stateDir); requested || err != nil {
+			return err
+		}
 		if !w.now().Before(nextClaim) {
 			job, token, err := w.claim(ctx)
 			if err != nil {

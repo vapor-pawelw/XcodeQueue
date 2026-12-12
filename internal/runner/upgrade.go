@@ -55,13 +55,25 @@ func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write
 		return nil, errors.New("cannot upgrade queue state without a compatible worker handoff")
 	}
 	dir := reg.Repository.StateDir
+	st, err := r.deps.OpenStore(dir)
+	if err != nil {
+		return nil, err
+	}
 	// Announce startup before the state write becomes visible to other clients.
 	startup, err := r.waitForStartup(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
-	defer startup.release()
-	lock, ok, err := acquireLock(ctx, dir, r.opts.LockRetry)
+	handoff := false
+	defer func() {
+		startup.release()
+		if !handoff {
+			// A refused upgrade can still have displaced a deadline worker.
+			// Activate takes the startup lock itself.
+			r.activateIfNeeded(ctx, st, reg)
+		}
+	}()
+	lock, ok, err := requestWorkerLock(ctx, dir, r.opts.LockRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -69,10 +81,6 @@ func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write
 		return nil, errors.New("a queue worker still owns the queue. Pause dispatch, let active jobs finish or cancel them, and wait for the worker to exit before retrying --snapshot")
 	}
 	defer lock.release()
-	st, err := r.deps.OpenStore(dir)
-	if err != nil {
-		return nil, err
-	}
 	snap, err := st.Snapshot(ctx)
 	if err != nil {
 		return nil, err
@@ -84,6 +92,10 @@ func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write
 		return nil, stateUpgradeBusy(ports.ErrStateUpgradeBusy)
 	}
 
+	// Until the child acknowledges startup the upgrader owns polling.
+	// Expiry cannot claim work or run recovery ahead of the grant.
+	w := worker{r: r, store: st, stateDir: dir, reg: reg}
+	defer w.pollWaiting(ctx)()
 	writeErr := write(ctx)
 	if errors.Is(writeErr, ports.ErrStateUpgradeBusy) {
 		return nil, stateUpgradeBusy(writeErr)
@@ -93,6 +105,7 @@ func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write
 	}
 	// The child inherits both descriptions, so the queue stays reserved and
 	// reports startup in progress until the handoff is committed or aborted.
+	handoff = true
 	activationErr := r.startWorker(context.WithoutCancel(ctx), spawner, reg, lock, startup)
 	return activationErr, writeErr
 }
