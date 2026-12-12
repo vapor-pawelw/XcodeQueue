@@ -60,6 +60,42 @@ import Testing
         #expect(refreshed.current == (new as NSString).range(of: "error:", options: .backwards))
     }
 
+    @Test func duplicateDiagnosticsKeepTheirIdentityWhenTheHeaderRollsOut() throws {
+        var lines = ["🔨 Starting the building and testing process", "error: same", "keep", "error: same"]
+        lines += (5...200).map { "context \($0)" }
+        let old = lines.joined(separator: "\n") + "\n"
+        let new = (lines.dropFirst() + ["done"]).joined(separator: "\n") + "\n"
+        var search = LogSearch("error:", in: old)
+        for position in 1...2 {
+            let selected = try #require(search.current)
+            let retained = try #require(LogText.retained(selected, from: old, in: new))
+            let refreshed = LogSearch("error:", in: new, retaining: retained)
+            #expect(refreshed.position == position)
+            #expect(refreshed.current == NSRange(location: position == 1 ? 0 : 17, length: 6))
+            let manual = NSRange(location: selected.location + 7, length: 4)
+            let expected = NSRange(location: retained.location + 7, length: 4)
+            #expect(LogText.retained(manual, from: old, in: new) == expected)
+            search.move()
+        }
+    }
+
+    @Test func retainingRequiresSurvivingOutputAndAllowsAnUnfinishedLineToGrow() {
+        let old = "error: same\r\nkeep\r\nerror: same\r\nin progress"
+        let new = "keep\r\nerror: same\r\nin progress…\r\nerror: same\r\n"
+        let first = (old as NSString).range(of: "same")
+        #expect(LogText.retained(first, from: old, in: new) == nil)
+        #expect(LogText.retained(first, from: old, in: "error: same\r\nunrelated\r\n") == nil)
+        let surviving = (old as NSString).range(of: "same\r\nin progress")
+        let expected = (new as NSString).range(of: "same\r\nin progress")
+        #expect(LogText.retained(surviving, from: old, in: new) == expected)
+        #expect(LogText.retained(surviving, from: old, in: old + "…") == surviving)
+        let partial = NSRange(location: 3, length: 3)
+        #expect(LogText.retained(partial, from: "prefix\n", in: "fix\nnext\n") == nil)
+        let lastLine = NSRange(location: 7, length: 3)
+        let repeated = LogText.retained(lastLine, from: "prefix\nfix\n", in: "fix\nfix\nnext\n")
+        #expect(repeated == NSRange(location: 0, length: 3))
+    }
+
     @Test func denseMegabyteTailBoundsTheIndexWithoutMakingLaterMatchesUnreachable() {
         let large = String(repeating: "a", count: 1 << 20) + "warning: End"
         var search = LogSearch("a", in: large)
@@ -74,6 +110,56 @@ import Testing
         let updated = LogSearch("a", in: large + "\n", retaining: search.current)
         #expect(updated.current == search.current)
         #expect(LogSearch("warning:", in: large).current?.location == 1 << 20)
+    }
+
+    @Test func reverseNavigationRetracesTheSameNonOverlappingMatchesAcrossTheCountLimit() {
+        for length in [2_001, 2_003] {
+            let text = String(repeating: "a", count: length)
+            var search = LogSearch("aa", in: text)
+            let expected = Array(stride(from: 0, to: length - 1, by: 2))
+            var forward: [Int] = [], backward: [Int] = []
+            for _ in expected {
+                if let range = search.current { forward.append(range.location) }
+                search.move()
+            }
+            #expect(search.current?.location == 0)
+            for _ in expected {
+                search.move(backwards: true)
+                if let range = search.current { backward.append(range.location) }
+            }
+            #expect(forward == expected)
+            #expect(backward == expected.reversed())
+            let overlapping = NSRange(location: length - 2, length: 2)
+            #expect(LogSearch("aa", in: text, retaining: overlapping).current?.location == 0)
+        }
+    }
+
+    @Test func foldedMatchesSelectWholeOriginalCharactersAndCrossIndexWordBoundaries() {
+        let prefix = String(repeating: ".", count: 63)
+        let text = prefix + "Straße\r\n🔎 " + prefix + "STRASSE e\u{301} É"
+        var search = LogSearch("strasse", in: text)
+        #expect(search.count == 2)
+        #expect(search.current == (text as NSString).range(of: "Straße"))
+        search.move(backwards: true)
+        #expect(search.current == (text as NSString).range(of: "STRASSE"))
+        search.move()
+        #expect(search.current == NSRange(location: 63, length: 6))
+        var accent = LogSearch("é", in: text)
+        #expect(accent.count == 2)
+        #expect(accent.current?.length == 2)
+        accent.move()
+        #expect(accent.current?.length == 1)
+        #expect(LogSearch("s", in: "ß").count == 0)
+        #expect(LogSearch("ss", in: "sß").current == NSRange(location: 1, length: 1))
+    }
+
+    @Test func repetitiveMegabyteTailWithAnEmojiAndALongNearMatch() {
+        let body = String(repeating: String(repeating: "a", count: 5_200) + "\n", count: 198)
+        let text = "🔎\n" + body + "error: failed\n"
+        let query = String(repeating: "a", count: 500) + "z"
+        #expect(LogSearch(query, in: text).count == 0)
+        let expected = NSRange(location: text.utf16.count, length: 501)
+        #expect(LogSearch(query, in: text + query.uppercased()).current == expected)
     }
 
     @Test func longPastedTermsRetainCorrectOffsetsInAsciiAndUnicodeLogs() {

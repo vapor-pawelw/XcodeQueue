@@ -30,13 +30,16 @@ Search is literal and case-insensitive. Choose **Find Errors** or **Find
 Warnings** from the field's magnifying glass to look for `error:` or
 `warning:`. These are text shortcuts. They never filter out lines or
 replace queue diagnostics. Return or Command-G moves forward. Add Shift to
-move backward. Both directions wrap. **Done** or Escape returns focus to
-the output, where Command-C copies the selection. **Jump to Latest** resumes
-following output after scrolling back.
+move backward. Both directions wrap through the same non-overlapping
+matches. **Done** or Escape returns focus to the output, where Command-C
+copies the selection. **Jump to Latest** resumes following output after
+scrolling back.
 
 The app removes complete ANSI styling sequences from displayed text only.
-Find indexes up to 1,000 matches per query. When there are more, navigation
-continues through the tail on demand.
+As the tail rolls, Find and manual selections follow the longest surviving
+block of lines, including repeated diagnostics. For frequent terms, the
+counter shows **1000+ matches**. All matches remain reachable. Find records
+their start and end offsets in two bits per UTF-16 unit of displayed text.
 
 ## Verification
 
