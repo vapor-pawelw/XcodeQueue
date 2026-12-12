@@ -35,6 +35,8 @@ type account struct {
 	executable string
 	record     destination
 	receipt    accountReceipt
+	preview    bool
+	hasAssets  bool
 }
 
 type accountReceipt struct {
@@ -163,6 +165,9 @@ func digest(data []byte) string {
 }
 
 func (u *account) installAsset(root *os.Root, name string, existing destination, file filePlan, report *Report) error {
+	if name != accountHelper && (existing.info != nil || u.receipt.Files[name] != "") {
+		u.hasAssets = true
+	}
 	mode := os.FileMode(0600)
 	if file.executable {
 		mode = 0700

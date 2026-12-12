@@ -109,6 +109,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			fmt.Fprintln(stderr, "Usage: xq hook classify | pre-tool-use")
 			return 2
 		}
+	case "agents":
+		return runAgents(operands, stdout, stderr)
 	case workerCommand:
 		if len(operands) == 2 && operands[1] == runner.InheritWorkerLockFlag {
 			inheritWorkerLock = true

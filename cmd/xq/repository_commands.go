@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,41 @@ import (
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
+
+func runAgents(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 1 || (len(args) == 1 && args[0] != "--json") {
+		fmt.Fprintln(stderr, "Usage: xq agents [--json]")
+		return 2
+	}
+	assets, _, loadErr := integrations.Load()
+	home, homeErr := os.UserHomeDir()
+	executable, exeErr := os.Executable()
+	if err := errors.Join(loadErr, homeErr, exeErr); err != nil {
+		fmt.Fprintf(stderr, "xq agents: %v\n", err)
+		return 1
+	}
+	status := (install.Installer{Assets: assets}).InspectGlobal(home, executable)
+	var err error
+	if len(args) == 1 {
+		err = json.NewEncoder(stdout).Encode(status)
+	} else {
+		var output strings.Builder
+		fmt.Fprintln(&output, "Account integrations (files only, trust is managed in each client)")
+		for _, client := range status.Clients {
+			fmt.Fprintf(&output, "  %-10s %s\n", client.Target, client.State)
+			if client.Detail != "" {
+				fmt.Fprintf(&output, "             %s\n", client.Detail)
+			}
+		}
+		fmt.Fprintln(&output, "Use xq install --global CLIENT to install or update.")
+		_, err = io.WriteString(stdout, output.String())
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "xq agents: %v\n", err)
+		return 1
+	}
+	return 0
+}
 
 func runInstall(ctx context.Context, repo ports.Repository, cwd string, args []string, stdout, stderr io.Writer) int {
 	const usage = "Usage: xq install [--global] <claude|codex|opencode|all>"

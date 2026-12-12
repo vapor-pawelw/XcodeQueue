@@ -123,6 +123,10 @@ func installFile(root *os.Root, name string, file filePlan, report *Report, user
 var errDestinationChanged = errors.New("destination changed during installation")
 
 func recordWrite(root *os.Root, name string, before destination, content []byte, mode fs.FileMode, report *Report) error {
+	if report.preview {
+		report.Changed = append(report.Changed, name)
+		return nil
+	}
 	err := writeDestination(root, name, before, content, mode)
 	if errors.Is(err, errDestinationChanged) {
 		report.conflict(name, err.Error(), "Review the latest contents and rerun xq install.")

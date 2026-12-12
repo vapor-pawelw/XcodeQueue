@@ -156,3 +156,46 @@ func TestConcurrentAccountInstall(t *testing.T) {
 		t.Fatalf("%+v %v", final, err)
 	}
 }
+
+func TestInspectAccountIsPassiveAndMatchesInstaller(t *testing.T) {
+	i, home, exe := accountFixture(t)
+	check := func(states ...string) {
+		t.Helper()
+		s := i.InspectGlobal(home, exe)
+		if len(s.Clients) != 3 || s.SchemaVersion != 1 || s.Helper != "~/"+accountHelper {
+			t.Fatalf("unexpected report: %+v", s)
+		}
+		for j, client := range s.Clients {
+			if client.State != states[j] || len(client.Paths) != 2 && client.State != "unavailable" {
+				t.Errorf("want %s, got %+v", states[j], client)
+			}
+		}
+	}
+	check("missing", "missing", "missing")
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatal("inspection wrote to a new home")
+	}
+	r, err := i.InstallGlobal(home, "codex", exe)
+	if err != nil || len(r.Conflicts) > 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	check("missing", "installed", "missing")
+	writeFixture(t, filepath.Dir(exe), "xq", "test helper v2")
+	writeFixture(t, home, ".claude/settings.json", "not a JSON object")
+	t.Setenv("OPENCODE_CONFIG_DIR", t.TempDir())
+	before := fileSnapshots(t, home, r.Changed)
+	check("conflict", "update", "unavailable")
+	for name, current := range fileSnapshots(t, home, r.Changed) {
+		if !os.SameFile(before[name].info, current.info) || !before[name].info.ModTime().Equal(current.info.ModTime()) {
+			t.Errorf("inspection rewrote %s", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude/skills")); !os.IsNotExist(err) {
+		t.Fatal("inspection installed a skill")
+	}
+	r, err = i.InstallGlobal(home, "codex", exe)
+	if err != nil || len(r.Conflicts) > 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	check("conflict", "installed", "unavailable")
+}

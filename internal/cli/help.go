@@ -89,6 +89,10 @@ a report and return a nonzero exit code when it detects a problem.`},
 	{"recover", "", "Recheck the queue and safely restore interrupted work.",
 		`Run xq doctor first. Resolve the reported issue and preserve any worktree
 edits before retrying. Pending jobs can resume if the queue is unpaused.`},
+	{"agents", "[--json]", "Check the account integration files without installing anything.",
+		`Reports installed, missing, update, conflict or unavailable for each client.
+Installed means the files match this xq. Review hook trust in the client.
+Use xq -C DIR route to check whether a project uses the queue.`},
 	{"install", "[--global] <claude|codex|opencode|all>", "Install agent skills and hooks for your account or this worktree.",
 		`Use --global once per account to cover every linked worktree, including
 future ones. Hooks request queueing only for repositories set up with xq.

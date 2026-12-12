@@ -14,7 +14,7 @@ func TestCommandHelpDoesNotTouchRepository(t *testing.T) {
 	if all.code != 0 || all.stderr != "" || strings.Contains(all.stdout, "__worker") {
 		t.Fatalf("global help: %+v", all)
 	}
-	for _, name := range []string{"init", "route", "run", "status", "logs", "wait", "cancel", "pause", "resume", "doctor", "recover", "install", "clean", "version"} {
+	for _, name := range []string{"init", "route", "run", "status", "logs", "wait", "cancel", "pause", "resume", "doctor", "recover", "agents", "install", "clean", "version"} {
 		if strings.Count(all.stdout, "  xq "+name+" ") == 0 {
 			t.Errorf("%s is missing from help", name)
 		}

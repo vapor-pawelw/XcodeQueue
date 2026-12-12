@@ -48,6 +48,7 @@ type Report struct {
 	Conflicts              []Conflict
 	TrustSteps             []TrustStep
 	RepositoryInstructions string
+	preview                bool
 }
 
 type filePlan struct {
@@ -76,7 +77,7 @@ func (i Installer) Install(repositoryRoot, selector string) (Report, error) {
 }
 
 func (i Installer) install(base, selector string, user *account) (Report, error) {
-	var report Report
+	report := Report{preview: user != nil && user.preview}
 	p, err := i.plan(selector, &report, user)
 	if err != nil {
 		return Report{}, err
