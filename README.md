@@ -21,7 +21,8 @@ build, its output, and what is waiting behind it.
 | [Use two builders](#run-parallel-builds) | **Set Up → Advanced → Two dedicated**, then submit independent jobs with `--isolated` |
 | Follow a build | `xq logs job-1 -f` or select it in the app |
 | Find a failure | Filter the sidebar to unsuccessful jobs and press **⌘F** in the output |
-| [Connect an agent](#install-agent-integrations) | Choose the client in setup or run `xq install codex` in the task worktree |
+| [Connect an agent](#install-agent-integrations) | Choose **My account** in setup or run `xq install --global codex` once |
+| Check which queue an agent should use | `xq -C /path/to/build/folder route --json` |
 
 The examples use a Swift package. Replace `swift test` with the command you
 normally run. Use `xq help COMMAND` for the options and examples for a command.
@@ -43,17 +44,17 @@ cd XcodeQueue
 open gui/build/XcodeQueue.app
 ```
 
-Choose a Git repository or linked worktree. The app includes its own `xq`.
-Leave **Use xq in Terminal** on if you want to run the same tool from new
-terminal windows or agent hooks. Select any agent integrations you want,
-then click **Continue** to review and **Set Up** to apply the changes.
+Choose a Git repository or linked worktree. Select the agents you use.
+**My account** covers existing and future worktrees. Only projects with a
+registered queue send builds to XcodeQueue. Leave **Use xq in Terminal** on
+if you want the command in new Terminal windows. The app and account hooks
+each have their own copy. Click **Continue** to review and **Set Up** to apply.
 Use **⌘O** to open another project without repeating setup. See the
 [macOS guide](gui/README.md) for installation, shortcuts and troubleshooting.
 
 ### Command line
 
-From the XcodeQueue source checkout, build the binary and put it on the PATH
-used by your shell and agent clients.
+From the XcodeQueue source checkout, build the binary and put it on your PATH.
 
 ```sh
 mkdir -p "$HOME/.local/bin"
@@ -240,24 +241,55 @@ and [how to compare your own project](docs/work-items/28-builder-pool.md#target-
 
 ## Install agent integrations
 
-From the worktree where the client starts, run
-`xq install <claude|codex|opencode|all>`. Setup can happen before
-`xq init`. Registration enables command classification for the repository,
-including its linked worktrees. Install or check out the integration files in
-each worktree where you start a client. The binary includes the shared skill,
-hook adapters, and an optional template for your repository instructions.
+Choose **My account** in the app or run the command below once, from any
+folder. Replace `codex` with `claude`, `opencode` or `all` as needed.
 
-| Client | Hook coverage and setup |
+```sh
+xq install --global codex
+xq agents
+```
+
+This installs a skill and a hook or plugin in your user settings. Each
+agent uses a shared copy of `xq` at `~/.local/share/xcodequeue/agents/xq`.
+No project files or shell startup files are changed. `xq agents` checks the
+files against the current binary. After upgrading, repeat the install command
+to update the helper and any unmodified integration files.
+
+| Client | After installation |
 | --- | --- |
-| [Claude Code](integrations/claude/README.md) | Bash `PreToolUse`, targeting 2.1.330. Review and trust project hooks. The adapter needs `jq` or macOS `plutil`. |
-| [Codex CLI](integrations/codex/README.md) | Local shell `PreToolUse`, targeting 0.171.0. Use `/hooks` to review and trust the hook. The adapter needs Git and Python 3. |
-| [OpenCode](integrations/opencode/README.md) | V1 Bash on 1.18.29 or later V1, and the documented V2 shell hook. Review the project plugin and restart OpenCode. |
+| [Codex CLI](integrations/codex/README.md) | Restart Codex in a trusted project. Use `/hooks` to review and trust the user `PreToolUse` entry. |
+| [Claude Code](integrations/claude/README.md) | Restart Claude Code and review the Bash `PreToolUse` entry in `/hooks`. Workspace trust still applies. |
+| [OpenCode](integrations/opencode/README.md) | Review the user plugin and restart OpenCode. |
 
-Supported direct build, test, generation, and launch commands get an
-`xq run` hint. See the [classifier coverage](internal/classifier/README.md)
-for supported tools, repository script rules, and shell syntax. The
-[macOS validation report](docs/validation/target-mac.md) records the surrogate
-runs and pending live-client checks.
+### Which project gets the build?
+
+The agent checks the **directory where the build will run**. That can be a
+different project from the one open in the app or the agent's starting folder.
+
+```sh
+xq -C "/path/to/task/App" route --json
+```
+
+- **`queue`** means the Git repository is registered. All its linked
+  worktrees share the queue. Submit with the same directory, for example
+  `xq -C "/path/to/task/App" run --snapshot -- swift test`. The job uses
+  the task checkout's inputs and runs in `App` in the builder. Omit
+  `--snapshot` to build the local commit.
+- **`direct`** means the agent can run its original command with the normal
+  client permissions. An independent clone has its own registration. Folders
+  outside Git and unregistered repositories use this path.
+- **An error** means the agent should report the problem. A pause, a blocked
+  builder, a failed submission or a wait timeout never authorizes a second build.
+
+Hooks stop supported direct builds in registered projects and explain where
+to resubmit them. They never run a command on the agent's behalf. An explicit
+`xq run` always requires a queue. See [supported commands and shell syntax](internal/classifier/README.md)
+and [how to check or remove an integration](docs/validation/agent-routing.md).
+
+For project files instead, choose **This worktree** or run `xq install codex`
+in that checkout. This older mode needs `xq` on the hook PATH. A different
+worktree may need its own files. Existing local installations stay in place.
+Review them before enabling both scopes, since two hooks can run for one call.
 
 ## State, logs, and cleanup
 

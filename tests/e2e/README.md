@@ -6,6 +6,12 @@ its own queue. Most jobs use a small Go program, `fixtureprog`, so outputs,
 timing and cancellation are predictable. Some scenarios exercise Git,
 shell commands and the installed hooks directly.
 
+The [agent routing checks](../../docs/validation/agent-routing.md) run
+`TestAccountAgentsAcrossWorktrees`, `TestAccountHookRoutingFailure` and
+`TestRoute*` with temporary user settings. They cover later worktrees, multiple
+registrations, independent clones, working-directory changes and damaged Git
+metadata. `TestInstallerAndHooks` covers the original worktree installation.
+
 ## Command
 
 Run the end-to-end suite from the repository root.

@@ -1,4 +1,4 @@
-# XQ-07 classifier and hook contract
+# Classifier and hook contract
 
 The Go package is `xcodequeue/internal/classifier` in the XQ-01 module.
 `Classify(ctx, request, resolve)` accepts shell text and an absolute cwd. It
@@ -8,7 +8,24 @@ directory. `RepositoryResolver(repo ports.Repository)` uses the XQ-02 Git
 common directory and builder registration to recognize all registered
 worktrees, including linked task worktrees.
 
-## CLI protocol for XQ-12, XQ-13, XQ-14 and XQ-17
+## Account hooks and routing
+
+The [account skill](../../integrations/shared/account-SKILL.md) asks
+`xq -C DIR route --json` which repository owns a build. `ResolveRoute`
+also serves every adapter. It checks the registration in the state directory
+for the canonical Git common directory. A missing builder, pause or failed
+job cannot turn an existing registration into `direct`. A missing registration
+beside durable state or an unreadable registration is an error.
+
+Account Codex and Claude hooks call `xq hook pre-tool-use` with one JSON
+event on stdin. The adapter passes the Bash event's `cwd` and
+`tool_input.command` to `Classify`. A normal pass is silent. Diagnostics
+use `systemMessage`. Blocks and lookup errors use
+`hookSpecificOutput.permissionDecision` set to `deny`. Extra client fields
+are accepted. The adapter never grants permission. OpenCode uses the same
+classification through the versioned JSON protocol below.
+
+## Classifier CLI protocol
 
 XQ-17 wires `xq hook classify` to
 `classifier.RunHook(ctx, stdin, stdout, classifier.RepositoryResolver(repo))`.

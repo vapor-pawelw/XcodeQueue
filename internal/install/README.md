@@ -1,13 +1,36 @@
-# XQ-11 installer handoff
+# Installing integrations
+
+## Account scope
+
+`xq install --global <claude|codex|opencode|all>` calls `Installer.InstallGlobal`
+without discovering a repository. Each client gets the embedded
+`integrations/shared/account-SKILL.md` and a user hook or plugin. The
+installer merges the JSON settings for Bash integrations and binds the
+OpenCode adapter to the same executable at `~/.local/share/xcodequeue/agents/xq`.
+User directories come from the selected client configuration and must
+resolve under the home folder. Existing links and custom files become
+conflicts. See [paths, upgrades and removal](../../docs/validation/agent-routing.md).
+
+The shared helper is a copy of the running executable. Only unmodified files
+recorded in `~/.local/share/xcodequeue/agents/installed.json` can be replaced
+during an update. This receipt tracks individual assets by SHA-256. Client
+configuration documents remain under user control. An installation can succeed
+for one client and report a conflict for another. Report paths start with `~/`.
+
+`xq agents --json` calls `InspectGlobal`. It uses the installation plan and
+merge checks in preview mode. No files are created or replaced, and no agent
+or hook runs. The result describes file state separately from client trust.
+
+## Worktree scope
 
 Use one selector with `xq install <claude|codex|opencode|all>`.
-There are no install flags. XQ-17 handles help and argument count, resolves the
+The CLI handles help and argument count, resolves the
 current Git **worktree root** from the caller's directory, and passes that root
 and selector to `install.Installer.Install`. Use the source worktree root even
 when a separate builder is registered. Installation works before `xq init`.
 Explicit target selection follows the [Crit quick-install model](https://github.com/tomasz-tomczyk/crit/blob/main/integrations/README.md#quick-install).
 
-## Embed the inputs
+### Embed the inputs
 
 Pass the adapter manifests as a slice of `model.InstallManifest`. The built
 command supplies all three. One target only needs its own manifest. The installer
@@ -27,7 +50,7 @@ as a template the user can add to their existing instructions if desired. The
 manifest contract declares no instruction-file destination, so installation
 leaves repository instruction files untouched.
 
-## Handle the report
+### Handle the report
 
 - Print `Changed` and `Unchanged` as worktree-relative paths. A repeat with the
   same inputs and files reports zero changes. An existing asset with different

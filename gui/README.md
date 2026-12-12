@@ -119,9 +119,11 @@ and **Review**. Move between them with Back/Continue, the page dots or a horizon
 two-finger swipe in either direction. A swipe that starts over an editable field or
 sideways-scrolling output is left to that control.
 
-**Choose**: the repository or task worktree, the agent clients (Claude Code, Codex
-CLI, OpenCode; detected ones are pre-selected, every client can be selected by
-hand) and **Use xq in Terminal**. **Advanced** offers a custom `xq` and the
+On **Choose**, select the repository or task worktree and any agent integrations.
+**My account** is the default. One installation works in every checkout on this
+account, including worktrees created later. **This worktree** adds files only to
+the selected checkout. **Use xq in Terminal** is independent of account setup.
+**Advanced** offers a custom `xq` and the
 builder choice. New queues default to one dedicated builder. A main-worktree
 builder switches the main checkout. Two dedicated builders use extra disk for
 a second persistent worktree and leave existing checkouts alone. Only independent
@@ -142,10 +144,10 @@ upgrade uses `xq init --builder-pool --if-paused-single`. If the CLI refuses
 the request, setup skips the remaining installations and never retries without
 the condition. Refresh and review the current queue before trying again.
 
-**Review**: the queue is read (`xq status --json`, read-only) and the page lists
-exactly what **Set Up** will do: register or upgrade the chosen builders, add the
-skill and hooks per chosen client (one `xq install <client>` each, never `all`),
-and the Terminal command change. Only that one button writes anything. Opening,
+On **Review**, check the queue, selected agents, installation scope and Terminal
+changes. Expand **Integration files** to see account paths. Setup reads the queue
+with `xq status --json`. Only **Set Up** applies changes. Each chosen client
+gets a separate `xq install <client> --global` or `xq install <client>` call. Opening,
 skipping, choosing, paging and swiping never register, install or edit a file. A
 run reports each step independently (builder, each client with its conflicts and
 trust steps, the Terminal command), then re-reads the queue and the Terminal
@@ -215,14 +217,24 @@ PATH for new terminal sessions. No `sudo`, nothing outside your home folder.
   main window shows a banner with a single **Restore Terminal Command** action (also
   in Settings, with status). Nothing is restored automatically.
 
-Installed hooks call `xq` through PATH, which is why the Terminal command matters
-for agents.
+Worktree-local hooks need `xq` on PATH. The account integrations use their own
+copy at `~/.local/share/xcodequeue/agents/xq`, even if the app moves or the
+Terminal copy disappears.
 
 ### Detection and worktree scope
 
 - Claude Code, Codex CLI and OpenCode are detected by file presence in PATH
   (absolute entries only) and conventional home, Homebrew and `/usr` locations.
-  Candidates are never executed. Detection does not prove hooks are active.
+  Detection never runs the agent executables. Setup asks the selected `xq` for
+  a read-only comparison with `xq agents --json`. **Installed** means the
+  files match. The client decides whether to trust and load them.
+- Detected clients are suggested when they need installation. Clients already
+  configured in the other scope stay unchecked. A second installation can
+  cause two hooks to run. Setup warns before confirmation and preserves
+  existing files in the other scope.
+- An agent checks `xq -C DIR route --json` for its actual build directory.
+  Switching projects in the app leaves that decision unchanged. See
+  [agent routing and verification](../docs/validation/agent-routing.md).
 - Setup resolves symlinks before locating the worktree. Review, all setup
   commands and the saved queue selection use the same physical root. If the
   link or worktree changes, setup stops before the next step. Refresh and
@@ -245,7 +257,9 @@ real `xq`, moves it, launches it with a disposable `HOME`, a PATH without `xq` a
 throwaway bundle identifier, and drives setup through macOS Accessibility. It checks
 that nothing is written before **Set Up**, one PATH block in each of `.zshenv` and
 `.zprofile` with the user's own `.zprofile` line kept, the Terminal copy, the builder
-and only the chosen integrations (in the selected worktree only), that new zsh
+and only the chosen account integrations. It checks routing from two linked
+checkouts and an unrelated directory, a separate worktree-only installation,
+and that new zsh
 shells (login, login interactive, interactive, plain) resolve the installed `xq`
 even though `path_helper` and a Homebrew-style `.zprofile` line put a disposable
 prefix with an older `xq` first, that repeating setup changes nothing, that

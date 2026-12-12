@@ -1,4 +1,20 @@
-# XQ-12 Claude Code adapter
+# Claude Code adapter
+
+## Install once for this account
+
+Run `xq install --global claude`. XcodeQueue puts the [personal skill](https://code.claude.com/docs/en/skills)
+in `~/.claude/skills/xcodequeue/SKILL.md` and adds a [Bash `PreToolUse` hook](https://code.claude.com/docs/en/hooks)
+to `~/.claude/settings.json`. A custom `CLAUDE_CONFIG_DIR` replaces `~/.claude`.
+Restart Claude Code and check `/hooks` and workspace trust.
+
+The account hook runs `"$HOME/.local/share/xcodequeue/agents/xq" hook pre-tool-use`
+directly. It needs Git but no shell adapter, `jq`, `plutil` or Terminal copy
+of `xq`. It uses the event directory and the same classifier as the project
+adapter. An unrelated project keeps its normal permission flow. A failure
+to determine the repository requests a denial with a diagnostic.
+See [account routing and verification](../../docs/validation/agent-routing.md).
+
+## Optional worktree-local installation
 
 A repo-local `PreToolUse` hook for Claude Code's `Bash` tool. It forwards the
 command and Claude's current `cwd` to `xq hook classify` (version 1 protocol in
@@ -11,7 +27,7 @@ returns Claude's documented response.
 | `manifest.json` | Version 1 install manifest ([XQ-01](../../testdata/contracts/README.md)) consumed by the installer. |
 | `adapter_test.go`, `testdata/` | Synthetic event tests, including a classifier-backed stand-in for `xq`. |
 
-## Behavior
+### Worktree script behavior
 
 - Event: `PreToolUse`, matcher `Bash`. The script reads `tool_name`,
   `tool_input.command` and `cwd`. `cwd` is Claude's current directory, so it
@@ -32,7 +48,7 @@ returns Claude's documented response.
 - The script only parses text and calls `xq hook classify`. It never executes or
   rewrites the submitted command.
 
-## Setup
+### Worktree setup
 
 `xq install claude` applies `manifest.json`: copies the shared skill to
 `.claude/skills/xcodequeue/SKILL.md`, the hook to

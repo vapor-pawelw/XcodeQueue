@@ -9,6 +9,7 @@ covers the bundled command, Terminal setup, agent discovery and native tests.
 
 | Goal | Start here |
 | --- | --- |
+| Connect agents once and check how each build is routed | [Account integrations and worktrees](validation/agent-routing.md) |
 | Measure where a real build spends time | [Queue and Git LFS benchmark](validation/lfs-benchmark.md) |
 | Try parallel Xcode builds without touching a project | [Two independent builds in a temporary repository](validation/parallel-xcode.md) |
 | Check the CLI against disposable Git repositories | [End-to-end tests](../tests/e2e/README.md) |

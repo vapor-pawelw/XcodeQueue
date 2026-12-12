@@ -1,13 +1,31 @@
 # Codex CLI adapter
 
+## Install once for this account
+
+Run `xq install --global codex`. The [user skill](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills)
+goes in `~/.agents/skills/xcodequeue/SKILL.md`. The installer adds a Bash
+`PreToolUse` group to `$CODEX_HOME/hooks.json` (normally `~/.codex/hooks.json`).
+Its command runs `"$HOME/.local/share/xcodequeue/agents/xq" hook pre-tool-use`
+directly. The hook needs Git and works without project scripts, Python or a
+Terminal copy of `xq`. Restart Codex and use [`/hooks`](https://learn.chatgpt.com/docs/hooks#where-codex-looks-for-hooks)
+to review and trust the user hook. Check any existing project registrations
+before enabling both scopes.
+
+The [routing check](../../docs/validation/agent-routing.md) uses the directory
+in the event. An unrelated repository gets a silent pass. A recognized build
+in a registered repository gets a denial and a resubmission hint. An error
+resolving the repository also requests a denial, with a diagnostic.
+
+## Local shell events
+
 The adapter targets local macOS Codex CLI. The local binary reported
 `codex-cli 0.171.0`. That version exposes local shell calls, including
 `exec_command`, as `PreToolUse` events with the canonical tool name `Bash`.
 The original shell text is in `tool_input.command`. For local execution,
 Codex resolves the tool's working directory (including `workdir`) before
 sending it in the event's top-level `cwd`. The hook process starts in the
-session directory. The launcher finds the installed adapter through that
-directory's Git root and passes the event directory to the classifier.
+session directory. Only the worktree-local launcher looks up its script
+through that directory's Git root.
 [Hooks guide](https://learn.chatgpt.com/docs/hooks#pretooluse) ·
 [0.171.0 exec handler](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs#L331-L365) ·
 [0.171.0 event serialization](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/hooks/src/events/pre_tool_use.rs#L102-L116)
@@ -28,7 +46,7 @@ directory instead of the remote command's working directory.
 [Tool coverage](https://learn.chatgpt.com/docs/hooks#tool-coverage) ·
 [0.171.0 event serialization](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/hooks/src/events/pre_tool_use.rs#L173-L196)
 
-## Installation and trust
+## Optional worktree-local installation
 
 1. Make `git`, `python3`, and the integrated `xq` binary available on Codex's
    hook PATH. Run `xq install codex` from the checkout where Codex will start.

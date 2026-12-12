@@ -1,4 +1,17 @@
-# XQ-14 OpenCode adapter
+# OpenCode adapter
+
+## Install once for this account
+
+Run `xq install --global opencode`. The installer writes a [user plugin](https://opencode.ai/docs/plugins/)
+at `~/.config/opencode/plugins/xcodequeue.js` and a [skill](https://opencode.ai/docs/skills/)
+at `~/.config/opencode/skills/xcodequeue/SKILL.md`. It honors `OPENCODE_CONFIG_DIR`,
+then `XDG_CONFIG_HOME/opencode`. Review the plugin and restart OpenCode.
+
+The account plugin runs `~/.local/share/xcodequeue/agents/xq` directly, so
+project settings, `XQ_BIN` and the Terminal installation do not select the
+classifier. Both scopes use the same event adaptation and [routing rules](../../docs/validation/agent-routing.md).
+
+## Optional worktree-local installation
 
 `xcodequeue.js` installs to `.opencode/plugins/xcodequeue.js` (see
 `manifest.json`, install manifest version 1). It sends each shell tool call to
@@ -25,7 +38,7 @@ directory throw a `XcodeQueue hook error`, so the call does not run. A `pass`
 diagnostic is logged via `client.app.log` (warn) when a client is available,
 and never blocks.
 
-## Installation and existing configuration
+## Worktree setup and existing configuration
 
 Both API generations auto-discover `.js` files in `.opencode/plugins/`, so the
 manifest has no `config_edits`: the user's `opencode.json(c)` `plugin` or

@@ -34,6 +34,11 @@ compose them at the CLI entry point. The numbered work items refine
 
 ## CLI and state
 
+Use `xq -C DIR COMMAND …` to select a source working directory explicitly for
+repository commands. The prefix applies to `xq` only. Arguments after the
+submission separator belong to the requested program. Hooks obtain the actual
+working directory from the client event.
+
 | Command | Contract |
 | --- | --- |
 | `xq help [COMMAND]` / `xq version` | Read command usage, examples or the installed version, including outside a worktree. |
@@ -48,7 +53,9 @@ compose them at the CLI entry point. The numbered work items refine
 | `xq pause --abort` | Pause and request cancellation of the only active job. Multiple active jobs require a target. |
 | `xq pause --abort --if-active JOB [--if-job TOKEN]` | Atomically pause and request cancellation of a matching active job. A refusal leaves pause and the jobs unchanged. |
 | `xq doctor [--json]` / `xq recover` | Inspect diagnostics or explicitly recover interrupted work. Recovery preserves pause, rechecks pending deadlines and can dispatch work if unpaused. |
-| `xq install <claude\|codex\|opencode\|all>` | Install the worktree-local skill and hook integration. |
+| `xq route [--json]` | Read-only check of the actual build directory. Return `queue` for registered Git repositories or `direct` for unrelated folders. An unresolved registration is an error. |
+| `xq agents [--json]` | Compare account integration files with this binary. Client-side trust is separate. |
+| `xq install [--global] <claude\|codex\|opencode\|all>` | Install the worktree-local integration by default or use `--global` once per account. |
 | `xq clean [--apply [--if-preview TOKEN]] [--json]` | Preview dedicated builder cleanup by default. Guarded apply checks the inventory and physical checkout under maintenance before removing outputs. |
 
 - Admit in durable FIFO order. `--request-id` retries return the same reference for
@@ -112,9 +119,12 @@ compose them at the CLI entry point. The numbered work items refine
 
 ## Agent boundary
 
-Use one skill and one shared command classifier. Three small adapters translate agent
-events into that classifier. Known build/test/generate/project launch commands in a
+The [account skill](../../integrations/shared/account-SKILL.md) checks the source
+directory before a build. The worktree skill retains its project-specific
+instructions. All three clients use one classifier and the same registration
+lookup as `route`. Known build/test/generate/project launch commands in a
 registered repository are blocked with a [hint about current edits and HEAD](51-agent-guidance.md). Routine read-only commands,
 already queued commands, and unrelated repos pass. The hook acts before execution and
 does not silently rewrite compound shell expressions. Document coverage by client
-and version. Project hooks, skill and repo instructions are complementary.
+and version. Installation does not grant tool permissions. The client chooses
+whether to load and trust its hooks.

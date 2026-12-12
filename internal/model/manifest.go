@@ -16,8 +16,8 @@ const (
 	InstallOpenCode InstallTarget = "opencode"
 )
 
-// InstallManifest describes one client's project-local installation. Source
-// paths address the assets embedded with xq and destinations address the repo.
+// InstallManifest describes one client's installation. Source paths address
+// the embedded assets. Destinations are relative to the selected scope root.
 type InstallManifest struct {
 	SchemaVersion    int             `json:"schema_version"`
 	Target           InstallTarget   `json:"target"`
