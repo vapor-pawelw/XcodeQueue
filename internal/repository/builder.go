@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -170,24 +171,37 @@ func (record registrationRecord) bind(ctx context.Context, create bool) (model.B
 	return b, writeRegistration(record)
 }
 
-// Only populate the fresh, empty checkout created by this invocation. Pin
-// both Git's index and the working directory rather than rediscovering them
-// through a mutable .git file when the child starts.
+// Only populate the fresh, empty checkout created by this invocation.
+// A hard reset can overwrite another worktree's staged changes if even
+// the admin directory is exchanged after the Git child starts.
 func populateBuilder(ctx context.Context, b model.Builder) error {
 	entries, err := os.ReadDir(b.Path)
 	if err != nil {
 		return err
 	}
 	if len(entries) != 1 || entries[0].Name() != ".git" {
-		return fmt.Errorf("new builder %q already contains files; refusing to reset it", b.Path)
+		return fmt.Errorf("new builder %q already contains files; refusing to populate it", b.Path)
 	}
-	if _, err := os.Lstat(filepath.Join(b.Identity.GitDir, "index")); !errors.Is(err, os.ErrNotExist) {
-		if err != nil {
-			return err
-		}
-		return fmt.Errorf("new builder %q already has an index; refusing to reset it", b.Path)
+	admin, err := os.OpenRoot(b.Identity.GitDir)
+	if err != nil {
+		return err
+	}
+	defer admin.Close()
+	info, err := admin.Stat(".")
+	if err != nil {
+		return err
+	}
+	id, err := fileid.Of(info)
+	if err != nil {
+		return err
+	}
+	if id != b.Identity.Admin {
+		return fmt.Errorf("worktree identity changed at %q before checkout", b.Path)
 	}
 	verify := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := checkoutlock.CheckHeld(ctx, b); err != nil {
 			return err
 		}
@@ -196,12 +210,34 @@ func populateBuilder(ctx context.Context, b model.Builder) error {
 	if err := verify(); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	// Build a new index privately. Link it into the opened admin directory
+	// without replacing an existing index. Install it before filters run so
+	// interrupted setup can verify the checkout after the Git child exits.
+	stage := "xq-setup-" + rand.Text()
+	if err := admin.Mkdir(stage, 0700); err != nil {
 		return err
 	}
-	_, err = git(context.WithoutCancel(ctx), b.Path, b.Identity.GitDir, builderGitArgs(
-		"--work-tree=.", "reset", "--hard", "--no-recurse-submodules", "HEAD")...)
-	return errors.Join(err, ctx.Err(), verify())
+	defer admin.Remove(stage)
+	index := filepath.Join(stage, "index")
+	defer admin.Remove(index)
+	opts := gitOptions{env: []string{"GIT_INDEX_FILE=" + filepath.Join(b.Identity.GitDir, index)}}
+	run := func(command, argument string) error {
+		if err := verify(); err != nil {
+			return err
+		}
+		args := builderGitArgs("--work-tree=.", command, argument)
+		_, err := runGitCommand(context.WithoutCancel(ctx), b.Path, b.Identity.GitDir, opts, args...)
+		return errors.Join(err, verify())
+	}
+	if err := run("read-tree", "HEAD"); err != nil {
+		return err
+	}
+	if err := admin.Link(index, "index"); err != nil {
+		return fmt.Errorf("install new builder index at %q: %w", b.Path, err)
+	}
+	// Keep using the private index and the child's physical working
+	// directory. Without --force, checkout-index preserves existing files.
+	return run("checkout-index", "--all")
 }
 
 // Git discovery can outlast the directory at the builder path. Only bind
