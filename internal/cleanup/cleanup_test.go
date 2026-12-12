@@ -21,7 +21,7 @@ import (
 
 type fixture struct {
 	reg model.Registration
-	s   *store.Store
+	s   ports.Store
 }
 
 func setup(t *testing.T, mode model.BuilderMode) fixture {
@@ -150,10 +150,16 @@ func TestPreviewApplyAndPreserve(t *testing.T) {
 		}
 		var report Report
 		requireOK(t, json.Unmarshal([]byte(stdout), &report))
-		expected := Report{1, apply, 10, []Entry{
+		expected := Report{SchemaVersion: 1, Applied: apply, EstimatedBytes: 10, Entries: []Entry{
 			{f.output("DerivedData"), 7, "derived_data"},
 			{f.output("artifact"), 3, "artifact"},
-		}, []Failure{}}
+		}, Failures: []Failure{}}
+		if !apply {
+			if report.PreviewToken == "" {
+				t.Fatal("preview has no token")
+			}
+			expected.PreviewToken = report.PreviewToken
+		}
 		if !reflect.DeepEqual(report, expected) {
 			t.Fatalf("report = %+v, want %+v", report, expected)
 		}

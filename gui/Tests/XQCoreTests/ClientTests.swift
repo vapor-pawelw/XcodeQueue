@@ -13,7 +13,7 @@ import Testing
         #expect(XQCommand.pause(abort: true).arguments == ["pause", "--abort"])
         #expect(XQCommand.resume.arguments == ["resume"])
         #expect(XQCommand.cleanPreview.arguments == ["clean", "--json"])
-        #expect(XQCommand.cleanApply.arguments == ["clean", "--apply", "--json"])
+        #expect(XQCommand.cleanApply(ifPreview: "token").arguments == ["clean", "--apply", "--if-preview", "token", "--json"])
     }
 
     /// Arguments reach the CLI untouched: no shell expansion, splitting or

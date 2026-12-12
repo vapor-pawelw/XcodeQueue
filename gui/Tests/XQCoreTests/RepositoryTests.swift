@@ -302,12 +302,15 @@ private struct PrivateHomeRunner: CommandRunning {
         model.dismissConfirmation()
         #expect(model.canSwitchRepository)
 
-        try box.cli.setStatus("idle") { $0["paused"] = true }
+        try box.cli.setStatus("idle") { status in
+            status["paused"] = true
+            status["ready_to_edit"] = true
+        }
         try box.cli.write(#"{"schema_version":1,"applied":false,"estimated_bytes":0,"entries":[]}"#, as: "clean-preview.json")
         await model.refresh()
         await model.previewCleanup()
         let cleanup = model.cleanup
-        guard case .preview = cleanup else { Issue.record("Expected a cleanup preview"); return }
+        guard case .preview = cleanup else { Issue.record("Expected a cleanup preview, got \(cleanup)"); return }
         #expect(!model.canSwitchRepository)
         try model.openRepository(at: other, defaults: box.defaults)
         #expect(model.cleanup == cleanup && model.settings == box.cli.settings)

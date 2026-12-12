@@ -13,7 +13,7 @@ public enum XQCommand: Equatable, Sendable {
     case pauseIfActive(String, ifJob: String? = nil)
     case resume
     case cleanPreview
-    case cleanApply
+    case cleanApply(ifPreview: String)
 
     /// The argv after the executable path.
     public var arguments: [String] {
@@ -28,7 +28,7 @@ public enum XQCommand: Equatable, Sendable {
         case .pauseIfActive(let id, let token): ["pause", "--abort", "--if-active", id] + Self.jobGuard(token)
         case .resume: ["resume"]
         case .cleanPreview: ["clean", "--json"]
-        case .cleanApply: ["clean", "--apply", "--json"]
+        case .cleanApply(let token): ["clean", "--apply", "--if-preview", token, "--json"]
         }
     }
 
@@ -181,11 +181,35 @@ public struct XQClient: Sendable {
     public func resume() async throws { _ = try await execute(.resume) }
 
     public func cleanPreview() async throws -> CleanReport {
-        try decode(try await execute(.cleanPreview), command: "clean")
+        let report: CleanReport = try decode(try await execute(.cleanPreview), command: "clean")
+        guard report.applied != true, report.schemaVersion == nil || report.schemaVersion == 1,
+              report.estimatedBytes >= 0, report.entries.allSatisfy({ !$0.path.isEmpty && ($0.bytes ?? 0) >= 0 }),
+              Set(report.entries.map(\.path)).count == report.entries.count else {
+            throw XQError.malformedOutput(command: "clean", detail: "expected a cleanup preview")
+        }
+        return report
     }
 
-    public func cleanApply() async throws -> CleanReport {
-        try decode(try await execute(.cleanApply), command: "clean --apply")
+    public func cleanApply(ifPreview token: String) async throws -> CleanReport {
+        guard CleanReport.usableToken(token) else {
+            throw XQError.malformedOutput(command: "clean", detail: "invalid preview token")
+        }
+        let result = try await execute(.cleanApply(ifPreview: token))
+        let command = "clean --apply"
+        if result.exitCode != 0 {
+            let diagnostic = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard var partial: CleanReport = try? decode(result, command: command),
+                  partial.schemaVersion == 1, partial.applied == true, !partial.failures.isEmpty else {
+                throw XQError.commandFailed(command: command, exitCode: result.exitCode, stderr: diagnostic)
+            }
+            partial.applyDiagnostic = diagnostic.isEmpty ? nil : diagnostic
+            return partial
+        }
+        let report: CleanReport = try decode(result, command: command)
+        guard report.schemaVersion == 1, report.applied == true else {
+            throw XQError.malformedOutput(command: command, detail: "expected a cleanup result")
+        }
+        return report
     }
 
     func execute(_ command: XQCommand) async throws -> CommandResult {
@@ -214,6 +238,8 @@ public struct XQClient: Sendable {
             throw XQError.launchFailed(error.localizedDescription)
         }
         if result.timedOut { throw XQError.timedOut(command: name) }
+        // cleanApply distinguishes a refusal from a structured partial apply.
+        if case .cleanApply = command { return result }
         guard result.exitCode == 0 else {
             throw XQError.commandFailed(
                 command: name, exitCode: result.exitCode,

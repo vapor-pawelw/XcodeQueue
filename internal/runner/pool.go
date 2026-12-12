@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"xcodequeue/internal/checkoutlock"
+	"xcodequeue/internal/cleanup"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -231,17 +232,14 @@ func (w *worker) prepareSlotOutput() error {
 }
 
 func (w *worker) checkSlotOutput(create bool) error {
+	if create {
+		return cleanup.PrepareSlotOutput(w.reg, w.slot-1)
+	}
 	dir := w.reg.SlotOutputDir(w.slot - 1)
-	// Cleanup may have removed the slot's directory. Create one level at a
-	// time and refuse symlinks so misconfigured slots cannot share outputs.
+	// Diagnostics are read-only. An explicit clean may have removed a slot.
 	for _, path := range []string{filepath.Dir(dir), dir} {
-		if create {
-			if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-				return err
-			}
-		}
 		info, err := os.Lstat(path)
-		if !create && errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		if err != nil {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -24,7 +25,8 @@ type Store interface {
 // IdentityLookup is satisfied by the process supervisor's LookupIdentity method.
 type IdentityLookup func(context.Context, int) (model.ProcessIdentity, error)
 
-// SlotVerifier rechecks a pool checkout immediately before maintenance.
+// SlotVerifier checks a pool checkout without taking a mutation lock.
+// Apply owns all the checkout locks before calling it.
 type SlotVerifier func(context.Context, model.Registration, int) error
 
 type Report struct {
@@ -33,6 +35,7 @@ type Report struct {
 	EstimatedBytes int64     `json:"estimated_bytes"`
 	Entries        []Entry   `json:"entries"`
 	Failures       []Failure `json:"failures"`
+	PreviewToken   string    `json:"preview_token,omitempty"`
 }
 
 type Entry struct {
@@ -51,10 +54,10 @@ type Failure struct {
 // reading the inventory or inspecting any output. A nil report is a refusal.
 // A non-nil report can have path failures and a separate lease release error.
 func Clean(ctx context.Context, reg model.Registration, store Store, lookup IdentityLookup, apply bool) (*Report, error) {
-	return clean(ctx, reg, store, lookup, nil, apply)
+	return clean(ctx, reg, store, lookup, nil, apply, "")
 }
 
-func clean(ctx context.Context, reg model.Registration, store Store, lookup IdentityLookup, verify SlotVerifier, apply bool) (report *Report, err error) {
+func clean(ctx context.Context, reg model.Registration, store Store, lookup IdentityLookup, verify SlotVerifier, apply bool, ifPreview string) (report *Report, err error) {
 	if reg.Builder.Mode != model.BuilderDedicated {
 		return nil, denied("cleanup requires a dedicated builder")
 	}
@@ -88,22 +91,45 @@ func clean(ctx context.Context, reg model.Registration, store Store, lookup Iden
 		defer func() {
 			err = errors.Join(err, endMaintenance(ctx, store, lease.Token))
 		}()
-	}
-
-	if verify != nil {
-		// Read again under the maintenance lease on apply. Setup may have
+		// Read again under the maintenance lease. Setup may have
 		// added a slot after our initial snapshot but before acquisition.
 		snapshot, err = store.Snapshot(ctx)
 		if err != nil {
 			return nil, err
 		}
+		if snapshot.Registration != reg || snapshot.Maintenance == nil || *snapshot.Maintenance != lease {
+			return nil, denied("registration or cleanup lease changed; inspect xq doctor")
+		}
+	}
+
+	bindings, err := captureCheckouts(snapshot)
+	if err != nil {
+		return nil, denied(fmt.Sprintf("verify builder identity: %v", err))
+	}
+	if apply {
+		// Diagnostics deliberately avoid flock. Maintenance must instead
+		// exclude surviving Git owners through inspection and deletion.
+		for i := range snapshot.BuilderSlots() {
+			builder := reg.PoolBuilder(i)
+			builder.Identity = bindings.Builders[i]
+			if builder.Identity.Lock.Inode == 0 {
+				continue // Unbound legacy single builder.
+			}
+			_, release, err := checkoutlock.Acquire(ctx, builder)
+			if err != nil {
+				return nil, denied(fmt.Sprintf("verify %s is idle: %v", model.SlotID(i), err))
+			}
+			defer release()
+		}
+	}
+	if verify != nil {
 		for i := range snapshot.Slots {
 			if err := verify(ctx, reg, i); err != nil {
 				return nil, denied(fmt.Sprintf("%s could not be verified: %v", model.SlotID(i), err))
 			}
 		}
 	}
-	return cleanOutputs(ctx, reg, apply)
+	return cleanOutputs(ctx, snapshot, bindings, apply, ifPreview)
 }
 
 func checkReady(snapshot model.QueueSnapshot) error {
