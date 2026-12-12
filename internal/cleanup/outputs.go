@@ -53,7 +53,7 @@ type candidate struct {
 
 var outputName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 
-func cleanOutputs(ctx context.Context, snapshot model.QueueSnapshot, apply bool, ifPreview string) (*Report, error) {
+func cleanOutputs(ctx context.Context, snapshot model.QueueSnapshot, bindings checkoutBindings, apply bool, ifPreview string) (*Report, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -79,7 +79,7 @@ func cleanOutputs(ctx context.Context, snapshot model.QueueSnapshot, apply bool,
 		return nil, err
 	}
 	if err := json.NewEncoder(digest).Encode([]any{
-		"xq-clean-v1", snapshot.Registration, snapshot.Slots, stateID, outputs,
+		"xq-clean-v2", snapshot.Registration, snapshot.Slots, bindings, stateID, outputs,
 	}); err != nil {
 		return nil, err
 	}
@@ -116,6 +116,14 @@ func cleanOutputs(ctx context.Context, snapshot model.QueueSnapshot, apply bool,
 		if err := verifyPlan(state, root, snapshot, outputs, candidates); err != nil {
 			return nil, fmt.Errorf("cleanup preview changed. Review a new preview: %w", err)
 		}
+	}
+	// A large output walk can outlast the initial checkout verification.
+	current, err := captureCheckouts(snapshot)
+	if err != nil {
+		return nil, denied(fmt.Sprintf("recheck builder identity: %v", err))
+	}
+	if current != bindings {
+		return nil, denied("checkout or repository changed during inspection. Review a new cleanup preview")
 	}
 	report.Applied = true
 	for _, target := range candidates {

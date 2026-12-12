@@ -21,7 +21,7 @@ import (
 
 type fixture struct {
 	reg model.Registration
-	s   *store.Store
+	s   ports.Store
 }
 
 func setup(t *testing.T, mode model.BuilderMode) fixture {

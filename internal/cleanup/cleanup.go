@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -24,7 +25,8 @@ type Store interface {
 // IdentityLookup is satisfied by the process supervisor's LookupIdentity method.
 type IdentityLookup func(context.Context, int) (model.ProcessIdentity, error)
 
-// SlotVerifier rechecks a pool checkout immediately before maintenance.
+// SlotVerifier checks a pool checkout without taking a mutation lock.
+// Apply owns all the checkout locks before calling it.
 type SlotVerifier func(context.Context, model.Registration, int) error
 
 type Report struct {
@@ -100,6 +102,26 @@ func clean(ctx context.Context, reg model.Registration, store Store, lookup Iden
 		}
 	}
 
+	bindings, err := captureCheckouts(snapshot)
+	if err != nil {
+		return nil, denied(fmt.Sprintf("verify builder identity: %v", err))
+	}
+	if apply {
+		// Diagnostics deliberately avoid flock. Maintenance must instead
+		// exclude surviving Git owners through inspection and deletion.
+		for i := range snapshot.BuilderSlots() {
+			builder := reg.PoolBuilder(i)
+			builder.Identity = bindings.Builders[i]
+			if builder.Identity.Lock.Inode == 0 {
+				continue // Unbound legacy single builder.
+			}
+			_, release, err := checkoutlock.Acquire(ctx, builder)
+			if err != nil {
+				return nil, denied(fmt.Sprintf("verify %s is idle: %v", model.SlotID(i), err))
+			}
+			defer release()
+		}
+	}
 	if verify != nil {
 		for i := range snapshot.Slots {
 			if err := verify(ctx, reg, i); err != nil {
@@ -107,7 +129,7 @@ func clean(ctx context.Context, reg model.Registration, store Store, lookup Iden
 			}
 		}
 	}
-	return cleanOutputs(ctx, snapshot, apply, ifPreview)
+	return cleanOutputs(ctx, snapshot, bindings, apply, ifPreview)
 }
 
 func checkReady(snapshot model.QueueSnapshot) error {

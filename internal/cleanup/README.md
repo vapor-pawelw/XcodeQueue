@@ -30,6 +30,11 @@ slot already existed before upgrading, inspect it before deliberately
 registering it through the custom inventory. If XQ creates the slot again
 after cleanup, it publishes a fresh record.
 
+Automatic slot removal first makes a temporary hard link to the ownership
+marker in the output parent. If this fails, the slot remains intact. If
+the final directory removal fails, cleanup can restore that same marker
+without overwriting a new file or claiming a replacement directory.
+
 ## Custom inventory
 
 An output producer can explicitly register names in
@@ -61,13 +66,20 @@ argv, Git ignores, standard tool cache locations, or directory names alone.
 ## Preview and deletion
 
 Preview reads the inventory and reports logical bytes in regular files.
-Apply takes a maintenance lease, rebuilds the plan and verifies candidates
-before deletion. Top-level symlinks are refused. Descendant symlinks inside
+Apply takes a maintenance lease, acquires the checkout locks for all slots,
+rebuilds the plan and verifies candidates before deletion. A single builder
+uses the primary checkout lock when present. Preview never takes these
+locks. Top-level symlinks are refused. Descendant symlinks inside
 owned directories are removed as links and their targets are preserved.
 The scan refuses nested Git metadata and filesystem device crossings.
+For example, a Swift package checkout with a `.git` file or directory
+blocks the entire preview and guarded apply, even for other slots.
+Keep package checkouts outside registered outputs. Direct apply reports
+the protected path as a failure and may still remove other eligible paths.
 With `--if-preview`, a mismatch or failed inspection refuses the entire plan
 before deletion. Obtain a fresh preview and review it again. The token
-fingerprints the queue, inventory, output identities and tree metadata.
+fingerprints the physical worktrees, Git directories, checkout locks,
+queue state directory, inventory, output identities and tree metadata.
 It does not hash file contents, and it cannot freeze external writers.
 Keep output producers coordinated through queue ownership during apply.
 See [XQ-35](../../docs/work-items/35-guarded-cleanup.md) for the token limits.
@@ -82,6 +94,8 @@ and propagate its exit status. Use the process supervisor's real
 `LookupIdentity` for the CLI's current PID so a persisted maintenance lease can
 be inspected during recovery. Preview requires no process lookup. Handle
 discovery and registration failures on stderr with nonzero status.
+The pool verifier checks worktree identity and health without acquiring
+the locks. The cleanup handler itself holds the locks throughout apply.
 
 The handler writes version 1 reports to stdout. A refusal has empty stdout.
 A partial apply reports the original estimates and per-path failures on

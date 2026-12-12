@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"xcodequeue/internal/fileid"
@@ -147,16 +148,39 @@ func (owner slotOwner) matches(root *os.Root, info fs.FileInfo) (bool, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
-	if err != nil || !witness.Mode().IsRegular() || witness.Size() != 0 {
+	if err != nil {
 		return false, err
+	}
+	return owner.matchesWitness(witness)
+}
+
+func (owner slotOwner) matchesWitness(witness fs.FileInfo) (bool, error) {
+	if !witness.Mode().IsRegular() || witness.Size() != 0 {
+		return false, nil
 	}
 	witnessID, err := fileid.Of(witness)
 	return witnessID == owner.Witness, err
 }
 
-// Keep the witness until all build outputs have been removed. Otherwise a
-// partial deletion could silently make the remaining files ineligible on retry.
-func removeSlot(ctx context.Context, root *os.Root, target candidate) error {
+func (owner slotOwner) verifyWitness(dir *os.Root, name string) error {
+	info, err := dir.Lstat(name)
+	if err != nil {
+		return err
+	}
+	ok, err := owner.matchesWitness(info)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("slot ownership changed during cleanup")
+	}
+	return nil
+}
+
+// Link the witness into the parent before touching any outputs. This both
+// checks that the parent is writable and keeps the original marker available
+// for a no-clobber restore if the final rmdir fails.
+func removeSlot(ctx context.Context, root *os.Root, target candidate) (err error) {
 	slot, err := openDirectory(root, target.Name)
 	if err != nil {
 		return err
@@ -165,6 +189,21 @@ func removeSlot(ctx context.Context, root *os.Root, target candidate) error {
 		return err
 	}
 	defer slot.Close()
+	saved := slotWitness + "." + rand.Text()
+	if err := root.Link(filepath.Join(target.Name, slotWitness), saved); err != nil {
+		return fmt.Errorf("preserve slot ownership for retry: %w", err)
+	}
+	if err := target.Owner.verifyWitness(root, saved); err != nil {
+		return err
+	}
+	defer func() {
+		// Do not unlink a replacement at the temporary name.
+		removeErr := target.Owner.verifyWitness(root, saved)
+		if removeErr == nil {
+			removeErr = root.Remove(saved)
+		}
+		err = errors.Join(err, removeErr)
+	}()
 	children, err := fs.ReadDir(slot.FS(), ".")
 	if err != nil {
 		return err
@@ -183,15 +222,50 @@ func removeSlot(ctx context.Context, root *os.Root, target candidate) error {
 			return err
 		}
 	}
-	info, err := root.Lstat(target.Name)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !os.SameFile(target.info, info) {
-		return errors.New("slot directory changed during cleanup")
+	if err := target.Owner.verifyWitness(slot, slotWitness); err != nil {
+		return err
+	}
+	if err := target.Owner.verifyWitness(root, saved); err != nil {
+		return err
+	}
+	if err := verifySlotDirectory(root, target); err != nil {
+		return err
 	}
 	if err := slot.Remove(slotWitness); err != nil {
 		return err
 	}
-	return root.Remove(target.Name)
+	return finishSlotRemoval(root, target, saved)
+}
+
+func verifySlotDirectory(root *os.Root, target candidate) error {
+	info, err := root.Lstat(target.Name)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || !os.SameFile(target.info, info) {
+		return errors.New("slot directory changed during cleanup")
+	}
+	return nil
+}
+
+func finishSlotRemoval(root *os.Root, target candidate, saved string) error {
+	if err := verifySlotDirectory(root, target); err != nil {
+		return err
+	}
+	if err := root.Remove(target.Name); err != nil {
+		// Never attach a marker to a replacement or overwrite an unexpected
+		// file. Even on a retry the original directory and inode must match.
+		if changed := verifySlotDirectory(root, target); changed != nil {
+			return errors.Join(err, changed)
+		}
+		if changed := target.Owner.verifyWitness(root, saved); changed != nil {
+			return errors.Join(err, changed)
+		}
+		restore := root.Link(saved, filepath.Join(target.Name, slotWitness))
+		return errors.Join(err, restore)
+	}
+	return nil
 }

@@ -1,32 +1,54 @@
 package cleanup
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+	"xcodequeue/internal/repository"
 )
 
-// Exercise the real maintenance transaction with fixture checkout identities.
-// The composed CLI tests perform actual checkout verification.
+// Supply the two real checkout identities on each snapshot while using the
+// ordinary store for maintenance. The CLI tests exercise pool promotion.
+type poolFixtureStore struct {
+	ports.Store
+	identities [model.PoolSize]model.WorktreeIdentity
+}
+
+func (s poolFixtureStore) Snapshot(ctx context.Context) (model.QueueSnapshot, error) {
+	snapshot, err := s.Store.Snapshot(ctx)
+	if err != nil {
+		return model.QueueSnapshot{}, err
+	}
+	for _, id := range s.identities {
+		snapshot.Slots = append(snapshot.Slots, model.BuilderSlot{Identity: id, CheckoutVerified: true})
+	}
+	return snapshot, nil
+}
+
 func poolFixture(t *testing.T) fixture {
 	t.Helper()
 	f := setup(t, model.BuilderDedicated)
 	f.pause(t)
-	var identities [model.PoolSize]model.WorktreeIdentity
-	for i := range identities {
-		id := model.FileIdentity{Device: 1, Inode: uint64(i + 1)}
-		identities[i] = model.WorktreeIdentity{
-			GitDir: filepath.Join(f.reg.Repository.GitCommonDir, "worktrees", model.SlotID(i)),
-			Admin:  id, Root: id, Lock: id,
-		}
-	}
-	lease := model.MaintenanceLease{Token: "setup", PoolSetupLock: identities[1].Lock}
-	requireOK(t, f.s.AcquirePoolSetup(t.Context(), lease))
-	requireOK(t, f.s.EnablePool(t.Context(), f.reg, lease.Token, identities))
+	repo, err := repository.New(filepath.Dir(f.reg.Repository.StateDir), filepath.Dir(f.reg.Builder.Path))
+	requireOK(t, err)
+	second := f.reg.PoolBuilder(1)
+	ctx, release, err := checkoutlock.Acquire(t.Context(), second)
+	requireOK(t, err)
+	defer release()
+	lease := model.MaintenanceLease{Token: "setup"}
+	requireOK(t, f.s.AcquireMaintenance(t.Context(), lease))
+	identities, err := repo.PreparePool(ctx, f.reg)
+	requireOK(t, err)
+	requireOK(t, endMaintenance(t.Context(), f.s, lease.Token))
+	f.s = poolFixtureStore{f.s, identities}
 	return f
 }
 
@@ -141,6 +163,101 @@ func TestPartialSlotDeletionCanBePreviewedAndRetried(t *testing.T) {
 	}
 	if _, err := os.Lstat(f.output("slot-1")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("slot remained after retry: %v", err)
+	}
+}
+
+func TestFailedSlotRemovalRestoresOnlyTheOriginalWitness(t *testing.T) {
+	for _, change := range []string{"new child", "replaced directory", "replacement marker", "replaced backup"} {
+		t.Run(change, func(t *testing.T) {
+			f := setup(t, model.BuilderDedicated)
+			requireOK(t, PrepareSlotOutput(f.reg, 0))
+			state, err := openState(f.reg)
+			requireOK(t, err)
+			defer state.Close()
+			root, err := openDirectory(state, outputRoot)
+			requireOK(t, err)
+			defer root.Close()
+			const name, saved = "slot-1", ".saved"
+			owner, err := readOwner(state, f.reg.Repository.ID, name)
+			requireOK(t, err)
+			info, err := root.Lstat(name)
+			requireOK(t, err)
+			target := candidate{registeredOutput: registeredOutput{output{name, "output_directory"}, owner}, info: info}
+			// Stop at the boundary between unlinking the witness and rmdir.
+			marker := filepath.Join(name, slotWitness)
+			requireOK(t, root.Link(marker, saved))
+			requireOK(t, root.Remove(marker))
+			switch change {
+			case "replaced directory":
+				requireOK(t, root.Rename(name, "moved"))
+				requireOK(t, root.Mkdir(name, 0700))
+			case "replacement marker":
+				writeFile(t, f.output(marker), "manual")
+			case "replaced backup":
+				requireOK(t, root.Rename(saved, "moved"))
+				writeFile(t, f.output(saved), "manual")
+			}
+			writeFile(t, f.output(name, "new"), "keep")
+			if err := finishSlotRemoval(root, target, saved); err == nil {
+				t.Fatal("nonempty directory was reported as removed")
+			}
+			current, err := root.Lstat(name)
+			requireOK(t, err)
+			matches, err := owner.matches(root, current)
+			requireOK(t, err)
+			if matches != (change == "new child") {
+				t.Fatalf("unexpected restored ownership: %t", matches)
+			}
+			if data, err := os.ReadFile(f.output(name, "new")); err != nil || string(data) != "keep" {
+				t.Fatalf("late file changed: %q, %v", data, err)
+			}
+			switch change {
+			case "replaced directory", "replaced backup":
+				if _, err := root.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unexpected marker restored: %v", err)
+				}
+			case "replacement marker":
+				if data, err := os.ReadFile(f.output(marker)); err != nil || string(data) != "manual" {
+					t.Fatalf("manual marker changed: %q, %v", data, err)
+				}
+			}
+		})
+	}
+}
+
+func TestGitMetadataBlocksTheEntireGuardedPoolPlan(t *testing.T) {
+	f := poolFixture(t)
+	for i := range model.PoolSize {
+		requireOK(t, PrepareSlotOutput(f.reg, i))
+		writeFile(t, f.output(model.SlotID(i), "DerivedData", "marker"), "keep")
+	}
+	token := f.previewToken(t)
+	gitfile := f.output("slot-2", "SourcePackages", "checkouts", "dependency", ".git")
+	writeFile(t, gitfile, "gitdir: ../metadata")
+	for _, args := range [][]string{{"--json"}, {"--apply", "--if-preview", token, "--json"}} {
+		code, stdout, stderr := command(t.Context(), f, args...)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, "Git metadata") || f.snapshot(t).Maintenance != nil {
+			t.Fatalf("expected Git metadata refusal: %d %q %q", code, stdout, stderr)
+		}
+		for i := range model.PoolSize {
+			data, err := os.ReadFile(f.output(model.SlotID(i), "DerivedData", "marker"))
+			if err != nil || string(data) != "keep" {
+				t.Fatalf("slot %d changed on refusal: %q, %v", i+1, data, err)
+			}
+		}
+	}
+	// A direct apply retains its previous per-path failure behavior.
+	report, err := Clean(t.Context(), f.reg, f.s, testOwner, true)
+	requireOK(t, err)
+	if len(report.Failures) != 1 || report.Failures[0].Path != f.output("slot-2") ||
+		len(report.Entries) != 1 || report.Entries[0].Path != f.output("slot-1") {
+		t.Fatalf("unexpected direct apply: %+v", report)
+	}
+	if _, err := os.Lstat(f.output("slot-1")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("safe slot survived direct apply: %v", err)
+	}
+	if data, err := os.ReadFile(gitfile); err != nil || string(data) != "gitdir: ../metadata" {
+		t.Fatalf("Git metadata changed: %q, %v", data, err)
 	}
 }
 
