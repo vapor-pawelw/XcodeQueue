@@ -178,6 +178,58 @@ func TestAssetWorktreeMovedDuringCopy(t *testing.T) {
 	}
 }
 
+func TestAssetCommonDirectoryChanged(t *testing.T) {
+	for _, step := range []string{"after discovery", "materialize", "restore"} {
+		t.Run(step, func(t *testing.T) {
+			raw, payload := vendorFixture(t)
+			req := stagedRepo(t, map[string][]byte{vendorPath: raw})
+			seedCache(t, req, "lfs", raw, payload)
+			bindAssetBuilder(t, &req, 1)
+			b := req.Registration.Builder
+			file := filepath.Join(b.Path, vendorPath)
+			// A bare clone has an identical commit. Checking HEAD alone
+			// cannot establish which repository owns the LFS inputs.
+			other := filepath.Join(t.TempDir(), "copy.git")
+			runGit(t, b.Path, "clone", "--bare", "--local", req.Registration.Repository.MainWorktree, other)
+			redirect := func() {
+				write(t, filepath.Join(b.Identity.GitDir, "commondir"), []byte(other+"\n"))
+				got := strings.TrimSpace(runGit(t, b.Path, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+				if !os.SameFile(stat(t, got), stat(t, other)) {
+					t.Fatal("fixture did not switch repositories")
+				}
+			}
+			ctx := duringCopy{Context: t.Context(), dir: filepath.Dir(file), onWrite: sync.OnceFunc(redirect)}
+			var err error
+			want := raw
+			switch step {
+			case "after discovery":
+				redirect()
+				var root *builderRoot
+				root, err = openBuilderRoot(t.Context(), b, req.Commit)
+				if root != nil {
+					root.Close()
+				}
+			case "materialize":
+				_, err = (Materializer{}).Materialize(ctx, req)
+			case "restore":
+				want = payload
+				write(t, file, payload)
+				held, release, lockErr := checkoutlock.Acquire(ctx, b)
+				if lockErr != nil {
+					t.Fatal(lockErr)
+				}
+				defer release()
+				err = RestorePointers(held, b, req.Commit, []string{vendorPath})
+			}
+			if !errors.Is(err, ports.ErrCheckoutUnsafe) {
+				t.Fatalf("changed common directory: %v", err)
+			}
+			assertFile(t, file, want)
+			assertNoTemporaryFiles(t, filepath.Dir(file))
+		})
+	}
+}
+
 func TestAssetGitFileReplacedDuringCopy(t *testing.T) {
 	raw, payload := vendorFixture(t)
 	req := stagedRepo(t, map[string][]byte{vendorPath: raw})
@@ -192,6 +244,7 @@ func TestAssetGitFileReplacedDuringCopy(t *testing.T) {
 	}{
 		{"gitfile", filepath.Join(b.Path, ".git"), false},
 		{"backlink", filepath.Join(b.Identity.GitDir, "gitdir"), false},
+		{"common directory link", filepath.Join(b.Identity.GitDir, "commondir"), false},
 		{"HEAD", filepath.Join(b.Identity.GitDir, "HEAD"), false},
 		{"HEAD and lock", filepath.Join(b.Identity.GitDir, "HEAD"), true},
 	} {

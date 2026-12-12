@@ -42,6 +42,20 @@ func verifyCheckout(ctx context.Context, builder, commonDir, commit string) erro
 	if (len(commit) != 40 && len(commit) != 64) || !lowerHex(commit) {
 		return errors.New("asset preflight requires a full Git commit ID")
 	}
+	if err := verifyCommonDirectory(ctx, builder, commonDir); err != nil {
+		return err
+	}
+	head, err := git(ctx, builder, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD").Output()
+	if err != nil {
+		return fmt.Errorf("inspect staged HEAD: %w", err)
+	}
+	if string(head) != commit+"\nHEAD\n" {
+		return fmt.Errorf("builder HEAD is not detached at %s", commit)
+	}
+	return nil
+}
+
+func verifyCommonDirectory(ctx context.Context, builder, commonDir string) error {
 	actual, err := git(ctx, builder, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	if err != nil {
 		return fmt.Errorf("resolve builder Git common directory: %w", err)
@@ -56,13 +70,6 @@ func verifyCheckout(ctx context.Context, builder, commonDir, commit string) erro
 	}
 	if !os.SameFile(actualDir, registeredDir) {
 		return errors.New("builder Git common directory differs from the registration")
-	}
-	head, err := git(ctx, builder, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD").Output()
-	if err != nil {
-		return fmt.Errorf("inspect staged HEAD: %w", err)
-	}
-	if string(head) != commit+"\nHEAD\n" {
-		return fmt.Errorf("builder HEAD is not detached at %s", commit)
 	}
 	return nil
 }

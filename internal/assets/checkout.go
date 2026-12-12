@@ -42,7 +42,8 @@ func openBuilderRoot(ctx context.Context, b model.Builder, commit string) (*buil
 	// invalidates its result. The directory identities come from registration.
 	paths := []string{filepath.Join(b.Identity.GitDir, "HEAD")}
 	if b.Mode == model.BuilderDedicated {
-		paths = append(paths, filepath.Join(b.Path, ".git"), filepath.Join(b.Identity.GitDir, "gitdir"))
+		paths = append(paths, filepath.Join(b.Path, ".git"), filepath.Join(b.Identity.GitDir, "gitdir"),
+			filepath.Join(b.Identity.GitDir, "commondir"))
 	}
 	for _, path := range paths {
 		info, err := os.Lstat(path)
@@ -50,6 +51,11 @@ func openBuilderRoot(ctx context.Context, b model.Builder, commit string) (*buil
 			return nil, err
 		}
 		root.gitFiles = append(root.gitFiles, checkoutEntry{path: path, info: info})
+	}
+	// A linked checkout can keep its own HEAD and admin directory while
+	// commondir changes during pointer discovery. Bind both after the scan.
+	if err := verifyCommonDirectory(ctx, b.Path, b.GitCommonDir); err != nil {
+		return nil, fmt.Errorf("%w: %w", ports.ErrCheckoutUnsafe, err)
 	}
 	raw, err := git(ctx, b.Path, "rev-parse", "--absolute-git-dir", "HEAD", "--symbolic-full-name", "HEAD").Output()
 	if err != nil {
