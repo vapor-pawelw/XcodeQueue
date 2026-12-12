@@ -42,6 +42,7 @@ func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, as
 func toQueueStatus(snapshot model.QueueSnapshot, now time.Time) model.QueueStatus {
 	status := model.QueueStatus{
 		GuardedAbort:  true,
+		GuardedCancel: true,
 		SchemaVersion: model.StatusSchemaVersion,
 		Paused:        snapshot.Paused,
 		Builder:       toBuilderStatus(snapshot),

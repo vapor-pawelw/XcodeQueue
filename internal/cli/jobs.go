@@ -101,9 +101,13 @@ func (c *CLI) wait(ctx context.Context, q queue, snapshot model.QueueSnapshot, j
 	}
 }
 
-func (c *CLI) cancel(ctx context.Context, q queue, selected *model.Job, out, stderr io.Writer) error {
+func (c *CLI) cancel(ctx context.Context, q queue, selected *model.Job, ifQueued bool, out, stderr io.Writer) error {
 	id, reference := selected.ID, model.JobReference(selected.Sequence)
-	job, err := q.store.Cancel(ctx, id, c.now())
+	cancel := q.store.Cancel
+	if ifQueued {
+		cancel = q.store.CancelIfQueued
+	}
+	job, err := cancel(ctx, id, c.now())
 	if errors.Is(err, ports.ErrJobNotFound) {
 		return missingJob(reference)
 	}

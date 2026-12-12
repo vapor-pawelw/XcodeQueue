@@ -344,6 +344,35 @@ func TestQueuedCancellation(t *testing.T) {
 	}
 }
 
+func TestCancelIfQueuedOnlyWritesForAWaitingJob(t *testing.T) {
+	ctx := t.Context()
+	s := newStore(t, model.BuilderDedicated)
+	for _, id := range []string{"active", "waiting", "next"} {
+		mustEnqueue(t, s, id, request(id), at(0))
+	}
+	mustClaim(t, s, "lease", at(1))
+	cancelled, err := s.CancelIfQueued(ctx, "waiting", at(2))
+	if err != nil || cancelled.Outcome != model.OutcomeCancelled || cancelled.Phase != "" ||
+		cancelled.ClaimedAt != nil || cancelled.CancelRequestedAt == nil || !cancelled.CancelRequestedAt.Equal(at(2)) ||
+		cancelled.FinishedAt == nil || !cancelled.FinishedAt.Equal(at(2)) {
+		t.Fatalf("guarded cancellation: %+v, %v", cancelled, err)
+	}
+	before := mustSnapshot(t, s)
+	s.hooks.beforeReplace = func() error {
+		t.Error("refused cancellation attempted to replace state")
+		return nil
+	}
+	for _, id := range []string{"active", "waiting"} {
+		_, err := s.CancelIfQueued(ctx, id, at(3))
+		wantErr(t, err, ports.ErrInvalidTransition)
+	}
+	_, err = s.CancelIfQueued(ctx, "missing", at(3))
+	wantErr(t, err, ports.ErrJobNotFound)
+	if after := mustSnapshot(t, s); !reflect.DeepEqual(before, after) {
+		t.Fatalf("refused cancellation changed the queue: %+v", after)
+	}
+}
+
 func TestActiveCancellationSuppliesOutcome(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t, model.BuilderDedicated)

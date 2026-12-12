@@ -475,12 +475,25 @@ func (s *Store) Finalize(ctx context.Context, token string, c Completion) (model
 
 // Cancel implements ports.Store.
 func (s *Store) Cancel(ctx context.Context, jobID string, now time.Time) (model.Job, error) {
+	return s.cancel(ctx, jobID, false, now)
+}
+
+// CancelIfQueued implements ports.Store.
+func (s *Store) CancelIfQueued(ctx context.Context, jobID string, now time.Time) (model.Job, error) {
+	return s.cancel(ctx, jobID, true, now)
+}
+
+func (s *Store) cancel(ctx context.Context, jobID string, ifQueued bool, now time.Time) (model.Job, error) {
 	now = now.UTC()
 	var result model.Job
 	err := s.mutate(ctx, "cancel", false, func(st *state) (*state, bool, error) {
 		job := findJob(st, jobID)
 		if job == nil {
 			return nil, false, fmt.Errorf("%w: %s", ports.ErrJobNotFound, jobID)
+		}
+		if ifQueued && job.Phase != model.PhaseQueued {
+			ref := model.JobReference(job.Sequence)
+			return nil, false, fmt.Errorf("%w: %s is no longer queued. Check xq status %s", ports.ErrInvalidTransition, ref, ref)
 		}
 		changed := false
 		switch {

@@ -17,7 +17,7 @@ const usage = `Usage:
   xq status [JOB] [--json]
   xq logs JOB [--tail N]
   xq wait JOB [--timeout DURATION]
-  xq cancel JOB
+  xq cancel JOB [--if-queued]
   xq pause [--abort [--if-active JOB]]
   xq resume
   xq doctor [--json]
@@ -35,6 +35,7 @@ type command struct {
 	pool     bool
 	json     bool
 	abort    bool
+	ifQueued bool
 	ifActive string
 	tail     int
 	timeout  time.Duration
@@ -89,7 +90,9 @@ func parse(args []string) (command, error) {
 			cmd.ifActive = ref
 			return nil
 		})
-	case "cancel", "resume", "recover":
+	case "cancel":
+		flags.BoolVar(&cmd.ifQueued, "if-queued", false, "")
+	case "resume", "recover":
 	default:
 		return command{}, fmt.Errorf("unknown command %q. Run xq --help", cmd.name)
 	}

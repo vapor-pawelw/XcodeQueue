@@ -76,6 +76,10 @@ type Store interface {
 	// ID returns ErrJobNotFound.
 	Cancel(ctx context.Context, jobID string, now time.Time) (model.Job, error)
 
+	// CancelIfQueued finalizes the job only if it is still queued in this
+	// transaction. Active and terminal jobs return ErrInvalidTransition unchanged.
+	CancelIfQueued(ctx context.Context, jobID string, now time.Time) (model.Job, error)
+
 	// Pause sets pause and, with abort, records active cancellation in the
 	// same transaction. The ID is empty when there is no active job to abort.
 	Pause(ctx context.Context, abort bool, now time.Time) (abortedJobID string, err error)

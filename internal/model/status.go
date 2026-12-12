@@ -31,6 +31,7 @@ func ActiveJobReference(snapshot QueueSnapshot) string {
 
 type QueueStatus struct {
 	GuardedAbort  bool                `json:"guarded_abort,omitempty"`
+	GuardedCancel bool                `json:"guarded_cancel,omitempty"`
 	SchemaVersion int                 `json:"schema_version"`
 	Paused        bool                `json:"paused"`
 	Builder       BuilderStatus       `json:"builder"`

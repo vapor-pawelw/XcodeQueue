@@ -54,8 +54,13 @@ func TestBuilderPoolConcurrencyAndControls(t *testing.T) {
 	f.awaitFile(recA)
 	f.awaitFile(recB) // Neither process can finish yet.
 	snap := f.poolStatus()
-	if !slices.Equal(snap.ActiveJobIDs, []string{a, b}) || snap.ActiveJobID != "" || snap.ReadyToEdit {
+	if !snap.GuardedCancel || !slices.Equal(snap.ActiveJobIDs, []string{a, b}) || snap.ActiveJobID != "" || snap.ReadyToEdit {
 		t.Fatalf("status while commands overlap: %+v", snap)
+	}
+	// A stale waiting row for slot 2 cannot interrupt either running job.
+	if out := f.refuse(f.task, "cancel", b, "--if-queued"); !strings.Contains(out.stderr, "no longer queued") ||
+		f.jobRef(b) == "" || !slices.Equal(f.poolStatus().ActiveJobIDs, []string{a, b}) {
+		t.Fatalf("guarded cancel during overlap: %s", out)
 	}
 	for i, expected := range []struct{ file, value string }{{recA, "A"}, {recB, "B"}} {
 		var record struct {
@@ -86,7 +91,9 @@ func TestBuilderPoolConcurrencyAndControls(t *testing.T) {
 	}
 	f.refuse(f.repo, "clean", "--apply", "--json")
 	f.release(waitB)
-	f.waitDone(b)
+	if job, _ := f.waitDone(b); job.Outcome != "succeeded" {
+		t.Fatalf("guarded cancellation interrupted the second slot: %+v", job)
+	}
 	timingLog := readFile(t, filepath.Join(f.stateDir, "worker.log"))
 	for _, job := range []string{a, b} {
 		marker := regexp.MustCompile(fmt.Sprintf(

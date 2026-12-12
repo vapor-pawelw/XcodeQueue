@@ -103,6 +103,7 @@ func TestStatusJSONContracts(t *testing.T) {
 			}
 			if test.fixture != "job" {
 				wantJSON.(map[string]any)["guarded_abort"] = true
+				wantJSON.(map[string]any)["guarded_cancel"] = true
 			}
 			if !reflect.DeepEqual(gotJSON, wantJSON) {
 				t.Fatalf("status differs from %s.json:\n%s", test.fixture, got.stdout)

@@ -26,7 +26,7 @@ const (
   xq status [JOB] [--json]
   xq logs JOB [--tail N]
   xq wait JOB [--timeout DURATION]
-  xq cancel JOB
+  xq cancel JOB [--if-queued]
   xq pause [--abort [--if-active JOB]]
   xq resume
   xq doctor [--json]

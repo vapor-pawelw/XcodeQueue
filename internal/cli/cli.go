@@ -177,7 +177,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 	case "wait":
 		return c.wait(ctx, q, snapshot, job, stdout)
 	case "cancel":
-		return c.cancel(ctx, q, job, stdout, stderr)
+		return c.cancel(ctx, q, job, cmd.ifQueued, stdout, stderr)
 	case "pause":
 		return c.pause(ctx, q, snapshot, cmd.abort, cmd.ifActive, stdout)
 	case "resume":
