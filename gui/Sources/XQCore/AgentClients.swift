@@ -111,19 +111,60 @@ public struct WorktreeScope: Equatable, Sendable {
     public var isSubfolder: Bool { selectedPath != root }
 
     public static func resolve(_ path: String, fileManager: FileManager = .default) -> WorktreeScope? {
-        guard !path.isEmpty else { return nil }
-        var url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        var directory: ObjCBool = false
+        guard !path.isEmpty, fileManager.fileExists(atPath: path, isDirectory: &directory),
+              directory.boolValue else { return nil }
+        // Walk physical parents, as Git does after chdir. A link inside A can
+        // point into a subdirectory of B, and A's .git must not win in that case.
+        let selected = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
+        var url = selected
         while true {
             var isDirectory: ObjCBool = false
             let marker = url.appendingPathComponent(".git").path
             if fileManager.fileExists(atPath: marker, isDirectory: &isDirectory) {
                 return WorktreeScope(
-                    selectedPath: URL(fileURLWithPath: path).standardizedFileURL.path,
+                    selectedPath: selected.path,
                     root: url.path, kind: isDirectory.boolValue ? .mainWorktree : .linkedWorktree)
             }
             let parent = url.deletingLastPathComponent()
             if parent.path == url.path { return nil }
             url = parent
         }
+    }
+}
+
+/// A path alone cannot distinguish a reviewed worktree from a new checkout
+/// moved into the same location. Only setup needs to retain these identities.
+struct SetupWorktree: Equatable, Sendable {
+    let scope: WorktreeScope
+    private let root: Identity
+    private let marker: Identity
+
+    private struct Identity: Equatable, Sendable {
+        let device: UInt64
+        let inode: UInt64
+        let modified: Date?
+
+        init?(_ url: URL) {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let device = attributes[.systemNumber] as? NSNumber,
+                  let inode = attributes[.systemFileNumber] as? NSNumber else { return nil }
+            self.device = device.uint64Value
+            self.inode = inode.uint64Value
+            // A linked worktree's .git file can be edited in place. Directory
+            // timestamps, in contrast, change during ordinary Git operations.
+            modified = attributes[.type] as? FileAttributeType == .typeRegular
+                ? attributes[.modificationDate] as? Date : nil
+        }
+    }
+
+    init?(_ path: String) {
+        guard let scope = WorktreeScope.resolve(path) else { return nil }
+        let url = URL(fileURLWithPath: scope.root, isDirectory: true)
+        guard let root = Identity(url),
+              let marker = Identity(url.appendingPathComponent(".git").resolvingSymlinksInPath()) else { return nil }
+        self.scope = scope
+        self.root = root
+        self.marker = marker
     }
 }
