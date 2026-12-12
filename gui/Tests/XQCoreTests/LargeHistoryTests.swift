@@ -85,9 +85,9 @@ private actor StatusScript: CommandRunning {
             status["schema_version"] = 2
             status["active_job_id"] = nil
             status["active_job_ids"] = ["job-2", "opaque-active"]
-            status["builder"] = ["mode": "dedicated_pool", "path": "/builder", "health": "healthy"]
-            status["builders"] = ["job-2", "opaque-active"].map { id in
-                ["id": "slot-\(id)", "path": "/\(id)", "health": "healthy",
+            status["builder"] = ["mode": "dedicated_pool", "path": "/builder-1", "health": "healthy"]
+            status["builders"] = ["job-2", "opaque-active"].enumerated().map { index, id in
+                ["id": "slot-\(index + 1)", "path": "/builder-\(index + 1)", "health": "healthy",
                  "checkout_verified": false, "active_job_id": id] as [String: Any]
             }
         }

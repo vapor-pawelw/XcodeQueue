@@ -45,7 +45,7 @@ private actor MutationRunner: CommandRunning {
         queue["ready_to_edit"] = !running
         queue["active_job_id"] = nil
         queue["active_job_ids"] = running ? ["job-1", "job-2"] : []
-        queue["builder"] = ["mode": "dedicated_pool", "path": "/builder", "health": "healthy"]
+        queue["builder"] = ["mode": "dedicated_pool", "path": "/builder-1", "health": "healthy"]
         queue["builders"] = (1...2).map { number in
             var slot: [String: Any] = ["id": "slot-\(number)", "path": "/builder-\(number)",
                                        "health": "healthy", "checkout_verified": !running]
