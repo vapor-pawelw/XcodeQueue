@@ -1,14 +1,30 @@
 # XcodeQueue
 
-XcodeQueue is a local build queue for macOS. Multiple Git worktrees share a
-queue for builds, tests, project generation, and launches. Each job runs
-against a pinned local commit. A detached worker claims jobs in submission
-order, captures output, and restores each builder's original checkout. The
-default is one builder. An optional dedicated pool can overlap isolated jobs.
+Run builds and tests from several Git worktrees on one Mac. XcodeQueue
+keeps a queue per repository, runs each job in a persistent builder and
+restores the checkout afterward. Close the app or your terminal and the
+worker keeps going.
 
-Use the native macOS app to set up a repository and manage its queue, or run
-the `xq` CLI directly. XcodeQueue includes project-local integrations for
-Claude Code, Codex CLI, and OpenCode.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/queue-dark.png">
+  <img src="docs/images/queue-light.png" alt="XcodeQueue on macOS with a live Swift test, two waiting builds and the history of the Atlas project." width="1110">
+</picture>
+
+Start with a single dedicated builder. Submit jobs from the terminal or
+through Claude Code, Codex CLI or OpenCode. The macOS app shows the current
+build, its output, and what is waiting behind it.
+
+| I want to… | Use |
+| --- | --- |
+| Test the current commit | `xq run -- swift test` |
+| [Test edits without committing](#build-current-worktree-edits) | `xq run --snapshot -- swift test` |
+| [Use two builders](#run-parallel-builds) | **Set Up → Advanced → Two dedicated**, then submit independent jobs with `--isolated` |
+| Follow a build | `xq logs job-1 -f` or select it in the app |
+| Find a failure | Filter the sidebar to unsuccessful jobs and press **⌘F** in the output |
+| [Connect an agent](#install-agent-integrations) | Choose the client in setup or run `xq install codex` in the task worktree |
+
+The examples use a Swift package. Replace `swift test` with the command you
+normally run. Use `xq help COMMAND` for the options and examples for a command.
 
 ## Get started
 
@@ -27,10 +43,12 @@ cd XcodeQueue
 open gui/build/XcodeQueue.app
 ```
 
-Choose your project repository or worktree and review the setup. The app
-uses its bundled `xq` and can install a copy for new Terminal windows and
-install the integrations for the agents you select.
-[App build and setup details](gui/README.md)
+Choose a Git repository or linked worktree. The app includes its own `xq`.
+Leave **Use xq in Terminal** on if you want to run the same tool from new
+terminal windows or agent hooks. Select any agent integrations you want,
+then click **Continue** to review and **Set Up** to apply the changes.
+Use **⌘O** to open another project without repeating setup. See the
+[macOS guide](gui/README.md) for installation, shortcuts and troubleshooting.
 
 ### Command line
 
@@ -43,8 +61,8 @@ go build -o "$HOME/.local/bin/xq" ./cmd/xq
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-In the project repository, commit the source you want to build and choose a
-builder mode.
+In your project, start from a repository with at least one commit. Choose
+the builder that fits the way you work.
 
 - `xq init` creates a dedicated linked worktree at
   `~/.local/share/xcodequeue/builders/<repo-id>`.
@@ -63,7 +81,7 @@ chosen mode applies to all linked worktrees of that repository.
 Submit from the task worktree directory where you normally run the project
 command. XcodeQueue pins the current local `HEAD` and runs the command from
 the equivalent directory in the builder. Staged, unstaged, and untracked
-changes are excluded. The commit can be local.
+changes are excluded by default. To include edits, use [a snapshot](#build-current-worktree-edits).
 
 ```sh
 job=$(xq run --wait-timeout 10m --run-timeout 30m -- xcodebuild -scheme 'App Tests' test)
@@ -79,7 +97,9 @@ admission order within each repository and carry across linked worktrees,
 client sessions, and worker restarts. Repeat an uncertain submission with the
 same `--request-id ID` and the same inputs to retrieve its original reference.
 Share the reference, repository, and selected commit with the submitting
-agent so it can check the same job. The CLI also accepts the exact opaque IDs
+agent so it can check the same job. In the app, right-click the job and
+choose **Copy for Agent** to copy that context without the command or logs.
+The CLI also accepts the exact opaque IDs
 printed by older versions. A client timeout from `xq wait` leaves the job
 with the queue.
 
@@ -124,44 +144,56 @@ a commit just before the format changes and leave the pin behind when it
 can no longer read the queue to reconcile admission. XcodeQueue preserves
 those refs for inspection.
 
-If a worker still owns the queue, use the upgraded `xq pause`, let active jobs
-finish or cancel them through `xq cancel`, and wait for the worker to exit
-before retrying the snapshot. A paused worker continues enforcing queued wait deadlines. If a
-lease or builder block remains after the worker exits, use the upgraded
-`xq recover` before retrying. Resume with the upgraded `xq resume` when
-ready to dispatch. Older clients reject v3 even for status requests.
-Concurrent activation waits for worker startup to finish and reports an
-error if the wait expires. If admission succeeds but worker startup fails,
-keep the job reference and run the upgraded `xq resume`.
-For an uncertain admission, retry with the same request ID and snapshot inputs.
+A current idle worker can hand the queue over for an upgrade. If a busy
+or older worker cannot yield, pause dispatch, let active jobs finish, then
+retry when it has exited. Use the upgraded `xq` for all clients and resume
+when ready. Older clients reject v3 even for status requests. An interrupted
+activation may leave an admitted job waiting. Keep its reference, inspect
+`xq doctor` and use `xq resume` to restart dispatch when the queue is healthy.
 
 ### Queue controls
 
-`--wait-timeout` caps the time spent queued. A running worker records the
-expired job even while another job holds the builder. If a builder block has
-stopped the worker, it checks waiting deadlines when dispatch resumes.
-Inside a queued wrapper, invoke the needed program directly. `xq run`
-rejects nested submissions when `XQ_JOB_ID` is nonempty.
+| Command | Effect |
+| --- | --- |
+| `xq status --history-limit 20` | Show every active and queued job plus 20 completed jobs. Use zero for live jobs only. |
+| `xq cancel job-12 --if-queued` | Remove a waiting job. If it has started, leave it running. |
+| `xq cancel job-12` | Cancel a queued job or request that an active job stop. |
+| `xq pause` | Let running jobs finish and stop dispatching new ones. |
+| `xq pause --abort --if-active job-12` | Pause and stop this job in one operation if it is still active and cancellable. |
+| `xq resume` | Resume dispatch. Resuming an empty, healthy queue leaves startup to the next submission. |
+| `xq doctor` | Inspect builder health and recovery diagnostics. |
+| `xq recover` | Recheck an interrupted or blocked queue after addressing the problem. An unpaused queue can start waiting jobs. |
 
-`xq status` shows the queue. `xq cancel JOB` requests job cancellation.
-`xq pause` holds the next dispatch and `xq pause --abort` also requests
-cancellation of the current job. `xq resume` enables dispatch again.
-Use `xq pause --abort --if-active JOB` to apply both changes only if that job
-is still active and cancellable.
-If the builder becomes blocked, inspect `xq doctor` and use `xq recover`
-once the checkout and process state can be verified safe.
+For automation, `xq status JOB --json` returns a `control_token` for a live
+job. Pass it as `--if-job TOKEN` to `cancel` or to `pause --abort --if-active JOB`
+to bind the action to the same repository and admission. See
+[guarded cancellation](docs/work-items/42-queued-cancellation.md).
+
+`--wait-timeout` limits time spent queued. A running worker enforces waiting
+deadlines even when dispatch is paused or a builder is blocked.
+`--run-timeout` limits execution after launch. A timeout passed to
+`xq wait` only stops that client from waiting. Inside a queued wrapper,
+invoke the program directly. `xq run` rejects nested submissions.
+
+The worker starts with its activator's environment. A later client cannot
+change a live worker's `PATH` or `DEVELOPER_DIR`. For a job that needs a
+specific toolchain, pass it explicitly, for example
+`xq run -- /usr/bin/env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcodebuild -version`.
+See [how the worker chooses its tools](docs/work-items/38-resume-environment.md).
 
 ## Run parallel builds
 
-Enable the pool in a new repository with `xq init --builder-pool`. To upgrade
-an existing dedicated queue, run `xq pause`, wait for `ready_to_edit` and
-the worker to exit, then run `xq init --builder-pool` followed by `xq resume`.
-If a worker still owns the queue, setup refuses and you can retry after it exits. The first worktree and its
-queue history, references, logs, pending jobs and pause setting carry over.
-The second linked worktree is a sibling with a `-2` suffix. The pool supports
-two slots and a dedicated registration. Use a pool-aware CLI and GUI after
-upgrading. A pool uses state version 2 until a snapshot requires version 3.
-Older CLIs refuse to open versions they cannot read.
+For a new queue, choose **Advanced → Two dedicated** in setup or run
+`xq init --builder-pool`. For an existing dedicated builder, pause the queue
+and wait for **Safe to edit**. Choose **Add a second builder** in setup or
+run `xq init --builder-pool --if-paused-single`. Confirm that both slots
+are healthy in `xq status`, then use `xq resume`. A busy or incompatible
+worker may need to finish before the upgrade can proceed.
+
+The original builder, history, job references, logs, pending work and pause
+setting carry over. The new linked worktree is a sibling with a `-2` suffix.
+The pool supports two dedicated slots. Pool state uses version 2 until a
+snapshot upgrades it to version 3. Use the updated CLI and app together.
 
 The worker claims jobs in FIFO order. An ordinary `xq run` has the pool to
 itself, including staging and restoration. An exclusive job at the queue
@@ -198,9 +230,8 @@ verified. If a surviving Git operation leaves checkout changes after it stops,
 `xq recover` preserves those changes and keeps the affected checkout blocked. Do not edit builder worktrees until
 `ready_to_edit` is true for the paused pool.
 
-Optional cleanup inventory entries named `slot-1` and `slot-2` let
-`xq clean` reclaim these output directories under a lease for the entire pool.
-See the [builder pool benchmark recipe](docs/work-items/28-builder-pool.md#target-mac-benchmark).
+See [how to measure two builds on your Mac](docs/validation/parallel-xcode.md)
+and [how to compare your own project](docs/work-items/28-builder-pool.md#target-mac-benchmark).
 
 ## Install agent integrations
 
@@ -246,11 +277,26 @@ and lines starting with `#` are ignored. An existing list with zero paths
 skips the LFS check.
 [Benchmark your build's queue and LFS timings](docs/validation/lfs-benchmark.md).
 
-Run `xq pause` and wait for an idle, verified dedicated builder before running
-`xq clean --json` to preview queue-owned outputs. With `--apply`, cleanup takes
-a maintenance lease and rechecks the inventory before deleting its current
-outputs.
-[Cleanup inventory](internal/cleanup/README.md)
+Large LFS failures show a sample and a total. The diagnostic points to a
+[private report](docs/work-items/32-large-diagnostics.md) in the queue
+directory with the remaining records. These local reports can contain paths
+and error messages and have no automatic expiry.
+
+### Reclaim build outputs
+
+Pause dispatch and wait for an idle, verified dedicated builder or pool.
+The app's **Clean Builder…** or **Clean Builders…** action previews the
+paths and estimated space. In Terminal, run `xq clean --json` and inspect the
+entries. Pass the returned `preview_token` to
+`xq clean --apply --if-preview TOKEN --json` to apply the reviewed plan.
+If the inventory changes, review it again. A plain `--apply` uses the
+current inventory without checking an earlier preview.
+
+The worker registers new pool output directories when it creates them.
+Older or manually created directories need an explicit inventory. All
+contents of a registered directory are disposable. Keep personal files,
+Git checkouts and shared caches outside those directories. Nested Git
+metadata prevents cleanup. See [cleanup and ownership](internal/cleanup/README.md).
 
 ## Development
 
