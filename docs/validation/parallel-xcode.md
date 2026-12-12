@@ -37,7 +37,14 @@ Objective-C project from [the Xcode fixture](target-mac-fixture.py).
    intervals overlap.
 4. After each pair, verify the original builder commits, clean Git status,
    pointer bytes, task edits, original worktree, LFS object and released pins.
-   The final step previews cleanup and leaves the outputs in place.
+   The final step previews cleanup and leaves the outputs in place by default.
+
+Add `--verify-cleanup` to test deletion inside the disposable pool. The script
+checks the exact output directories, writes a new file to invalidate the
+preview and verifies that the old approval is refused. It then uses a fresh
+preview to remove the two test output directories and checks that history,
+logs, checkouts, local edits and the Git LFS object remain intact. This option
+requires an `xq` build with guarded cleanup.
 
 ## Reading the result
 

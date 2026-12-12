@@ -98,12 +98,47 @@ def build_pair(probe, parallel):
     return (*pending, f"{wall:.3f}", f"{overlap:.3f}")
 
 
+def verify_cleanup(probe, root, preview):
+    """Exercise guarded cleanup on this run's private, disposable pool only."""
+    outputs = probe.state / "cleanup-outputs"
+    assert outputs.resolve().is_relative_to(root / "home")
+    expected = {outputs / "slot-1", outputs / "slot-2"}
+    assert {Path(entry["path"]).resolve() for entry in preview["entries"]} == expected
+    assert preview["estimated_bytes"] > 0 and not preview["failures"]
+    before = probe.status()["jobs"]
+    last = before[-1]["id"]
+    log = probe.xq("logs", last).stdout
+    assert "** BUILD SUCCEEDED **" in log
+
+    # Approving yesterday's list must never delete today's extra output.
+    marker = outputs / "slot-2" / "new-output"
+    with marker.open("x") as f:
+        f.write("Created after preview\n")
+    stale = probe.xq("clean", "--apply", "--json", "--if-preview",
+                     preview["preview_token"], check=False)
+    assert stale.returncode != 0 and not stale.stdout and marker.is_file(), stale
+    assert all((slot / "DerivedData").is_dir() for slot in expected)
+    current = json.loads(probe.xq("clean", "--json").stdout)
+    assert current["preview_token"] != preview["preview_token"]
+    assert {Path(entry["path"]).resolve() for entry in current["entries"]} == expected
+    result = json.loads(probe.xq("clean", "--apply", "--json", "--if-preview",
+                                current["preview_token"]).stdout)
+    assert result["applied"] and not result["failures"]
+    assert all(not slot.exists() for slot in expected)
+    assert not json.loads(probe.xq("clean", "--json").stdout)["entries"]
+    assert probe.status()["jobs"] == before and probe.xq("logs", last).stdout == log
+    verify_restoration(probe)
+    print("Stale preview refused. Fresh preview removed both test outputs and kept job history.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--xq", default="xq", help="path to the standalone command")
     parser.add_argument("--git-lfs", default="git-lfs", help="path to Git LFS")
     parser.add_argument("--developer-dir", default=os.environ.get("DEVELOPER_DIR"))
     parser.add_argument("--runs", type=int, default=2, help="pairs per mode")
+    parser.add_argument("--verify-cleanup", action="store_true",
+                        help="check stale preview refusal, then clean only this test's pool outputs")
     args = parser.parse_args()
     if not __debug__ or args.runs < 1:
         parser.error("run with Python assertions enabled and a positive --runs value")
@@ -146,6 +181,8 @@ def main():
     preview = json.loads(probe.xq("clean", "--json").stdout)
     assert not preview["applied"]
     print(f"Cleanup preview estimated {preview['estimated_bytes']} bytes.")
+    if args.verify_cleanup:
+        verify_cleanup(probe, root, preview)
     print(f"Both worktrees restored. Timing data in {root / 'summary.csv'}")
 
 
