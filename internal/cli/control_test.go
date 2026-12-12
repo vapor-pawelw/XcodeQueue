@@ -270,3 +270,69 @@ func TestRecoveryActivatesPendingDispatch(t *testing.T) {
 		t.Fatal("recover arranged dispatch for a paused queue")
 	}
 }
+
+// resumeStore makes a concurrent change visible only after Resume commits.
+type resumeStore struct {
+	statusStore
+	after model.QueueSnapshot
+}
+
+func (s *resumeStore) Resume(context.Context) error {
+	s.snapshot = s.after
+	return nil
+}
+
+func TestResumeUsesCurrentQueueState(t *testing.T) {
+	idle := model.QueueSnapshot{CheckoutVerified: true}
+	queued := model.QueueSnapshot{CheckoutVerified: true, Jobs: []model.Job{{ID: "a", Phase: model.PhaseQueued}}}
+	done := model.QueueSnapshot{CheckoutVerified: true, Jobs: []model.Job{{ID: "a", Outcome: model.OutcomeCancelled}}}
+	pausedAgain := model.QueueSnapshot{Paused: true, CheckoutVerified: true, Jobs: []model.Job{{
+		ID: "a", Phase: model.PhaseQueued, Request: model.JobRequest{WaitTimeout: time.Minute},
+	}}}
+	free := model.BuilderSlot{CheckoutVerified: true}
+	busy := model.BuilderSlot{Active: &model.ActiveLease{JobID: "a"}}
+	blocked := model.BuilderSlot{Block: &model.BuilderBlock{Token: "blocked"}}
+	for _, test := range []struct {
+		name        string
+		before      model.QueueSnapshot
+		after       model.QueueSnapshot
+		activations int32
+	}{
+		{"empty", idle, idle, 0},
+		{"admitted during resume", idle, queued, 1},
+		{"last job cancelled during resume", queued, done, 0},
+		{"still waiting", queued, queued, 1},
+		{"paused again with a deadline", idle, pausedAgain, 1},
+		{"maintenance", idle, model.QueueSnapshot{CheckoutVerified: true, Maintenance: &model.MaintenanceLease{}}, 1},
+		{"idle pool", idle, model.QueueSnapshot{Slots: []model.BuilderSlot{free, free}}, 0},
+		{"second slot active", idle, model.QueueSnapshot{Slots: []model.BuilderSlot{free, busy},
+			Jobs: []model.Job{{ID: "a", Phase: model.PhaseStaging}}}, 1},
+		{"second slot blocked", idle, model.QueueSnapshot{Slots: []model.BuilderSlot{free, blocked}}, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			test.before.Paused = true
+			store := &resumeStore{statusStore{snapshot: test.before}, test.after}
+			worker := &fakeWorker{}
+			cli := New(statusRepository{}, func(string) (ports.Store, error) { return store, nil }, worker, nil)
+			got := invoke(t.Context(), cli, ".", "resume")
+			if got.code != 0 || got.stdout != "Queue resumed.\n" || got.stderr != "" ||
+				store.snapshot.Paused != test.after.Paused || worker.activations.Load() != test.activations {
+				t.Fatalf("resume: %+v, paused %t, activations %d, want %d", got, store.snapshot.Paused,
+					worker.activations.Load(), test.activations)
+			}
+		})
+	}
+}
+
+func TestResumeRechecksRegistrationBeforeActivation(t *testing.T) {
+	store := &resumeStore{}
+	store.snapshot.Paused = true
+	store.after.Registration.Repository.ID = "other"
+	worker := &fakeWorker{}
+	cli := New(statusRepository{}, func(string) (ports.Store, error) { return store, nil }, worker, nil)
+	got := invoke(t.Context(), cli, ".", "resume")
+	if got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, "queue was resumed") ||
+		!strings.Contains(got.stderr, ports.ErrRegistrationConflict.Error()) || worker.activations.Load() != 0 {
+		t.Fatalf("resume after registration changed: %+v, activations %d", got, worker.activations.Load())
+	}
+}
