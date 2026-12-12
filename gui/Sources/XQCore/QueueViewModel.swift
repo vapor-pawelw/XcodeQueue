@@ -49,24 +49,49 @@ public final class QueueViewModel {
     /// Set when the latest refresh failed. The previous snapshot stays visible.
     public private(set) var connectionError: XQError?
     public private(set) var lastSuccessfulRefresh: Date?
-    public private(set) var isRefreshing = false
+    public var isRefreshing: Bool { refreshTask != nil }
     public private(set) var actionInFlight = false
     public private(set) var actionError: String?
 
     public var selectedJobID: String? {
-        didSet { if selectedJobID != oldValue { logText = nil; logError = nil } }
+        didSet { if selectedJobID != oldValue { resetLogs() } }
     }
     public private(set) var logText: String?
     public private(set) var logError: String?
     public private(set) var cleanup: CleanupState = .idle
     public private(set) var pendingConfirmation: PendingConfirmation?
 
-    public var logTail = 200
+    public var logTail = 200 {
+        didSet { if logTail != oldValue { resetLogs() } }
+    }
     public var pollInterval: Duration = .seconds(2)
 
     private let runnerFactory: @Sendable () -> any CommandRunning
     private let now: @Sendable () -> Date
     private var pollTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var settingsGeneration = 0
+    @ObservationIgnored private var logGeneration = 0
+    @ObservationIgnored private var finalLog: FinalLog?
+
+    // Keep only the identity of the selected job's last successful final
+    // read. A job can carry thousands of diagnostics in an older queue.
+    private struct FinalLog: Equatable {
+        let id: String
+        let outcome: JobOutcome
+        let admittedAt: Date
+        let finishedAt: Date?
+        let lastOutputAt: Date?
+
+        init?(_ job: Job) {
+            guard let outcome = job.outcome else { return nil }
+            id = job.id
+            self.outcome = outcome
+            admittedAt = job.admittedAt
+            finishedAt = job.finishedAt
+            lastOutputAt = job.lastOutputAt
+        }
+    }
 
     public init(
         settings: GUISettings,
@@ -92,7 +117,10 @@ public final class QueueViewModel {
     }
     /// Only a current queue can verify that the checkout is safe to edit.
     public var editSafety: EditSafety? { connectionError == nil ? status.map(EditSafety.init) : nil }
-    public var selectedJob: Job? { status?.jobs.first { $0.id == selectedJobID } }
+    public var selectedJob: Job? {
+        guard let selectedJobID else { return nil }
+        return status?.jobs.first { $0.id == selectedJobID }
+    }
     public var selectedJobOutput: JobOutput? {
         guard let job = selectedJob else { return nil }
         let issue = connectionError == nil ? logError : "Output is unavailable while the queue is disconnected."
@@ -162,15 +190,29 @@ public final class QueueViewModel {
     }
 
     public func updateSettings(_ new: GUISettings) {
-        if settings.repositoryPath != new.repositoryPath || settings.cliPath != new.cliPath {
+        // A -> B -> A must invalidate both of the previous reads. Don't make
+        // the new repository wait for a slow or unreachable old one.
+        settingsGeneration += 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        let changedTarget = settings.repositoryPath != new.repositoryPath || settings.cliPath != new.cliPath
+        if changedTarget, selectedJobID != nil {
             selectedJobID = nil
+        } else {
+            resetLogs()
         }
         pendingConfirmation = nil
         settings = new
         snapshot = nil
+        lastSuccessfulRefresh = nil
         connectionError = nil
+        actionError = nil
         cleanup = .idle
-        Task { await refresh() }
+        if pollTask != nil {
+            stopPolling()
+            startPolling()
+        }
+        _ = beginRefresh()
     }
 
     // MARK: Polling
@@ -179,58 +221,97 @@ public final class QueueViewModel {
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                await self.refresh()
-                try? await Task.sleep(for: self.pollInterval)
+                await self?.poll()
+                guard let interval = self?.pollInterval else { return }
+                try? await Task.sleep(for: interval)
             }
         }
     }
 
     public func stopPolling() { pollTask?.cancel(); pollTask = nil }
 
+    /// Explicit refresh (including Command-R) retries even a completed log.
     public func refresh() async {
-        guard !isRefreshing else { return }
-        let requestedSettings = settings
-        isRefreshing = true
-        defer {
-            isRefreshing = false
-            // A repository switch can finish while the old read is still in flight.
-            if settings != requestedSettings { Task { await refresh() } }
+        finalLog = nil
+        await poll()
+    }
+
+    func poll() async {
+        await beginRefresh().value
+    }
+
+    private func beginRefresh() -> Task<Void, Never> {
+        if let refreshTask { return refreshTask }
+        let generation = settingsGeneration
+        let task = Task {
+            guard generation == settingsGeneration else { return }
+            await loadQueue(generation: generation)
+            if generation == settingsGeneration { refreshTask = nil }
         }
+        refreshTask = task
+        return task
+    }
+
+    // Keep the full status decode and filesystem walk off the UI executor.
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    private nonisolated static func readQueue(_ client: XQClient, folder: String) async throws -> (QueueStatus, String) {
+        let status = try await client.queueStatus()
+        try Task.checkCancellation()
+        return (status, WorktreeScope.resolve(folder)?.root ?? folder)
+    }
+
+    private func loadQueue(generation: Int) async {
         do {
-            let client = try requestedSettings.makeClient(runner: runnerFactory())
-            let status = try await client.queueStatus()
-            guard requestedSettings == settings else { return }
-            let folder = requestedSettings.repositoryPath
-            let worktree = WorktreeScope.resolve(folder)?.root ?? folder
-            snapshot = QueueSnapshot(status: status, fetchedAt: now(), worktreePath: worktree)
-            lastSuccessfulRefresh = now()
+            let client = try settings.makeClient(runner: runnerFactory())
+            let (status, worktree) = try await Self.readQueue(client, folder: settings.repositoryPath)
+            guard generation == settingsGeneration else { return }
+            let fetchedAt = now()
+            snapshot = QueueSnapshot(status: status, fetchedAt: fetchedAt, worktreePath: worktree)
+            lastSuccessfulRefresh = fetchedAt
             connectionError = nil
             if let pendingConfirmation, !canConfirm(pendingConfirmation, status: status) { dismissConfirmation() }
             if selectedJob == nil { selectedJobID = status.activeJobs.first?.id }
-            await refreshLogs(client: client)
+            await refreshLogs(client: client, generation: generation)
         } catch {
-            if requestedSettings == settings {
-                connectionError = (error as? XQError) ?? .launchFailed(error.localizedDescription)
-                dismissConfirmation()
-            }
+            guard generation == settingsGeneration else { return }
+            connectionError = (error as? XQError) ?? .launchFailed(error.localizedDescription)
+            dismissConfirmation()
         }
     }
 
-    private func refreshLogs(client: XQClient) async {
-        guard let job = selectedJob else { return }
-        let requestedSettings = settings
-        do {
-            let text = try await client.logs(job.reference, tail: logTail)
-            if selectedJobID == job.id, settings == requestedSettings { logText = text; logError = nil }
-        } catch {
-            guard selectedJobID == job.id, settings == requestedSettings else { return }
-            if (error as? XQError)?.isMissingJobLog == true, job.lastOutputAt == nil, (logText ?? "").isEmpty {
-                logText = ""
+    private func resetLogs() {
+        logGeneration += 1
+        finalLog = nil
+        logText = nil
+        logError = nil
+    }
+
+    private func refreshLogs(client: XQClient, generation: Int) async {
+        // If selection changes during a read, discard it and fetch the new
+        // selection. Never follow it across a settings change with this client.
+        while generation == settingsGeneration, let job = selectedJob {
+            let selection = logGeneration
+            let key = FinalLog(job)
+            if let key, key == finalLog { return }
+            finalLog = nil
+            do {
+                let text = try await client.logs(job.reference, tail: logTail)
+                guard generation == settingsGeneration, selection == logGeneration else { continue }
+                logText = text
                 logError = nil
-            } else {
-                logError = error.localizedDescription
+                finalLog = key
+            } catch {
+                guard generation == settingsGeneration, selection == logGeneration else { continue }
+                if (error as? XQError)?.isMissingJobLog == true, job.lastOutputAt == nil, (logText ?? "").isEmpty {
+                    logText = ""
+                    logError = nil
+                } else {
+                    logError = error.localizedDescription
+                }
             }
+            return
         }
     }
 
@@ -295,15 +376,17 @@ public final class QueueViewModel {
 
     private func perform(_ action: @Sendable (XQClient) async throws -> Void) async {
         guard !actionInFlight else { return }
+        let generation = settingsGeneration
         actionInFlight = true
         actionError = nil
         defer { actionInFlight = false }
         do {
             try await action(try settings.makeClient(runner: runnerFactory()))
         } catch {
+            guard generation == settingsGeneration else { return }
             actionError = (error as? XQError)?.errorDescription ?? error.localizedDescription
         }
-        await refresh()
+        if generation == settingsGeneration { await refresh() }
     }
 
     public func clearActionError() { actionError = nil }
