@@ -162,6 +162,26 @@ func TestRefusedUpgradeRearmsPausedDeadline(t *testing.T) {
 	}
 }
 
+func TestRefusedUpgradeDoesNotRecoverAnOrphan(t *testing.T) {
+	h := newHarness(t)
+	h.enqueue("job-1")
+	h.orphan(model.RecoveryJournal{
+		StageStarted: true, SavedCheckout: &model.SavedCheckout{Commit: baseCommit},
+	}, model.PhaseRestoring, false)
+	h.r.deps.Spawner = lockHandoffSpawner{start: func(context.Context, *workerLock) error {
+		t.Fatal("refusal started a worker for an existing orphan")
+		return nil
+	}}
+	activationErr, writeErr := h.r.UpgradeState(t.Context(), h.reg, func(context.Context) error {
+		t.Fatal("upgraded with an orphaned lease")
+		return nil
+	})
+	if activationErr != nil || !errors.Is(writeErr, ports.ErrStateUpgradeBusy) ||
+		h.snapshot().Active == nil || !h.repo.pinned("job-1") {
+		t.Fatalf("unexpected refusal: activation=%v write=%v", activationErr, writeErr)
+	}
+}
+
 func TestActivationObservesStartupBeforeHandoffIsReady(t *testing.T) {
 	var offset atomic.Int64
 	h := newHarness(t, func(o *Options) {

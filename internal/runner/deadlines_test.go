@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"sync/atomic"
@@ -12,6 +13,171 @@ import (
 )
 
 func waitForHour(req *model.JobRequest) { req.WaitTimeout = time.Hour }
+
+func TestShutdownDuringOrphanRecovery(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		paused bool
+		want   model.JobOutcome
+	}{
+		{"paused timer", true, model.OutcomeTimedOut},
+		{"pending dispatch", false, model.OutcomeSucceeded},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			var offset atomic.Int64
+			h := newHarness(t, func(o *Options) {
+				o.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+				o.Checkpoint = func(_ context.Context, id string, cp Checkpoint) {
+					if id == "job-1" && cp == CheckpointRestore {
+						stop() // Restoration is durable. The next recovery read is cancelled.
+					}
+				}
+			})
+			h.enqueue("job-1")
+			h.orphan(model.RecoveryJournal{
+				StageStarted: true, SavedCheckout: &model.SavedCheckout{Commit: baseCommit},
+			}, model.PhaseRestoring, false)
+			if tt.paused {
+				if _, err := h.store.Pause(t.Context(), false, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				h.enqueue("next", waitForHour)
+			} else {
+				h.enqueue("next")
+			}
+			if err := h.r.Serve(ctx, h.dir); err != nil {
+				t.Fatal(err)
+			}
+			if ctx.Err() == nil || h.spawns.Load() != 1 {
+				t.Fatalf("stop=%v replacements=%d", ctx.Err(), h.spawns.Load())
+			}
+			offset.Store(int64(2 * time.Hour))
+			h.waitWorkers()
+			next := h.job("next")
+			if h.job("job-1").Outcome != model.OutcomeFailed || h.repo.pinned("job-1") ||
+				next.Outcome != tt.want || h.repo.pinned("next") || h.snapshot().Paused != tt.paused ||
+				tt.paused && (next.ClaimedAt != nil || h.proc.launches() != 0) {
+				t.Fatalf("unexpected result after shutdown: %+v", h.snapshot())
+			}
+		})
+	}
+}
+
+func TestShutdownBeforeDispatchPermissionCannotReplaceWorker(t *testing.T) {
+	h := newHarness(t)
+	h.enqueue("waiting", waitForHour)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	err := h.r.serve(ctx, h.dir, nil, func() error {
+		stop()
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.Canceled) || h.spawns.Load() != 0 ||
+		h.job("waiting").ClaimedAt != nil || !h.repo.pinned("waiting") {
+		t.Fatalf("denied startup activated a worker: err=%v spawns=%d", err, h.spawns.Load())
+	}
+}
+
+// The worker received the dispatch grant but was stopped before the first
+// recovery read. The lease itself prevents the successor from being claimable.
+func TestShutdownBeforeOrphanRead(t *testing.T) {
+	h := newHarness(t)
+	h.enqueue("job-1")
+	h.orphan(model.RecoveryJournal{
+		StageStarted: true, SavedCheckout: &model.SavedCheckout{Commit: baseCommit},
+	}, model.PhaseRestoring, false)
+	h.enqueue("next")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	if err := h.r.serve(ctx, h.dir, nil, func() error {
+		stop()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitWorkers()
+	if h.job("job-1").Outcome != model.OutcomeFailed || h.job("next").Outcome != model.OutcomeSucceeded ||
+		h.proc.launches() != 1 || h.repo.pinned("next") || h.repo.pinned("job-1") {
+		t.Fatalf("abandoned initial recovery: %+v", h.snapshot())
+	}
+}
+
+func TestShutdownDuringIdleRecheck(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.IdleTimeout = time.Millisecond })
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	h.r.hooks.beforeRelease = func() {
+		if ctx.Err() == nil {
+			h.enqueue("next")
+			h.activate() // Admission sees the exiting worker's lock.
+		}
+	}
+	h.r.hooks.afterRelease = stop // Cancel the normal post-release read.
+	if err := h.r.Serve(ctx, h.dir); err != nil {
+		t.Fatal(err)
+	}
+	h.waitWorkers()
+	if h.job("next").Outcome != model.OutcomeSucceeded || h.proc.launches() != 1 ||
+		h.spawns.Load() != 1 || h.repo.pinned("next") {
+		t.Fatalf("lost or duplicated admission at shutdown: %+v", h.snapshot())
+	}
+}
+
+type heldSweepRepo struct {
+	ports.Repository
+	entered, release chan struct{}
+}
+
+func (r heldSweepRepo) Unpin(ctx context.Context, repo model.Repository, id, commit string) error {
+	if id == "history" {
+		close(r.entered)
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return r.Repository.Unpin(ctx, repo, id, commit)
+}
+
+func TestWaitingDeadlineDuringStartupPinSweep(t *testing.T) {
+	var offset atomic.Int64
+	h := newHarness(t, func(o *Options) {
+		o.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	})
+	if _, err := h.store.Pause(t.Context(), false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.enqueue("history")
+	if _, err := h.store.Cancel(t.Context(), "history", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	repo := heldSweepRepo{h.repo, make(chan struct{}), make(chan struct{})}
+	h.r.deps.Repository = repo
+	h.activate()
+	select {
+	case <-repo.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup sweep never reached the old pin")
+	}
+	// This admission arrives after the sweep has already read its snapshot.
+	h.enqueue("waiting", waitForHour)
+	h.activate()
+	offset.Store(int64(2 * time.Hour))
+	h.waitFor("deadline while sweeping history", func(s model.QueueSnapshot) bool {
+		return findJob(s, "waiting").Outcome == model.OutcomeTimedOut && !h.repo.pinned("waiting")
+	})
+	if !h.repo.pinned("history") || h.job("waiting").ClaimedAt != nil || h.proc.launches() != 0 {
+		t.Fatal("expiry interfered with the pin sweep or dispatched a job")
+	}
+	close(repo.release)
+	h.waitWorkers()
+	if h.repo.pinned("history") {
+		t.Fatal("startup sweep did not finish")
+	}
+}
 
 // A crashed worker's live child becomes a durable block. No further process
 // inspection or checkout mutation is allowed just to expire waiting jobs.
@@ -167,6 +333,59 @@ func TestRecoverDoesNotMistakeStartupForDeadlineWorker(t *testing.T) {
 	}
 	if !h.snapshot().Paused || !h.repo.pinned("deadline") || h.spawns.Load() != 0 {
 		t.Fatal("recovery changed the paused queue during handoff")
+	}
+}
+
+func TestRecoverDoesNotMistakeStartupForLeaseOwner(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.ActivateTimeout = 50 * time.Millisecond })
+	h.enqueue("job-1")
+	h.orphan(model.RecoveryJournal{
+		StageStarted: true, SavedCheckout: &model.SavedCheckout{Commit: baseCommit},
+	}, model.PhaseRestoring, false)
+	startup, err := h.r.waitForStartup(t.Context(), h.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer startup.release()
+	holder, ok, err := tryLock(h.dir)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	defer holder.release()
+	if err := h.r.Recover(t.Context(), h.reg); !errors.Is(err, ports.ErrWorkerUnavailable) {
+		t.Fatalf("recovery mistook an unready child for a live owner: %v", err)
+	}
+	if h.snapshot().Active == nil || h.co.callList() != "" || !h.repo.pinned("job-1") {
+		t.Fatal("startup wait modified the orphaned lease")
+	}
+	holder.release()
+	startup.release()
+	if err := h.r.Recover(t.Context(), h.reg); err != nil {
+		t.Fatal(err)
+	}
+	if h.snapshot().Active != nil || h.co.count("restore") != 1 || h.repo.pinned("job-1") {
+		t.Fatal("orphan was not recovered after the starter exited")
+	}
+}
+
+func TestRecoverReportsFailedDeadlineRestart(t *testing.T) {
+	h := newHarness(t)
+	h.enqueue("job-1")
+	h.co.set(func(c *fakeCheckout) { c.restore = func() error { return errors.New("dirty checkout") } })
+	h.activate()
+	h.waitWorkers()
+	if _, err := h.store.Pause(t.Context(), false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.co.set(func(c *fakeCheckout) { c.restore = nil })
+	h.enqueue("waiting", waitForHour)
+	h.r.deps.Spawner = failingSpawner{err: errors.New("worker log unavailable")}
+	if err := h.r.Recover(t.Context(), h.reg); !errors.Is(err, ports.ErrWorkerUnavailable) {
+		t.Fatalf("recovery concealed a failed timer restart: %v", err)
+	}
+	if s := h.snapshot(); s.Block != nil || !s.Paused || h.repo.pinned("job-1") ||
+		!h.repo.pinned("waiting") || findJob(s, "waiting").ClaimedAt != nil {
+		t.Fatalf("restart failure changed the repair or pending job: %+v", s)
 	}
 }
 

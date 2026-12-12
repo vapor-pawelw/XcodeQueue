@@ -46,7 +46,11 @@ func (w *worker) serve(ctx context.Context, beforeDispatch func() error) error {
 	if err := w.recoverStale(ctx); err != nil {
 		return err
 	}
+	// A retained pin can leave a long history of terminal refs to check.
+	// New admissions see worker.lock held throughout this startup sweep.
+	stopPolling := w.pollWaiting(ctx)
 	w.sweepPins(ctx)
+	stopPolling()
 	if w.identities[0].Root.Inode != 0 {
 		return w.servePool(ctx, model.PoolSize)
 	}

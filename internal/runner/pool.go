@@ -43,7 +43,7 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration) (err er
 		return err
 	}
 	dir := reg.Repository.StateDir
-	defer r.activateIfNeeded(ctx, st, reg)
+	defer func() { err = errors.Join(err, r.activateAfterRelease(ctx, st, reg, false)) }()
 	lock, ok, err := requestWorkerLock(ctx, dir, r.opts.LockRetry)
 	if err != nil {
 		return err

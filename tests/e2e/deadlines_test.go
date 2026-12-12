@@ -193,3 +193,35 @@ func TestPausedDeadlineAcrossQueueUpgrades(t *testing.T) {
 	}
 	f.waitRefReleased(pending)
 }
+
+// A paused worker can die with no active lease. Even if one pool checkout
+// fails verification, recovery must rearm the timer without touching the edit.
+func TestPausedDeadlineAfterWorkerDeathWithDirtyPoolSlot(t *testing.T) {
+	f := newFixture(t)
+	f.initPool()
+	f.ok(f.repo, "pause")
+	ran := f.path("ran")
+	due, _ := f.submit(f.task, []string{"--wait-timeout=3s"}, fixtureArgv("touch="+ran))
+	pid := f.workerPID()
+	if pid <= 0 || !alive(pid) {
+		t.Fatal("fixture deadline worker missing")
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	f.waitWorkerExit()
+	edit := filepath.Join(f.builder+"-2", "README.md")
+	writeFile(t, edit, "user edits\n")
+	if refused := f.refuse(f.repo, "recover"); !strings.Contains(refused.stderr, "slot-2") {
+		t.Fatalf("recovery did not report the dirty slot: %s", refused)
+	}
+	if wait := f.run(f.task, "wait", due, "--timeout=6s"); wait.code != 1 {
+		t.Fatalf("timer stalled after recovery refusal: %s", wait)
+	}
+	f.waitRefReleased(due)
+	f.waitWorkerExit()
+	if j := f.job(due); j.Outcome != "timed_out" || j.ClaimedAt != nil ||
+		!f.poolStatus().Paused || readFile(t, edit) != "user edits\n" || exists(ran) {
+		t.Fatalf("invalid expiry with dirty pool slot: %+v", j)
+	}
+}

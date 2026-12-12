@@ -54,18 +54,22 @@ if err := serve(ctx, stateDir); err != nil { /* print to stderr, exit 1 */ }
   Activation can succeed even when dispatch is paused or blocked.
 - SIGTERM stops active children. The worker keeps polling while it drains all
   slots, verifies restoration and finalizes each job. After releasing the
-  worker lock it starts a replacement if queued work needs one. Use `xq pause`
-  to hold dispatch across worker changes.
+  worker lock it starts a replacement if queued work or interrupted orphan
+  recovery needs one. A child denied dispatch permission cannot start a
+  replacement. Use `xq pause` to hold dispatch across worker changes.
 - SIGKILL leaves any active leases for the next worker or `xq recover`.
-  Recovery refuses to clear an unverified block or a live maintenance lease.
-  If a paused deadline worker died without a lease, `xq recover` restarts it
-  and preserves pause.
+  Recovery waits for startup to settle before treating a locked active
+  lease as owned. It refuses to clear an unverified block or a live
+  maintenance lease. If a paused deadline worker died without a lease,
+  `xq recover` restarts it before checking idle pool slots. A dirty slot
+  still fails verification and dispatch stays paused.
 
 ### Waiting deadlines and ownership
 
-The worker checks waiting deadlines every `PollInterval`, including while a
-single builder or the entire pool is blocked. Only queued jobs whose deadlines
-have arrived time out. They release their pins after the terminal state write.
+The worker checks waiting deadlines every `PollInterval`, including during
+the startup sweep of old job refs and while a single builder or the entire
+pool is blocked. Only queued jobs whose deadlines have arrived time out.
+They release their pins after the terminal state write.
 The blocked job retains its journal and pin until explicit recovery succeeds.
 When no dispatch is possible and no waiting deadlines remain, the worker exits
 without lingering.
@@ -75,9 +79,12 @@ cooperating worker stops taking new jobs and yields after its active slots
 finish. A suspended or older worker that retains the lock still prevents the
 operation. The new owner keeps polling deadlines during checkout verification,
 pool provisioning and snapshot handoff. A refused operation rechecks for
-pending work after releasing its locks. If a committed snapshot upgrade cannot
-start its compatible worker, inspect `worker.log` and use the upgraded
-`xq resume` when ready to dispatch.
+pending work after releasing its locks. Recovery and pool setup report a
+failed worker restart even if the repair or promotion already committed.
+After correcting the startup problem, retry `xq recover` to restart waiting
+deadlines without clearing pause. If a committed snapshot upgrade cannot start
+its compatible worker, inspect `worker.log` and use the upgraded `xq resume`
+when ready to dispatch.
 
 ### Required LFS paths
 
