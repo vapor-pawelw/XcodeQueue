@@ -13,6 +13,13 @@ import (
 // first dedicated builder during init, before the fixture knows its path.
 func (f *fixture) holdBuilderProbe(dir, probe string, nth int) (hit, release string) {
 	f.t.Helper()
+	return f.gateBuilderProbe(dir, probe, nth, false)
+}
+
+// When after is true the real Git process has already resolved its paths,
+// but the caller has not yet received its result.
+func (f *fixture) gateBuilderProbe(dir, probe string, nth int, after bool) (hit, release string) {
+	f.t.Helper()
 	pattern := fmt.Sprintf("%q", dir)
 	if dir == "" {
 		pattern = `"$HOME"/.local/share/xcodequeue/builders/*`
@@ -24,14 +31,17 @@ case "$PWD" in %s)
   case "$*" in *%q*)
     echo x >> "%s"
     if [ "$(wc -l < "%s")" -eq %d ]; then
+      after=%t
+      if "$after"; then /usr/bin/git "$@"; fi
       echo "$PWD" > "%s.tmp"
       mv "%s.tmp" "%s"
       while [ ! -e "%s" ]; do sleep 0.02; done
+      if "$after"; then exit 0; fi
     fi ;;
   esac ;;
 esac
 exec /usr/bin/git "$@"
-`, pattern, probe, f.path("calls"), f.path("calls"), nth, hit, hit, hit, release)
+`, pattern, probe, f.path("calls"), f.path("calls"), nth, after, hit, hit, hit, release)
 	if err := os.WriteFile(filepath.Join(f.bin, "git"), []byte(script), 0o700); err != nil {
 		f.t.Fatal(err)
 	}

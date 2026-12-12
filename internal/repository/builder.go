@@ -129,8 +129,9 @@ func (record registrationRecord) bind(ctx context.Context, create bool) (model.B
 	}
 	defer release()
 	var initial os.FileInfo
+	var created model.WorktreeIdentity
 	if create && b.Mode == model.BuilderDedicated {
-		initial, err = createBuilder(ctx, record)
+		created, err = createBuilder(ctx, record)
 	} else {
 		initial, err = os.Lstat(b.Path)
 	}
@@ -150,14 +151,57 @@ func (record registrationRecord) bind(ctx context.Context, create bool) (model.B
 	if err != nil {
 		return model.Builder{}, err
 	}
-	if err := verifyBoundRoot(b.Path, initial, b.Identity); err != nil {
-		return model.Builder{}, err
+	if initial != nil {
+		if err := verifyBoundRoot(b.Path, initial, b.Identity); err != nil {
+			return model.Builder{}, err
+		}
+	} else if b.Identity != created {
+		return model.Builder{}, fmt.Errorf("worktree identity changed at %q during registration", b.Path)
 	}
 	record.Identity = &b.Identity
 	if err := record.verify(ctx); err != nil {
 		return model.Builder{}, err
 	}
+	if create && b.Mode == model.BuilderDedicated {
+		if err := populateBuilder(ctx, b); err != nil {
+			return model.Builder{}, err
+		}
+	}
 	return b, writeRegistration(record)
+}
+
+// Only populate the fresh, empty checkout created by this invocation. Pin
+// both Git's index and the working directory rather than rediscovering them
+// through a mutable .git file when the child starts.
+func populateBuilder(ctx context.Context, b model.Builder) error {
+	entries, err := os.ReadDir(b.Path)
+	if err != nil {
+		return err
+	}
+	if len(entries) != 1 || entries[0].Name() != ".git" {
+		return fmt.Errorf("new builder %q already contains files; refusing to reset it", b.Path)
+	}
+	if _, err := os.Lstat(filepath.Join(b.Identity.GitDir, "index")); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("new builder %q already has an index; refusing to reset it", b.Path)
+	}
+	verify := func() error {
+		if err := checkoutlock.CheckHeld(ctx, b); err != nil {
+			return err
+		}
+		return worktreeid.VerifyLinked(b)
+	}
+	if err := verify(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err = git(context.WithoutCancel(ctx), b.Path, b.Identity.GitDir, builderGitArgs(
+		"--work-tree=.", "reset", "--hard", "--no-recurse-submodules", "HEAD")...)
+	return errors.Join(err, ctx.Err(), verify())
 }
 
 // Git discovery can outlast the directory at the builder path. Only bind
