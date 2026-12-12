@@ -412,10 +412,9 @@ private struct PrivateHomeRunner: CommandRunning {
     }
 
     private func waitForRead(_ model: QueueViewModel, expecting screen: QueueScreen = .queue) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while (model.screen == .reading || model.isRefreshing) && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        // A settings change immediately starts one coalesced read. Join
+        // that task without launching a second request or racing a clock.
+        if model.isRefreshing { await model.poll() }
         #expect(model.screen == screen && !model.isRefreshing)
     }
 }
