@@ -27,12 +27,17 @@ the effective command directory and `match.action` is one of `build`, `test`,
 `generate`, or `launch`.
 
 ```json
-{"schema_version":1,"decision":"block","match":{"tool":"xcodebuild","action":"test","cwd":"/repo/task"},"message":"Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."}
+{"schema_version":1,"decision":"block","match":{"tool":"xcodebuild","action":"test","cwd":"/repo/task"},"message":"Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."}
 ```
 
 ```json
 {"schema_version":1,"decision":"pass"}
 ```
+
+Relay the full block message as a single line. Both source choices appear
+on every block. The classifier does not check for edits or select a source.
+The [source guidance](../../docs/work-items/51-agent-guidance.md) explains
+when to use each form of `xq run`.
 
 An optional `diagnostic` has `code` and `message`. Coverage codes are
 `unsupported_shell_syntax`, `unsupported_wrapper`, and
