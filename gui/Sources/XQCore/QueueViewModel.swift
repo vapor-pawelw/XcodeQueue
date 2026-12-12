@@ -20,13 +20,21 @@ public enum CleanupState: Equatable, Sendable {
 /// Pending destructive or hard-to-undo action that needs an explicit confirm.
 public struct PendingConfirmation: Identifiable, Equatable, Sendable {
     public enum Action: Equatable, Sendable {
-        case cancelActive, abortAndPause, abortCurrentAndPause
+        case cancelActive, cancelQueuedWithoutGuard, abortAndPause, abortCurrentAndPause
     }
 
     public let id = UUID()
     public let action: Action
     public let jobID: String
+    fileprivate let admittedAt: Date
     fileprivate let settings: GUISettings
+
+    fileprivate init(action: Action, job: Job, settings: GUISettings) {
+        self.action = action
+        jobID = job.reference
+        admittedAt = job.admittedAt
+        self.settings = settings
+    }
 }
 
 public enum JobOutput: Equatable, Sendable {
@@ -52,6 +60,17 @@ public final class QueueViewModel {
     public private(set) var isRefreshing = false
     public private(set) var actionInFlight = false
     public private(set) var actionError: String?
+    private var failedQueuedCancel: String?
+    private var cancellationSession = UUID()
+    private var refreshAfterCancel = false
+
+    public var actionErrorTitle: String {
+        guard let id = failedQueuedCancel, connectionError == nil,
+              let job = status?.jobs.first(where: { $0.id == id }) else { return "Queue action failed" }
+        if job.isTerminal { return "\(id) has already finished." }
+        if job.phase != .queued { return "\(id) started. This request didn’t stop it." }
+        return "Could not cancel \(id) while queued."
+    }
 
     public var selectedJobID: String? {
         didSet { if selectedJobID != oldValue { logText = nil; logError = nil } }
@@ -118,7 +137,7 @@ public final class QueueViewModel {
     public var historyJobs: [Job] { (status?.jobs.filter(\.isTerminal) ?? []).reversed() }
 
     public func canCancel(_ job: Job) -> Bool {
-        guard connectionError == nil else { return false }
+        guard connectionError == nil, !job.isTerminal else { return false }
         switch job.phase {
         case .queued?, .staging?, .checkingAssets?, .running?: return true
         default: return false
@@ -166,6 +185,8 @@ public final class QueueViewModel {
             selectedJobID = nil
         }
         pendingConfirmation = nil
+        cancellationSession = UUID()
+        clearActionError()
         settings = new
         snapshot = nil
         connectionError = nil
@@ -195,7 +216,10 @@ public final class QueueViewModel {
         defer {
             isRefreshing = false
             // A repository switch can finish while the old read is still in flight.
-            if settings != requestedSettings { Task { await refresh() } }
+            if settings != requestedSettings || refreshAfterCancel {
+                refreshAfterCancel = false
+                Task { await refresh() }
+            }
         }
         do {
             let client = try requestedSettings.makeClient(runner: runnerFactory())
@@ -206,12 +230,15 @@ public final class QueueViewModel {
             snapshot = QueueSnapshot(status: status, fetchedAt: now(), worktreePath: worktree)
             lastSuccessfulRefresh = now()
             connectionError = nil
-            if let pendingConfirmation, !canConfirm(pendingConfirmation, status: status) { dismissConfirmation() }
+            if let pendingConfirmation, !canConfirm(pendingConfirmation, status: status) {
+                expireConfirmation(pendingConfirmation, status: status)
+            }
             if selectedJob == nil { selectedJobID = status.activeJobs.first?.id }
             await refreshLogs(client: client)
         } catch {
             if requestedSettings == settings {
                 connectionError = (error as? XQError) ?? .launchFailed(error.localizedDescription)
+                cancellationSession = UUID()
                 dismissConfirmation()
             }
         }
@@ -236,14 +263,30 @@ public final class QueueViewModel {
 
     // MARK: Controls
 
-    public func cancel(_ job: Job) async {
-        guard canCancel(job), pendingConfirmation == nil, !actionInFlight else { return }
-        // Cancelling the active job interrupts a build, so ask first.
-        if status?.activeJobs.contains(where: { $0.id == job.id }) == true {
-            pendingConfirmation = PendingConfirmation(action: .cancelActive, jobID: job.reference, settings: settings)
+    /// Capture the connection when the control is drawn. A delayed button or
+    /// context menu may survive a switch to another queue with the same job IDs.
+    public func cancelAction(for job: Job) -> @MainActor () async -> Void {
+        { [cancellationSession] in await self.cancel(job, session: cancellationSession) }
+    }
+
+    private func cancel(_ displayed: Job, session: UUID) async {
+        guard session == cancellationSession, pendingConfirmation == nil, !actionInFlight,
+              canCancel(displayed), let status,
+              let job = status.jobs.first(where: { $0.id == displayed.id }),
+              job.admittedAt == displayed.admittedAt, canCancel(job) else { return }
+        let active = status.activeJobs.contains { $0.id == job.id }
+        if job.phase != .queued {
+            guard active else { return }
+            pendingConfirmation = PendingConfirmation(action: .cancelActive, job: job, settings: settings)
             return
         }
-        await perform { try await $0.cancel(job.reference) }
+        // Never turn a click on an active row into a one-click cancellation after requeue.
+        guard displayed.phase == .queued, !active else { return }
+        if status.guardedCancel == true {
+            await perform(queuedCancel: job.reference) { try await $0.cancelIfQueued(job.reference) }
+        } else {
+            pendingConfirmation = PendingConfirmation(action: .cancelQueuedWithoutGuard, job: job, settings: settings)
+        }
     }
 
     public func pause() async { await perform { try await $0.pause() } }
@@ -253,12 +296,13 @@ public final class QueueViewModel {
         guard let job = abortTarget, let status, canAbortAndPause,
               pendingConfirmation == nil, !actionInFlight else { return }
         let action: PendingConfirmation.Action = status.guardedAbort == true ? .abortAndPause : .abortCurrentAndPause
-        pendingConfirmation = PendingConfirmation(action: action, jobID: job.reference, settings: settings)
+        pendingConfirmation = PendingConfirmation(action: action, job: job, settings: settings)
     }
 
     public func confirm(_ confirmation: PendingConfirmation) async {
         guard pendingConfirmation == confirmation, !actionInFlight, canConfirm(confirmation, status: status) else { return }
-        await perform { try await self.confirm(confirmation, client: $0) }
+        let queuedCancel = confirmation.action == .cancelQueuedWithoutGuard ? confirmation.jobID : nil
+        await perform(queuedCancel: queuedCancel) { try await self.confirm(confirmation, client: $0) }
     }
 
     private func confirm(_ confirmation: PendingConfirmation, client: XQClient) async throws {
@@ -271,42 +315,63 @@ public final class QueueViewModel {
             throw error
         }
         guard pendingConfirmation == confirmation else { return }
+        guard canConfirm(confirmation, status: latest) else {
+            expireConfirmation(confirmation, status: latest)
+            return
+        }
         dismissConfirmation()
-        guard canConfirm(confirmation, status: latest) else { return }
         switch confirmation.action {
-        case .cancelActive: try await client.cancel(confirmation.jobID)
+        case .cancelActive, .cancelQueuedWithoutGuard: try await client.cancel(confirmation.jobID)
         case .abortAndPause: try await client.pauseIfActive(confirmation.jobID)
         case .abortCurrentAndPause: try await client.pause(abort: true)
         }
     }
 
     private func canConfirm(_ confirmation: PendingConfirmation, status: QueueStatus?) -> Bool {
-        guard confirmation.settings == settings,
-              let status, let job = status.activeJobs.first(where: { $0.reference == confirmation.jobID }),
-              job.phase != .queued, canCancel(job) else { return false }
+        guard confirmation.settings == settings, let status,
+              let job = status.jobs.first(where: { $0.reference == confirmation.jobID }),
+              job.admittedAt == confirmation.admittedAt, canCancel(job) else { return false }
+        let listedActive = status.activeJobs.contains { $0.id == job.id }
+        let active = listedActive && job.phase != .queued
         switch confirmation.action {
-        case .cancelActive: return true
-        case .abortAndPause: return status.guardedAbort == true
-        case .abortCurrentAndPause: return status.guardedAbort != true
+        case .cancelActive: return active
+        case .cancelQueuedWithoutGuard: return !listedActive && job.phase == .queued && status.guardedCancel != true
+        case .abortAndPause: return active && status.guardedAbort == true
+        case .abortCurrentAndPause: return active && status.guardedAbort != true
+        }
+    }
+
+    private func expireConfirmation(_ confirmation: PendingConfirmation, status: QueueStatus) {
+        dismissConfirmation()
+        if confirmation.action == .cancelQueuedWithoutGuard,
+           status.activeJobs.contains(where: { $0.reference == confirmation.jobID && $0.admittedAt == confirmation.admittedAt }) {
+            failedQueuedCancel = confirmation.jobID
+            actionError = "The job started before confirmation. Choose Cancel Job again to confirm stopping the active build."
         }
     }
 
     public func dismissConfirmation() { pendingConfirmation = nil }
 
-    private func perform(_ action: @Sendable (XQClient) async throws -> Void) async {
+    private func perform(queuedCancel: String? = nil, _ action: @Sendable (XQClient) async throws -> Void) async {
         guard !actionInFlight else { return }
+        let session = cancellationSession
         actionInFlight = true
-        actionError = nil
+        clearActionError()
         defer { actionInFlight = false }
         do {
             try await action(try settings.makeClient(runner: runnerFactory()))
         } catch {
+            guard session == cancellationSession else { return }
             actionError = (error as? XQError)?.errorDescription ?? error.localizedDescription
+            if case XQError.commandFailed = error { failedQueuedCancel = queuedCancel }
         }
+        guard session == cancellationSession else { return }
+        // A poll that started before the guarded command can still show it waiting.
+        if queuedCancel != nil && isRefreshing { refreshAfterCancel = true }
         await refresh()
     }
 
-    public func clearActionError() { actionError = nil }
+    public func clearActionError() { actionError = nil; failedQueuedCancel = nil }
 
     // MARK: Cleanup
 

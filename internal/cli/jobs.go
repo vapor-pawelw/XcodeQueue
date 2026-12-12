@@ -111,6 +111,9 @@ func (c *CLI) cancel(ctx context.Context, q queue, selected *model.Job, ifQueued
 	if errors.Is(err, ports.ErrJobNotFound) {
 		return missingJob(reference)
 	}
+	if errors.Is(err, ports.ErrJobNotQueued) {
+		return fmt.Errorf("%s is no longer queued. No cancellation was sent. Check xq status %s", reference, reference)
+	}
 	if err != nil {
 		return err
 	}

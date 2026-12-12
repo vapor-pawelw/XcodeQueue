@@ -12,6 +12,7 @@ var (
 	ErrStateMissing      = errors.New("queue state is missing")
 	ErrInvalidState      = errors.New("queue state is corrupt or unsupported")
 	ErrJobNotFound       = errors.New("job not found")
+	ErrJobNotQueued      = errors.New("job is no longer queued")
 	ErrJobIDConflict     = errors.New("job ID already exists")
 	ErrRequestConflict   = errors.New("request ID already used for different input")
 	ErrLeaseConflict     = errors.New("queue lease no longer matches")
@@ -77,7 +78,8 @@ type Store interface {
 	Cancel(ctx context.Context, jobID string, now time.Time) (model.Job, error)
 
 	// CancelIfQueued finalizes the job only if it is still queued in this
-	// transaction. Active and terminal jobs return ErrInvalidTransition unchanged.
+	// transaction. It leaves active and terminal jobs unchanged and returns
+	// an error matching ErrJobNotQueued and ErrInvalidTransition.
 	CancelIfQueued(ctx context.Context, jobID string, now time.Time) (model.Job, error)
 
 	// Pause sets pause and, with abort, records active cancellation in the

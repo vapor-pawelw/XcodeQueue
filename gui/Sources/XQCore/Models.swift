@@ -233,6 +233,7 @@ public struct BuilderSlotStatus: Codable, Equatable, Identifiable, Sendable {
 public struct QueueStatus: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var guardedAbort: Bool?
+    public var guardedCancel: Bool?
     public var paused: Bool
     public var builder: BuilderStatus
     public var readyToEdit: Bool

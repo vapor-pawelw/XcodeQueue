@@ -167,16 +167,16 @@ import Testing
 
     @Test func logsAndCancelUseNumberedIDsFromCurrentXQ() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
-        try cli.setStatus("active")
+        try cli.setStatus("active") { $0["guarded_cancel"] = true }
         let model = cli.viewModel()
         model.selectedJobID = "job-1"
         await model.refresh()
         #expect(cli.calls().contains(["logs", "job-1", "--tail", "200"]))
         let active = try #require(model.activeJob)
-        await model.cancel(active)
+        await model.cancelAction(for: active)()
         await model.confirm(try #require(model.pendingConfirmation))
-        await model.cancel(try #require(model.queuedJobs.first))
-        #expect(mutations(cli) == [["cancel", "job-1"], ["cancel", "job-2"]])
+        await model.cancelAction(for: try #require(model.queuedJobs.first))()
+        #expect(mutations(cli) == [["cancel", "job-1"], ["cancel", "job-2", "--if-queued"]])
         #expect(model.runningJobs.map(\.reference) == ["job-1"])
         #expect(model.queuedJobs.map(\.reference) == ["job-2"])
     }
@@ -192,9 +192,13 @@ import Testing
         #expect(model.selectedJob?.sequenceLabel == "#7")
 
         let active = try #require(model.activeJob)
-        await model.cancel(active)
+        await model.cancelAction(for: active)()
         await model.confirm(try #require(model.pendingConfirmation))
-        await model.cancel(try #require(model.queuedJobs.first))
+        await model.cancelAction(for: try #require(model.queuedJobs.first))()
+        #expect(mutations(cli) == [["cancel", "job-LEGACYa1"]])
+        let queued = try #require(model.pendingConfirmation)
+        #expect(queued.action == .cancelQueuedWithoutGuard && queued.jobID == "job-LEGACYb2")
+        await model.confirm(queued)
         #expect(mutations(cli) == [["cancel", "job-LEGACYa1"], ["cancel", "job-LEGACYb2"]])
         #expect(!cli.calls().flatMap { $0 }.contains { $0 == "job-7" || $0 == "job-8" },
                 "a number rebuilt from the sequence is never sent")
@@ -225,7 +229,7 @@ import Testing
         let model = cli.viewModel()
         model.selectedJobID = "job-1"
         await model.refresh()
-        await model.cancel(try #require(model.activeJob))
+        await model.cancelAction(for: try #require(model.activeJob))()
         await model.confirm(try #require(model.pendingConfirmation))
         #expect(model.selectedJobID == "job-1", "selection survives the move into history")
         let done = try #require(model.historyJobs.first)

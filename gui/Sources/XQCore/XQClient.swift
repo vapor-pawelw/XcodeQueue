@@ -7,6 +7,7 @@ public enum XQCommand: Equatable, Sendable {
     case jobStatus(String)
     case logs(String, tail: Int)
     case cancel(String)
+    case cancelIfQueued(String)
     case pause(abort: Bool)
     case pauseIfActive(String)
     case resume
@@ -20,6 +21,7 @@ public enum XQCommand: Equatable, Sendable {
         case .jobStatus(let id): ["status", id, "--json"]
         case .logs(let id, let tail): ["logs", id, "--tail", String(tail)]
         case .cancel(let id): ["cancel", id]
+        case .cancelIfQueued(let id): ["cancel", id, "--if-queued"]
         case .pause(let abort): abort ? ["pause", "--abort"] : ["pause"]
         case .pauseIfActive(let id): ["pause", "--abort", "--if-active", id]
         case .resume: ["resume"]
@@ -30,7 +32,7 @@ public enum XQCommand: Equatable, Sendable {
 
     var jobID: String? {
         switch self {
-        case .jobStatus(let id), .logs(let id, _), .cancel(let id), .pauseIfActive(let id): id
+        case .jobStatus(let id), .logs(let id, _), .cancel(let id), .cancelIfQueued(let id), .pauseIfActive(let id): id
         default: nil
         }
     }
@@ -116,6 +118,7 @@ public struct XQClient: Sendable {
     }
 
     public func cancel(_ id: String) async throws { _ = try await execute(.cancel(id)) }
+    public func cancelIfQueued(_ id: String) async throws { _ = try await execute(.cancelIfQueued(id)) }
     public func pause(abort: Bool = false) async throws { _ = try await execute(.pause(abort: abort)) }
     public func pauseIfActive(_ id: String) async throws { _ = try await execute(.pauseIfActive(id)) }
     public func resume() async throws { _ = try await execute(.resume) }

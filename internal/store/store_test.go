@@ -364,6 +364,7 @@ func TestCancelIfQueuedOnlyWritesForAWaitingJob(t *testing.T) {
 	}
 	for _, id := range []string{"active", "waiting"} {
 		_, err := s.CancelIfQueued(ctx, id, at(3))
+		wantErr(t, err, ports.ErrJobNotQueued)
 		wantErr(t, err, ports.ErrInvalidTransition)
 	}
 	_, err = s.CancelIfQueued(ctx, "missing", at(3))

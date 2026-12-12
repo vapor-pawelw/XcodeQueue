@@ -8,6 +8,7 @@ import Testing
         #expect(XQCommand.jobStatus("job-1").arguments == ["status", "job-1", "--json"])
         #expect(XQCommand.logs("job-1", tail: 50).arguments == ["logs", "job-1", "--tail", "50"])
         #expect(XQCommand.cancel("job-1").arguments == ["cancel", "job-1"])
+        #expect(XQCommand.cancelIfQueued("job-1").arguments == ["cancel", "job-1", "--if-queued"])
         #expect(XQCommand.pause(abort: false).arguments == ["pause"])
         #expect(XQCommand.pause(abort: true).arguments == ["pause", "--abort"])
         #expect(XQCommand.resume.arguments == ["resume"])
@@ -38,6 +39,7 @@ import Testing
     @Test func jobIDsThatLookLikeFlagsAreRefused() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         await #expect(throws: XQError.invalidJobID("--all")) { try await cli.client().cancel("--all") }
+        await #expect(throws: XQError.invalidJobID("--all")) { try await cli.client().cancelIfQueued("--all") }
         #expect(cli.calls().isEmpty)
     }
 

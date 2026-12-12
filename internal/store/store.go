@@ -492,8 +492,7 @@ func (s *Store) cancel(ctx context.Context, jobID string, ifQueued bool, now tim
 			return nil, false, fmt.Errorf("%w: %s", ports.ErrJobNotFound, jobID)
 		}
 		if ifQueued && job.Phase != model.PhaseQueued {
-			ref := model.JobReference(job.Sequence)
-			return nil, false, fmt.Errorf("%w: %s is no longer queued. Check xq status %s", ports.ErrInvalidTransition, ref, ref)
+			return nil, false, fmt.Errorf("%w: %w", ports.ErrInvalidTransition, ports.ErrJobNotQueued)
 		}
 		changed := false
 		switch {

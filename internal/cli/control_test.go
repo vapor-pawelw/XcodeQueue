@@ -213,8 +213,8 @@ func TestGuardedCancelRejectsClaimAfterLookup(t *testing.T) {
 	out := invoke(t.Context(), f.cli, f.cwd, "cancel", target, "--if-queued")
 	f.cli.now = time.Now
 	snap, err := f.state.Snapshot(t.Context())
-	if out.code != 1 || out.stdout != "" || !strings.Contains(out.stderr, "no longer queued") ||
-		!strings.Contains(out.stderr, "xq status "+target) || err != nil || snap.Paused ||
+	want := "xq cancel: " + target + " is no longer queued. No cancellation was sent. Check xq status " + target + "\n"
+	if out.code != 1 || out.stdout != "" || out.stderr != want || err != nil || snap.Paused ||
 		model.ActiveJobReference(snap) != target || snap.Jobs[0].CancelRequestedAt != nil ||
 		snap.Jobs[1].Phase != model.PhaseQueued {
 		t.Fatalf("guarded cancel: %+v, snapshot %+v, error %v", out, snap, err)

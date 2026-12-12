@@ -54,6 +54,7 @@ struct JobRow: View {
     @Environment(\.appearsActive) private var appearsActive
 
     var body: some View {
+        let cancel = model.cancelAction(for: job)
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let fetchedAt = model.snapshot?.fetchedAt ?? context.date
             let now = model.connectionError == nil ? context.date : fetchedAt
@@ -91,7 +92,7 @@ struct JobRow: View {
             Button("Copy \(job.reference)") { Pasteboard.copy(job.reference) }
             if model.canCancel(job) {
                 Divider()
-                Button("Cancel Job…") { Task { await model.cancel(job) } }
+                Button("Cancel Job…") { Task { await cancel() } }
             }
         }
         .padding(.vertical, 2)
@@ -216,7 +217,8 @@ struct JobDetail: View {
                     .textSelection(.enabled)
                 Spacer(minLength: 0)
                 if model.canCancel(job) {
-                    Button("Cancel Job", role: .destructive) { Task { await model.cancel(job) } }
+                    let cancel = model.cancelAction(for: job)
+                    Button("Cancel Job", role: .destructive) { Task { await cancel() } }
                         .disabled(model.actionInFlight)
                         .accessibilityIdentifier("cancel-job")
                 }
