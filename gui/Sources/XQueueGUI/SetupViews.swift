@@ -109,7 +109,9 @@ struct SetupSheet: View {
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("setup-done")
             } else {
-                Button(setup.hasRun ? "Try Again" : "Set Up") { Task { await setup.confirm() } }
+                Button(setup.hasRun ? "Try Again" : "Set Up") { [reviewed = setup.terminalStatus] in
+                    Task { await setup.confirm(reviewedTerminal: reviewed) }
+                }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
                     .disabled(!setup.canConfirm)

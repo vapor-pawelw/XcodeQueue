@@ -370,7 +370,9 @@ struct TerminalBanner: View {
         Notice(failure == nil ? .warning : .failure, title: terminal.summary,
                details: details?.isEmpty == false ? details : nil,
                detailsID: "terminal-repair-details", detailsContext: "Terminal repair") {
-            Button(terminal.actionTitle) { Task { await terminal.install() } }
+            Button(terminal.actionTitle) { [reviewed = terminal.status] in
+                Task { await terminal.install(reviewed: reviewed) }
+            }
                 .disabled(terminal.isWorking)
                 .accessibilityIdentifier("terminal-restore")
         }

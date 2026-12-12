@@ -507,12 +507,12 @@ public final class SetupViewModel {
 
     /// Revalidate before init and pass the reviewed condition to the CLI.
     /// A refused pool request stops the plan. Never retry without the guard.
-    public func confirm() async {
+    public func confirm(reviewedTerminal: TerminalCommandStatus? = nil) async {
         guard canConfirm, targetIsCurrent(operation) else { return }
         let reviewed = registration
         let reviewedPath = lastBuilder?.path
         let planned = plannedActions
-        let reviewedTerminal = terminalStatus
+        let terminalRequest = reviewedTerminal ?? terminalStatus
         let initialization = builderInitialization
         let request = UUID()
         operation = request
@@ -542,7 +542,7 @@ public final class SetupViewModel {
             case .terminal:
                 guard targetIsCurrent(request) else { return }
                 activity = .settingUpTerminal
-                let result = await terminal.apply(reviewed: reviewedTerminal)
+                let result = await terminal.apply(reviewed: terminalRequest)
                 guard targetIsCurrent(request) else { return }
                 terminalOutcome = result
                 activity = nil

@@ -47,10 +47,10 @@ public final class TerminalCommandModel {
 
     public var summary: String { status.summary }
 
-    public func install() async {
+    public func install(reviewed: TerminalCommandStatus? = nil) async {
         guard !isWorking else { return }
         isWorking = true
-        let outcome = await installer.apply(reviewed: status)
+        let outcome = await installer.apply(reviewed: reviewed ?? status)
         lastOutcome = outcome
         status = outcome.status
         isWorking = false

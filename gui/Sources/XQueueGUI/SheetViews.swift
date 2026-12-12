@@ -61,8 +61,8 @@ struct SettingsView: View {
             Section {
                 TerminalStatusLine(status: terminal.status, text: terminal.summary)
                 if terminal.status.canRepair {
-                    Button(terminal.actionTitle) {
-                        Task { await terminal.install() }
+                    Button(terminal.actionTitle) { [reviewed = terminal.status] in
+                        Task { await terminal.install(reviewed: reviewed) }
                     }
                     .disabled(terminal.isWorking)
                 }

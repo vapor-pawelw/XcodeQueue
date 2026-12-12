@@ -325,6 +325,7 @@ public struct TerminalCommandInstaller: Sendable {
             return outcome
         }
         let check: Record.Check
+        var probedRecord: Record?
         do throws(ShellFailure) {
             if request.checksPathOnly {
                 outcome.unchanged.append("PATH settings are already present")
@@ -340,6 +341,12 @@ public struct TerminalCommandInstaller: Sendable {
             if case .unsupportedShell = outcome.status.path { return outcome }
             guard outcome.status.command == .current, case .configured = outcome.status.path else { throw .changed }
             let fingerprint = startupFingerprint()
+            guard let owner = readRecord() else {
+                outcome.status = inspect()
+                outcome.errors.append("The Terminal installation record is unavailable. Review the current setup before retrying.")
+                return outcome
+            }
+            probedRecord = owner
             let issue = try await checkNewShells()
             guard fingerprint == startupFingerprint() else { throw .changed }
             check = Record.Check(fingerprint: fingerprint, issue: issue, unverified: false)
@@ -357,12 +364,19 @@ public struct TerminalCommandInstaller: Sendable {
             check = Record.Check(fingerprint: startupFingerprint(), issue: issue, unverified: true)
             outcome.warnings.append("xq is installed. \(issue) Check your startup files and try again.")
         }
-        outcome.status.startupIssue = check.issue
-        outcome.status.needsPathCheck = check.unverified == true
-        if var record = readRecord(), record.check != check {
-            record.check = check
-            try? writeRecord(record)
+        // A probe can take several seconds. Never publish its success for
+        // another installation or recreate a record removed in the meantime.
+        guard var record = readRecord(), probedRecord == nil || record == probedRecord else {
+            outcome.status = inspect()
+            outcome.errors.append("The Terminal installation record changed. Review the current setup before retrying.")
+            return outcome
         }
+        if record.check != check {
+            record.check = check
+            do { try writeRecord(record) }
+            catch { outcome.errors.append("Could not save the PATH check. \(error.localizedDescription)") }
+        }
+        outcome.status = inspect()
         return outcome
     }
 
@@ -405,7 +419,7 @@ public struct TerminalCommandInstaller: Sendable {
 
     // MARK: Command file
 
-    private struct Record: Codable {
+    private struct Record: Codable, Equatable {
         struct Check: Codable, Equatable {
             var fingerprint: String
             var issue: String?

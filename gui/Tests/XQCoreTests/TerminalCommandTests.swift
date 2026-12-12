@@ -404,6 +404,47 @@ private struct Home {
         #expect(!record.contains("private-argument"))
     }
 
+    @MainActor @Test(arguments: [true, false])
+    func refreshingBeforeTheClickedRetryStartsCannotAuthorizeARepair(inSetup: Bool) async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        try h.write("exit 12\n", ".zshrc")
+        let installer = h.installer()
+        let settings = TerminalCommandModel(installer: installer)
+        await settings.install()
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let setup = try h.setup(cli)
+        await setup.checkQueue()
+        let reviewed = inSetup ? setup.terminalStatus : settings.status
+        try #require(reviewed.checksPathOnly)
+        try h.write("echo ran > \"$HOME/probe-ran\"\n", ".zshrc")
+        try h.write("# user profile\n", ".zprofile")
+        let click = Task {
+            if inSetup { await setup.confirm(reviewedTerminal: reviewed) }
+            else { await settings.install(reviewed: reviewed) }
+        }
+        setup.refreshTerminalStatus()
+        settings.refresh()
+        await click.value
+        let outcome = try #require(inSetup ? setup.terminalOutcome : settings.lastOutcome)
+        #expect(!outcome.isSuccess && outcome.changed.isEmpty && !outcome.errors.isEmpty)
+        #expect(h.read(".zprofile") == "# user profile\n" && h.read("probe-ran") == nil)
+    }
+
+    @MainActor @Test func ownershipRemovedDuringShellCheckIsNotRecreatedOrReportedAsVerified() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        let installer = h.installer()
+        let model = TerminalCommandModel(installer: installer)
+        try h.write("exit 12\n", ".zshrc")
+        await model.install()
+        try #require(model.status.checksPathOnly)
+        try h.write("/bin/rm -f \"$HOME/.local/share/xcodequeue/terminal-command.json\"\n", ".zshrc")
+        await model.install(reviewed: model.status)
+        let result = try #require(model.lastOutcome)
+        #expect(!result.isSuccess && !result.status.wasInstalled && !result.status.isCurrent)
+        #expect(result.status == installer.inspect() && !result.errors.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: installer.manifestURL.path))
+    }
+
     @MainActor @Test func changingAStartupFileDuringTheCheckCannotCacheSuccess() async throws {
         let h = try Home(); defer { h.cleanUp() }
         try h.write("echo '# changed' >> \"$HOME/.zshrc\"\n", ".zshrc")
