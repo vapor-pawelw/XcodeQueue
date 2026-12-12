@@ -11,6 +11,11 @@ The account plugin runs `~/.local/share/xcodequeue/agents/xq` directly, so
 project settings, `XQ_BIN` and the Terminal installation do not select the
 classifier. Both scopes use the same event adaptation and [routing rules](../../docs/validation/agent-routing.md).
 
+If a worktree already has an XcodeQueue plugin, use **My account → Move to
+account** in the updated app or [review that checkout from Terminal](../../docs/validation/agent-routing.md#move-a-project-integration).
+Plain account installation leaves the old plugin in place. Restart OpenCode
+after a move so it stops running the old hook.
+
 ## Optional worktree-local installation
 
 `xcodequeue.js` installs to `.opencode/plugins/xcodequeue.js` (see
@@ -32,11 +37,26 @@ classifier. The binary is `xq` from PATH, or `$XQ_BIN`.
 
 The classifier cwd is `path.resolve(session directory, workdir)`. A plugin
 loaded in a linked task worktree uses that worktree as the session directory.
-An empty command and non-shell tools are not classified. Invocation errors,
-malformed output, an unsupported `schema_version` and a relative session
-directory throw a `XcodeQueue hook error`, so the call does not run. A `pass`
-diagnostic is logged via `client.app.log` (warn) when a client is available,
-and never blocks.
+Empty commands and non-shell tools are ignored. A relative or missing session
+directory produces a hook error. A `pass` diagnostic is logged via
+`client.app.log` when available. A classifier `block` always stops the call.
+
+### If the classifier is unavailable
+
+When the executable is missing, times out or returns an invalid response,
+the plugin lets common literal commands such as `ls`, `cat`, `rg`,
+`git status`, `git diff` and `command -v xq` reach OpenCode's usual permission
+checks. Each command in a simple list or pipeline must qualify. It logs one
+warning per outage when a logger is available. After a timeout, qualifying
+commands skip the classifier for 30 seconds.
+
+Builds, scripts, unknown tools and complex shell expressions still require a
+verdict. The hook retries the classifier for these calls and reports how to
+repair the installation if it fails. For an account installation, reinstall
+OpenCode's integration from the updated app and restart OpenCode. For a
+project installation, check the OpenCode process's PATH or `XQ_BIN`, or move
+the integration to the account. Updating the app alone leaves old plugins
+unchanged.
 
 ## Worktree setup and existing configuration
 

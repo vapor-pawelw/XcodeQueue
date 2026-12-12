@@ -89,7 +89,36 @@ for (const [name, run] of Object.entries(adapters)) {
     }
     useFake()
     process.env.XQ_BIN = path.join(tmp, "missing-xq")
-    await assert.rejects(run(main, "ls"), /XcodeQueue hook error: cannot run/)
+    await assert.rejects(run(main, "xcodebuild test"), /XcodeQueue hook error: cannot run.*My account/)
+  })
+
+  test(`${name}: unavailable classifier leaves ordinary operations usable without executing anything`, async () => {
+    for (const mode of ["missing", "fail", "garbage", "version"]) {
+      useFake(mode)
+      if (mode === "missing") process.env.XQ_BIN = path.join(tmp, "missing-xq")
+      for (const command of [
+        "git status --short", "git -C 'my repo' --no-pager diff --stat | head -n 50",
+        "git status && git diff --check", "/usr/bin/git worktree list", "git add -- file.swift",
+        "ls -la", "cat 'A & B.swift'", 'rg -n "class A" .', "cd App && pwd; ls",
+        "find . -name '*.swift'", "sed -n '1,24p' app.swift", "touch not-executed",
+        "command -v xq || which xq", "xq --version", "/Applications/XcodeQueue.app/Contents/Helpers/xq agents --worktree",
+        "pwd\ngit status -sb\n", "git config --get user.name", "git --version && git remote -v",
+      ]) await run(main, command)
+      assert.equal(fs.existsSync(path.join(main, "not-executed")), false)
+    }
+  })
+
+  test(`${name}: a missing classifier never turns unverified builds or indirect commands into passes`, async () => {
+    process.env.XQ_BIN = path.join(tmp, "missing-xq")
+    for (const command of [
+      "xcodebuild test", "bazel build //App", "swift test", "xcrun xcodebuild", "make",
+      "./scripts/generate-project", "git status && xcodebuild", "ls || swift test", "git diff; ./run",
+      "ls | xcodebuild", "ls\nxcodebuild", "git status & xcodebuild", "ls $(xcodebuild)",
+      "command xcodebuild test", "which xq && make", "xq agents && bazel test //App",
+      'cat "`swift test`"', "git -c alias.build=xcodebuild build", "./git status", "git custom",
+      "rg --pre=xcodebuild needle", "find . -exec xcodebuild {} +", "sed -n '1p' -e 'e xcodebuild'",
+      "sed 'e xcodebuild'", "ls > file", "git status \\x", "git stat'us'", "ls 'open",
+    ]) await assert.rejects(run(main, command), /XcodeQueue hook error: cannot run.*My account/, command)
   })
 
   test(`${name}: relative session directory is rejected`, async () => {
@@ -136,4 +165,22 @@ test("coexists with an existing plugin configuration", async () => {
   const blocked = { args: { command: "xcodebuild test" } }
   await assert.rejects(async () => { for (const h of hooks) await h({ tool: "bash" }, blocked) }, /XcodeQueue/)
   assert.equal(fs.readFileSync(path.join(project, "opencode.json"), "utf8"), before)
+})
+
+test("an explicit block always wins, and an unavailable warning is private and once per outage", async () => {
+  const logged = []
+  const hook = await v1(main, { app: { log: async (o) => logged.push(o.body.message) } })
+  const check = () => hook({ tool: "bash" }, { args: { command: "git status -- private-file" } })
+  useFake("block")
+  await assert.rejects(check(), /explicit denial/)
+  for (let i = 1; i <= 2; i++) {
+    useFake()
+    await check()
+    useFake("fail")
+    await check()
+    await check()
+    assert.equal(logged.length, i)
+    assert.match(logged.at(-1), /classifier_unavailable.*My account/)
+    assert.doesNotMatch(logged.at(-1), /private-file|repository config error/)
+  }
 })

@@ -7,6 +7,7 @@ if (args[0] !== "hook" || args[1] !== "classify") { console.error("unexpected ar
 const raw = fs.readFileSync(0, "utf8")
 if (process.env.FAKE_XQ_LOG) fs.appendFileSync(process.env.FAKE_XQ_LOG, raw + "\n")
 switch (process.env.FAKE_XQ_MODE) {
+  case "block": console.log('{"schema_version":1,"decision":"block","message":"explicit denial"}'); process.exit(0)
   case "fail": console.error("repository config error"); process.exit(1)
   case "garbage": console.log("not json"); process.exit(0)
   case "version": console.log('{"schema_version":2,"decision":"pass"}'); process.exit(0)

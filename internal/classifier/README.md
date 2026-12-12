@@ -66,8 +66,10 @@ client's available diagnostics channel.
 
 Malformed JSON, unsupported versions, a missing or relative cwd, and
 repository or config errors return an error. XQ-17 writes the error to stderr
-and exits nonzero. Adapters should surface an invocation or protocol error as
-a hook error. An empty command is a pass. The hook contract has no raw argv
+and exits nonzero. The [OpenCode adapter](../../integrations/opencode/README.md#if-the-classifier-is-unavailable)
+can still pass a limited set of ordinary commands to the client's permission
+checks while it reports a classifier outage. An empty command is a pass.
+The hook contract has no raw argv
 or command echo in its output.
 
 ## Repository script rules

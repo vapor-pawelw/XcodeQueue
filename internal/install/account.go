@@ -122,20 +122,13 @@ func (u *account) manifest(target model.InstallTarget) (model.InstallManifest, e
 // Share the tested OpenCode V1/V2 adapter. The user plugin resolves the same
 // private executable as the two Bash hooks, even without xq on PATH.
 func accountPlugin(source []byte) ([]byte, error) {
-	original := []byte(`const xq = env.XQ_BIN || "xq"`)
-	result := []byte("  return response\n")
-	if bytes.Count(source, original) != 1 || bytes.Count(source, result) != 1 {
+	original := []byte(`const ACCOUNT_HELPER = ""`)
+	if bytes.Count(source, original) != 1 {
 		return nil, errors.New("cannot bind the OpenCode plugin to the account helper")
 	}
-	bound := []byte(`const xq = path.join(env.HOME, "` + accountHelper + `")`)
+	bound := []byte(`const ACCOUNT_HELPER = "` + accountHelper + `"`)
 	source = bytes.Replace(source, original, bound, 1)
-	source = bytes.Replace(source, []byte("Installed to .opencode/plugins/xcodequeue.js."), []byte("Installed for this account."), 1)
-	hint := []byte(`  if (response.decision === "block" && response.message) {
-    response.message += ' If xq is missing from PATH, use "$HOME/` + accountHelper + `".'
-  }
-  return response
-`)
-	return bytes.Replace(source, result, hint, 1), nil
+	return bytes.Replace(source, []byte("Installed to .opencode/plugins/xcodequeue.js."), []byte("Installed for this account."), 1), nil
 }
 
 // Check the shared helper before enabling any new hook. Only unmodified assets
