@@ -92,7 +92,7 @@ public final class QueueViewModel {
     private let now: @Sendable () -> Date
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
-    private var mutation: (repository: String, task: Task<Void, Never>)?
+    private var mutation: (generation: Int, task: Task<Void, Never>)?
     private var needsFreshStatus = false
     @ObservationIgnored private var settingsGeneration = 0
     private var historyWindow = XQClient.History.full
@@ -150,6 +150,9 @@ public final class QueueViewModel {
     /// Only a current queue can verify that the checkout is safe to edit.
     public var editSafety: EditSafety? {
         guard connectionError == nil, !needsFreshStatus else { return nil }
+        // A newly selected folder may be another worktree of the same queue.
+        // Its interim snapshot can populate the UI but cannot grant clearance.
+        if let mutation, mutation.generation != settingsGeneration { return nil }
         return status.map(EditSafety.init)
     }
     public var selectedJob: Job? {
@@ -245,10 +248,6 @@ public final class QueueViewModel {
         lastSuccessfulRefresh = nil
         connectionError = nil
         cleanup = .idle
-        if pollTask != nil {
-            stopPolling()
-            startPolling()
-        }
         _ = beginRefresh()
     }
 
@@ -283,8 +282,15 @@ public final class QueueViewModel {
             await refreshTask.value
             guard generation == settingsGeneration else { return }
         }
+        let generation = refreshGeneration
         historyWindow = .full
         await poll(reloadFinalLog: true)
+        // A joined log refresh may have exhausted both attempts on obsolete
+        // selections. Give Command-R one read of the current selection.
+        guard generation == refreshGeneration, selectedJobOutput == .loading,
+              let client = try? settings.makeClient(runner: runnerFactory()) else { return }
+        beginLogRefresh(client: client, attempts: 1)
+        await logRefreshTask?.value
     }
 
     func poll(reloadFinalLog: Bool = false) async {
@@ -305,14 +311,20 @@ public final class QueueViewModel {
         refreshTask?.cancel()
         refreshTask = nil
         logRead?.cancel()
+        // The polling loop may still be awaiting an obsolete filesystem
+        // lookup that cannot observe cancellation. Rejoin the new refresh.
+        if pollTask != nil {
+            stopPolling()
+            startPolling()
+        }
     }
 
     private func beginRefresh() -> Task<Void, Never> {
         if let refreshTask { return refreshTask }
         let generation = refreshGeneration
-        // All waiters share one read started after the command returns, even
-        // on refusal. A switch to a different repository can read immediately.
-        let command = mutation?.repository == settings.repositoryPath ? mutation?.task : nil
+        // Coalesce callers in the original settings generation behind the
+        // command. A new selection can start loading immediately.
+        let command = mutation?.generation == settingsGeneration ? mutation?.task : nil
         let task = Task {
             await command?.value
             guard generation == refreshGeneration else { return }
@@ -372,9 +384,13 @@ public final class QueueViewModel {
         } else {
             selectedJobID = status?.activeJobs.first?.id
         }
+        beginLogRefresh(client: client, attempts: 2)
+    }
+
+    private func beginLogRefresh(client: XQClient, attempts: Int) {
         guard logRefreshTask == nil, selectedJobID != nil else { return }
         logRefreshTask = Task {
-            await refreshLogs(client: client)
+            await refreshLogs(client: client, attempts: attempts)
             if !Task.isCancelled { logRefreshTask = nil }
         }
     }
@@ -386,10 +402,10 @@ public final class QueueViewModel {
         logError = nil
     }
 
-    private func refreshLogs(client: XQClient) async {
+    private func refreshLogs(client: XQClient, attempts: Int) async {
         // Serialize reads for this repository. Follow one selection change
         // immediately, then let the next poll pick up further changes.
-        for _ in 0..<2 {
+        for _ in 0..<attempts {
             guard !Task.isCancelled, !needsFreshStatus, connectionError == nil, let job = selectedJob else { return }
             let key = FinalLog(job)
             if let key, key == finalLog { return }
@@ -544,6 +560,7 @@ public final class QueueViewModel {
                          _ action: @escaping @Sendable (XQClient) async throws -> Void) async {
         guard !actionInFlight else { return }
         let session = actionSession
+        let generation = settingsGeneration
         invalidateRefresh()
         clearActionError()
         // The command has its own lifetime. Invalidating a read must never
@@ -558,8 +575,17 @@ public final class QueueViewModel {
                 if case XQError.commandFailed = error { failedQueuedCancel = queuedCancel }
             }
         }
-        mutation = (settings.repositoryPath, task)
-        await beginRefresh().value
+        mutation = (generation, task)
+        let reserved = beginRefresh()
+        await task.value
+        if generation == settingsGeneration {
+            await reserved.value
+        } else {
+            // Paths cannot establish queue identity. Discard any read begun
+            // during the command and recheck only the current settings.
+            invalidateRefresh()
+            await beginRefresh().value
+        }
         mutation = nil
     }
 

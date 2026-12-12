@@ -19,17 +19,24 @@ older clients. This change is confined to the Swift core.
   Keep the last snapshot for context and discard any outstanding poll.
   Concurrent refreshes share one new status read after the command returns,
   even on refusal. A confirmation's preflight cannot substitute for this
-  read. Only a successful status can restore clearance. Switching back to a
-  repository with a pending command waits for it before reading that queue.
+  read. Only a successful status can restore clearance.
+- Linked worktrees, subdirectories and aliases can share a queue. When
+  settings change during a command, load the selected project immediately
+  but withhold edit clearance. Once the command returns, discard pending
+  reads and request fresh status using the current settings. This also
+  rechecks an unrelated project without replaying the command there.
 - Poll two seconds after each status read. Slow logs do not delay the next
-  status or the completion of a queue command. Changing selection or tail
-  length cancels the current log read. Retry once for the latest selection,
-  letting the next poll handle further changes.
+  status or the completion of a queue command. Restart the polling loop when
+  superseding a read so an obsolete filesystem lookup cannot stall it.
+  Changing selection or tail length cancels the current log read. Retry
+  once for the latest selection, letting the next poll handle further changes.
 - Keep only the selected tail. Follow it through the first successful terminal
   read, including an empty result. Retry failures on the next poll. A change
   to final job metadata triggers another read. A new admission with the same
   ID discards old output even if the new log is unavailable. **Refresh Queue**
   (Command-R) also retries completed logs and waits for the selected output.
+  If both attempts were cancelled by selection changes, Command-R makes one
+  additional read of the current selection.
 
 ## Client limits
 
@@ -64,10 +71,10 @@ For the full suite, set `XQ_BIN` and `XQ_OLD_BIN` to absolute paths for the
 current and legacy binaries.
 
 ```sh
-swift test --package-path gui --jobs 3 --filter 'ClientReliabilityTests|QueueRefreshTests|QueueMutationRefreshTests'
+swift test --package-path gui --jobs 2 --filter 'ClientReliabilityTests|QueueRefreshTests|QueueMutationRefreshTests|ViewModelTests'
 swift test --package-path gui --jobs 3
 swift test --package-path gui --jobs 3 -c release -Xswiftc -warnings-as-errors
-swift test --package-path gui --jobs 3 --sanitize thread --filter 'ClientReliabilityTests|QueueRefreshTests|QueueMutationRefreshTests|ViewModelTests|ClientTests'
+swift test --package-path gui --jobs 2 --sanitize thread --filter 'ClientReliabilityTests|QueueRefreshTests|QueueMutationRefreshTests|ViewModelTests|ClientTests'
 ```
 
 The mutation tests hold the old poll, command and replacement status
@@ -83,6 +90,12 @@ Resume and checked both running jobs directly with the CLI. At `309f122`
 the model still reported **Safe to edit** with zero running jobs. With the
 fix it withdrew clearance during Resume and reported both running jobs
 after a third status read. Both slots returned to healthy idle state.
+
+The linked-worktree check held Resume in the main worktree, selected a
+linked worktree and read the same paused queue. At `43558b2` the linked
+view granted clearance and kept it after Resume despite two running jobs.
+It now shows the queued jobs while withholding clearance, then reads status
+again in the linked worktree before Resume returns.
 
 On an Apple silicon Mac with Swift 6.4.4, three paired `swiftc -O` runs gave
 a median of 16.00 seconds at `01c8095` and 0.085 seconds after the change for

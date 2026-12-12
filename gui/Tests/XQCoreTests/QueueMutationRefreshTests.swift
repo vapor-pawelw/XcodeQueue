@@ -14,6 +14,7 @@ private actor MutationRunner: CommandRunning {
     private let refuse: Bool
     private let disconnect: Bool
     private let heldLogs: Int
+    private let sharedQueue: Bool
     private var stopped: [Stop: CheckedContinuation<Void, Never>] = [:]
     private var released: Set<Stop> = []
     private var completedCommand = false
@@ -22,14 +23,16 @@ private actor MutationRunner: CommandRunning {
     private(set) var otherReads = 0
     private(set) var commands: [[String]] = []
     private(set) var logIDs: [String] = []
+    private(set) var logTails: [String] = []
     private(set) var cancelledLogs = 0
 
     init(_ cli: FakeCLI, paused: Bool = true, refuse: Bool = false, disconnect: Bool = false,
-         heldLogs: Int = 0) throws {
+         heldLogs: Int = 0, sharedQueue: Bool = false) throws {
         repository = cli.repository
         self.refuse = refuse
         self.disconnect = disconnect
         self.heldLogs = heldLogs
+        self.sharedQueue = sharedQueue
         before = try Self.pool(cli, running: !paused)
         after = try Self.pool(cli, running: paused)
     }
@@ -88,7 +91,7 @@ private actor MutationRunner: CommandRunning {
         while freshReads == previous, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(freshReads > previous, "a log read blocked the next status")
+        #expect(freshReads > previous, "automatic status polling stalled")
     }
 
     func run(executable: URL, arguments: [String], workingDirectory: URL,
@@ -101,7 +104,11 @@ private actor MutationRunner: CommandRunning {
         case "status":
             if workingDirectory.path != repository.path {
                 otherReads += 1
-                return result(before)
+                guard sharedQueue else { return result(before) }
+                if !completedCommand {
+                    if otherReads == 2 { await hold(.oldRead) }
+                    return result(before)
+                }
             }
             if !completedCommand {
                 oldReads += 1
@@ -116,6 +123,7 @@ private actor MutationRunner: CommandRunning {
             return result(after)
         case "logs":
             logIDs.append(arguments[1])
+            logTails.append(arguments[3])
             if logIDs.count <= heldLogs {
                 await hold(.log(logIDs.count))
                 if Task.isCancelled { cancelledLogs += 1 }
@@ -306,8 +314,104 @@ private actor MutationRunner: CommandRunning {
         #expect(model.logText == "live" && model.logError == nil)
     }
 
+    @Test func supersededAutomaticPollCannotHoldTheSchedulerAfterResume() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let runner = try MutationRunner(cli)
+        let model = QueueViewModel(settings: cli.settings, runner: { runner })
+        model.pollInterval = .milliseconds(20)
+        model.startPolling()
+        defer { model.stopPolling() }
+        try await runner.waitFor(.oldRead)
+        await runner.release(.command)
+        await runner.release(.freshRead)
+        await model.resume()
+        #expect(model.editSafety == .poolBusy(count: 2))
+        // A filesystem lookup in the old poll can ignore cancellation.
+        // Require another automatic read while this one is still blocked.
+        try await runner.waitForNextStatus()
+        await runner.release(.oldRead)
+        #expect(model.editSafety == .poolBusy(count: 2))
+    }
+
     @Test(arguments: [false, true])
-    func switchingRepositoriesDuringACommandDoesNotRetargetItsRefresh(returnToOriginal: Bool) async throws {
+    func manualRefreshMakesOneMoreLogAttemptAfterTwoCancelledReads(changeAgain: Bool) async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let runner = try MutationRunner(cli, paused: false, heldLogs: changeAgain ? 3 : 2)
+        let statuses = AsyncStream<Void>.makeStream()
+        defer { statuses.continuation.finish() }
+        var updates = statuses.stream.makeAsyncIterator()
+        let model = QueueViewModel(settings: cli.settings, runner: { runner }, now: {
+            statuses.continuation.yield(())
+            return Date()
+        })
+        let initial = Task { await model.poll() }
+        await updates.next()
+        try await runner.waitFor(.log(1))
+        model.selectedJobID = "job-2"
+        await runner.release(.log(1))
+        try await runner.waitFor(.log(2))
+        model.selectedJobID = "job-1"
+        model.logTail = 42
+        let manual = Task { await model.refresh() }
+        // The new status has arrived while the cancelled second read is held.
+        await updates.next()
+        await runner.release(.log(2))
+        if changeAgain {
+            try await runner.waitFor(.log(3))
+            model.selectedJobID = "job-2"
+            await runner.release(.log(3))
+        }
+        await manual.value
+        await initial.value
+        #expect(await runner.logIDs == ["job-1", "job-2", "job-1"])
+        #expect(await runner.logTails == ["200", "200", "42"])
+        #expect(await runner.oldReads == 2)
+        if changeAgain {
+            #expect(model.selectedJobOutput == .loading)
+            await model.poll()
+        }
+        #expect(model.selectedJobOutput == .captured("live", refreshIssue: nil))
+    }
+
+    @Test(arguments: [false, true])
+    func linkedWorktreeNeedsStatusAfterTheOriginalResume(disconnect: Bool) async throws {
+        let main = try FakeCLI(); defer { main.cleanUp() }
+        let linked = main.directory.appendingPathComponent("linked worktree", isDirectory: true)
+        try FileManager.default.createDirectory(at: linked, withIntermediateDirectories: true)
+        let linkedSettings = GUISettings(cliPath: main.executable.path, repositoryPath: linked.path)
+        let runner = try MutationRunner(main, disconnect: disconnect, sharedQueue: true)
+        let model = QueueViewModel(settings: main.settings, runner: { runner })
+        await model.poll()
+        #expect(model.editSafety == .safeToEdit)
+        let action = Task { await model.resume() }
+        try await runner.waitFor(.command)
+        model.updateSettings(linkedSettings)
+        await model.poll()
+        #expect(model.snapshot?.worktreePath == linked.path && model.queuedJobs.count == 2)
+        #expect(model.actionInFlight && model.editSafety == nil)
+        // A second read on the linked worktree started while Resume was
+        // still pending. It must not count as the post-command read.
+        let stale = Task { await model.poll() }
+        try await runner.waitFor(.oldRead)
+        await runner.release(.freshRead)
+        await runner.release(.command)
+        await action.value
+        await runner.release(.oldRead)
+        await stale.value
+        #expect(await runner.commands == [["resume"]])
+        #expect(await runner.otherReads == 3)
+        #expect(await runner.freshReads == 1)
+        #expect(model.settings == linkedSettings && model.snapshot?.worktreePath == linked.path)
+        if disconnect {
+            #expect(model.connectionError != nil && model.editSafety == nil)
+            await model.poll()
+        }
+        #expect(model.editSafety == .poolBusy(count: 2))
+        #expect(model.runningJobs.count == 2 && model.connectionError == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func switchingDuringACommandRechecksOnlyTheCurrentSettings(returnToOriginal: Bool) async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         let other = try FakeCLI(); defer { other.cleanUp() }
         let runner = try MutationRunner(cli, refuse: true)
@@ -318,27 +422,27 @@ private actor MutationRunner: CommandRunning {
         model.updateSettings(other.settings)
         await model.poll()
         #expect(model.snapshot?.worktreePath == other.repository.path)
-        #expect(model.editSafety == .safeToEdit)
-        let otherSnapshot = model.snapshot
+        #expect(model.editSafety == nil && model.queuedJobs.count == 2)
         if returnToOriginal {
+            await runner.release(.oldRead)
             model.updateSettings(cli.settings)
+            await model.poll()
             #expect(model.editSafety == nil)
+            await runner.release(.freshRead)
         }
         await runner.release(.command)
         await action.value
         if returnToOriginal {
-            try await runner.waitFor(.freshRead)
-            #expect(model.editSafety == nil)
-            let release = Task { await runner.release(.freshRead) }
-            await model.poll()
-            await release.value
+            #expect(model.settings == cli.settings)
             #expect(model.editSafety == .poolBusy(count: 2))
             #expect(await runner.freshReads == 1)
+            #expect(await runner.otherReads == 1)
         } else {
-            #expect(model.snapshot == otherSnapshot)
+            #expect(model.settings == other.settings && model.snapshot?.worktreePath == other.repository.path)
+            #expect(model.editSafety == .safeToEdit)
             #expect(await runner.freshReads == 0)
+            #expect(await runner.otherReads == 2)
         }
-        #expect(await runner.otherReads == 1)
         #expect(model.actionError == nil && model.connectionError == nil)
     }
 }
