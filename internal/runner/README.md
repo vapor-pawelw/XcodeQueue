@@ -30,12 +30,17 @@ r, err := runner.New(runner.Deps{
 handlers := cli.New(repo, openStore, r, supervisor)
 ```
 
-The hidden worker subcommand runs until the worker is idle:
+The hidden worker subcommand selects the entry point based on
+`runner.InheritWorkerLockFlag` in its arguments.
 
 ```go
 ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 defer stop()
-if err := r.Serve(ctx, stateDir); err != nil { /* print to stderr, exit 1 */ }
+serve := r.Serve
+if inheritWorkerLock {
+	serve = r.ServeInherited
+}
+if err := serve(ctx, stateDir); err != nil { /* print to stderr, exit 1 */ }
 ```
 
 - `ExecSpawner` starts the worker as a new session leader with stdin from
@@ -44,15 +49,42 @@ if err := r.Serve(ctx, stateDir); err != nil { /* print to stderr, exit 1 */ }
   `worker.log.1` above 1 MiB. With a nil `Env` the worker inherits the
   activating client's environment, which the process supervisor filters
   through its build allowlist.
-- `Serve` returns nil when another worker already holds the queue or when it
-  becomes idle. On SIGTERM it stops an active child, restores the builder and
-  finalizes the job before returning. A worker killed with SIGKILL leaves a
-  journaled lease. The next worker or `xq recover` recovers that lease.
-- `Activate` returns as soon as a worker holds `<StateDir>/worker.lock`, or
-  when the spawned worker exits cleanly. It never promises dispatch.
-- `Recover` returns `ports.ErrRecoveryUnsafe` with the block reason and hint
-  when verification fails. After a successful recovery it activates a worker
-  if dispatch is possible.
+- `Activate` serializes startup. A new detached worker acknowledges the
+  inherited locks and registration before the parent allows dispatch.
+  Activation can succeed even when dispatch is paused or blocked.
+- SIGTERM stops active children. The worker keeps polling while it drains all
+  slots, verifies restoration and finalizes each job. After releasing the
+  worker lock it starts a replacement if queued work or interrupted orphan
+  recovery needs one. A child denied dispatch permission cannot start a
+  replacement. Use `xq pause` to hold dispatch across worker changes.
+- SIGKILL leaves any active leases for the next worker or `xq recover`.
+  Recovery waits for startup to settle before treating a locked active
+  lease as owned. It refuses to clear an unverified block or a live
+  maintenance lease. If a paused deadline worker died without a lease,
+  `xq recover` restarts it before checking idle pool slots. A dirty slot
+  still fails verification and dispatch stays paused.
+
+### Waiting deadlines and ownership
+
+The worker checks waiting deadlines every `PollInterval`, including during
+the startup sweep of old job refs and while a single builder or the entire
+pool is blocked. Only queued jobs whose deadlines have arrived time out.
+They release their pins after the terminal state write.
+The blocked job retains its journal and pin until explicit recovery succeeds.
+When no dispatch is possible and no waiting deadlines remain, the worker exits
+without lingering.
+
+Recovery, pool setup and snapshot upgrades can request the worker lock. A
+cooperating worker stops taking new jobs and yields after its active slots
+finish. A suspended or older worker that retains the lock still prevents the
+operation. The new owner keeps polling deadlines during checkout verification,
+pool provisioning and snapshot handoff. A refused operation rechecks for
+pending work after releasing its locks. Recovery and pool setup report a
+failed worker restart even if the repair or promotion already committed.
+After correcting the startup problem, retry `xq recover` to restart waiting
+deadlines without clearing pause. If a committed snapshot upgrade cannot start
+its compatible worker, inspect `worker.log` and use the upgraded `xq resume`
+when ready to dispatch.
 
 ### Required LFS paths
 
@@ -68,7 +100,9 @@ different source with the same signature.
 
 | File | Purpose |
 | --- | --- |
-| `worker.lock` | flock held by the live worker or by an active `xq recover` |
+| `worker.lock` | Exclusive ownership for dispatch, recovery, pool setup or a format upgrade |
+| `recovery.lock` | Request for the current worker to yield between jobs |
+| `worker-startup.lock` | Serializes activation through the readiness handshake |
 | `worker.pid` | Informational PID of the lock holder; can be stale after a crash |
 | `worker.log` | Detached worker output when started by `ExecSpawner` |
 | `runner-pins.json` | Highest sequence whose source refs are released; bounds the startup ref sweep |
@@ -129,6 +163,13 @@ The runner adds these diagnostic codes to job and block records:
   re-execute the test binary as a real detached worker.
 - `TestGitIntegration` composes the real repository, store, checkout, assets
   and process packages on a temporary Git repository in both builder modes.
+
+Run the detached binary regressions on macOS with disposable homes and Git
+repositories.
+
+```sh
+XQ_E2E_RACE=1 go test -count=1 ./tests/e2e -run 'Deadline'
+```
 
 ### Pending target-Mac validation (XQ-19)
 

@@ -20,8 +20,8 @@ type Deps struct {
 	Checkout   ports.Checkout
 	Assets     ports.Assets
 	Process    ports.Process
-	// Spawner starts detached workers for Activate and after Recover. It
-	// may be nil in the worker process itself.
+	// Spawner starts detached workers for activation, recovery and shutdown
+	// handoffs. A nil spawner cannot start a required replacement.
 	Spawner Spawner
 	// BuilderHead returns the commit checked out in the builder. It verifies
 	// a builder after a maintenance lease. Nil uses Git.
@@ -180,7 +180,7 @@ func (r *Runner) Serve(ctx context.Context, stateDir string) error {
 	return r.serve(ctx, stateDir, nil, nil)
 }
 
-func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, beforeDispatch func() error) error {
+func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, beforeDispatch func() error) (result error) {
 	st, err := r.deps.OpenStore(stateDir)
 	if err != nil {
 		lock.release()
@@ -196,11 +196,27 @@ func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, b
 			return err
 		}
 	}
+	// Shutdown can interrupt a recovery read or the post-release recheck.
+	// Only a worker granted permission to dispatch can start a replacement.
+	var granted model.Registration
+	defer func() {
+		if ctx.Err() != nil && granted.Repository.StateDir != "" && (result == nil || errors.Is(result, ctx.Err())) {
+			result = r.activateAfterRelease(ctx, st, granted, true)
+		}
+	}()
 	for {
 		writeWorkerPID(stateDir)
 		w := &worker{r: r, store: st, stateDir: stateDir}
-		err := w.serve(ctx, beforeDispatch)
-		beforeDispatch = nil // The handoff only applies to the first ownership.
+		err := w.serve(ctx, func() error {
+			if beforeDispatch != nil {
+				if err := beforeDispatch(); err != nil {
+					return err
+				}
+				beforeDispatch = nil // The handoff only applies to the first ownership.
+			}
+			granted = w.reg
+			return nil
+		})
 		if r.hooks.beforeRelease != nil && err == nil {
 			r.hooks.beforeRelease()
 		}
@@ -218,10 +234,8 @@ func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, b
 		if err != nil || !needsWorker(snap) {
 			return err
 		}
-		if len(snap.Slots) != 0 {
-			if requested, err := recoveryRequested(stateDir); requested || err != nil {
-				return err
-			}
+		if requested, err := recoveryRequested(stateDir); requested || err != nil {
+			return err
 		}
 		lock, ok, err = acquireLock(ctx, stateDir, r.opts.LockRetry)
 		if err != nil || !ok {
@@ -231,7 +245,7 @@ func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, b
 }
 
 // Recover implements ports.Worker.
-func (r *Runner) Recover(ctx context.Context, reg model.Registration) error {
+func (r *Runner) Recover(ctx context.Context, reg model.Registration) (err error) {
 	dir := reg.Repository.StateDir
 	st, err := r.deps.OpenStore(dir)
 	if err != nil {
@@ -250,52 +264,60 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) error {
 		blocked = blocked || slot.Block != nil
 	}
 	if !active && snap.Maintenance == nil && !blocked {
+		// A paused worker can die without a lease. Its deadlines still
+		// need supervision if verification is slow or a checkout is dirty.
+		var timerErr error
+		if snap.Paused && needsWorker(snap) {
+			timerErr = r.Activate(ctx, reg)
+		}
 		for i := range snap.Slots {
 			if err := r.VerifyPoolSlot(ctx, reg, i); err != nil {
-				return fmt.Errorf("%w: %s: %v", ports.ErrRecoveryUnsafe, model.SlotID(i), err)
+				return errors.Join(fmt.Errorf("%w: %s: %v", ports.ErrRecoveryUnsafe, model.SlotID(i), err), timerErr)
 			}
 		}
-		return nil
+		if !snap.Paused && needsWorker(snap) {
+			return r.Activate(ctx, reg)
+		}
+		return timerErr
 	}
 
-	var lock, reservation *workerLock
-	var ok bool
-	if blocked && len(snap.Slots) != 0 {
-		reservation, ok, err = tryNamedLock(dir, recoveryLockName)
+	w := &worker{r: r, store: st, stateDir: dir, reg: reg}
+	// A starter also holds worker.lock before it has permission to
+	// recover an orphan. Wait for the handshake before probing ownership.
+	startup, err := r.waitForStartup(ctx, dir)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ports.ErrWorkerUnavailable, err)
+	}
+	lock, ok, err := tryLock(dir)
+	startup.release()
+	if err != nil {
+		return err
+	}
+	if !ok && !blocked {
+		// A live worker owns its active job. Maintenance has an independent
+		// owner. If that owner died, ask the polling worker to yield and
+		// recheck the evidence under the worker lock.
+		m := snap.Maintenance
+		if m == nil {
+			return nil
+		}
+		if gone, err := w.ownerGone(ctx, m.Owner); err != nil || !gone {
+			return fmt.Errorf("%w: maintenance process %d is still live or could not be verified", ports.ErrRecoveryUnsafe, m.Owner.PID)
+		}
+	}
+	defer func() { err = errors.Join(err, r.activateAfterRelease(ctx, st, reg, false)) }()
+	if !ok {
+		// Wait for the worker and any unrelated slot to yield ownership.
+		lock, ok, err = requestWorkerLock(ctx, dir, r.opts.RecoverLockWait)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("%w: another recovery session already owns the queue", ports.ErrRecoveryUnsafe)
-		}
-		defer reservation.release()
-	}
-	if !blocked {
-		// A live worker owns its lease and recovers stale maintenance
-		// itself; only state left without a worker needs recovery here.
-		if lock, ok, err = tryLock(dir); err == nil && !ok {
-			if snap.Maintenance != nil && snap.Maintenance.PoolSetupLock.Inode != 0 {
-				return fmt.Errorf("%w: the queue is held for builder pool setup", ports.ErrRecoveryUnsafe)
-			}
-			return nil
-		}
-	} else {
-		// Wait for the worker and any unrelated slot to yield ownership.
-		lock, ok, err = acquireLock(ctx, dir, r.opts.RecoverLockWait)
-		if err == nil && !ok {
-			err = fmt.Errorf("%w: the queue worker is still running; retry xq recover when it is idle", ports.ErrRecoveryUnsafe)
+			return fmt.Errorf("%w: the queue worker is still running; retry xq recover when it is idle", ports.ErrRecoveryUnsafe)
 		}
 	}
-	if err != nil {
-		return err
-	}
-	defer func() {
-		lock.release()
-		reservation.release()
-		r.activateIfNeeded(ctx, st, reg)
-	}()
+	defer lock.release()
 
-	w := &worker{r: r, store: st, stateDir: dir, reg: reg}
 	if err := w.checkRegistration(ctx); err != nil {
 		return err
 	}
@@ -306,34 +328,57 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) error {
 	if err != nil {
 		return err
 	}
-	if m := after.Maintenance; m != nil && m.PoolSetupLock.Inode != 0 {
+	if m := after.Maintenance; m != nil {
+		if m.PoolSetupLock.Inode == 0 {
+			return fmt.Errorf("%w: maintenance process %d is still live or could not be verified", ports.ErrRecoveryUnsafe, m.Owner.PID)
+		}
 		err := w.verifySetupIdle(ctx, *m)
 		if err == nil {
 			err = errors.New("builder pool setup owner is still live or could not be verified")
 		}
 		return fmt.Errorf("%w: builder pool setup still holds dispatch: %v", ports.ErrRecoveryUnsafe, err)
 	}
-	return w.recoverBlock(ctx)
+	return w.recoverBlock(ctx, after)
 }
 
-// activateIfNeeded applies the release rule for callers other than a worker.
+// activateIfNeeded is the fallback for a refused state upgrade, which
+// already reports its write error separately from worker startup.
 func (r *Runner) activateIfNeeded(ctx context.Context, st ports.Store, reg model.Registration) {
+	if err := r.activateAfterRelease(ctx, st, reg, false); err != nil {
+		r.opts.Logf("reactivate queue worker: %v", err)
+	}
+}
+
+func (r *Runner) activateAfterRelease(ctx context.Context, st ports.Store, reg model.Registration, workerStopped bool) error {
 	ctx = context.WithoutCancel(ctx)
-	snap, err := st.Snapshot(ctx)
-	if err != nil || !needsWorker(snap) || r.deps.Spawner == nil {
-		return
+	readCtx, cancel := context.WithTimeout(ctx, r.opts.StoreTimeout)
+	defer cancel()
+	snap, err := st.Snapshot(readCtx)
+	if err != nil {
+		return err
 	}
-	if err := r.Activate(ctx, reg); err != nil {
-		r.opts.Logf("activate worker after recovery: %v", err)
+	if snap.Registration != reg {
+		return ports.ErrRegistrationConflict
 	}
+	if needsWorker(snap) {
+		return r.Activate(ctx, reg)
+	}
+	if workerStopped {
+		// A stop immediately after the dispatch grant can interrupt the
+		// first recovery read. Only the worker was authorized to recover
+		// that lease. A refused upgrade must leave an existing orphan alone.
+		for _, slot := range snap.BuilderSlots() {
+			if slot.Active != nil {
+				return r.Activate(ctx, reg)
+			}
+		}
+	}
+	return nil
 }
 
 // needsWorker reports whether queued work requires a live worker: dispatch
 // is enabled, or a waiting deadline needs expiring.
 func needsWorker(snap model.QueueSnapshot) bool {
-	if snap.Block != nil {
-		return false
-	}
 	dispatch := snap.CanDispatch()
 	if snap.Maintenance != nil && !snap.Paused {
 		dispatch = true // The owner will release it, or the worker will recover it.

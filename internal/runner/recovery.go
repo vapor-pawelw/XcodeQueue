@@ -151,6 +151,7 @@ func (w *worker) recoverMaintenance(ctx context.Context, m model.MaintenanceLeas
 		return false, nil // A surviving or unverifiable Git owner still holds the queue.
 	}
 	w.logf("releasing maintenance lease of stopped process %d", m.Owner.PID)
+	defer w.pollWaiting(ctx)()
 	safety := ports.SafetyResult{CheckoutVerified: true}
 	if err := w.verifyMaintenanceCheckouts(ctx); err != nil {
 		safety = blocked(model.Diagnostic{
@@ -212,11 +213,8 @@ func (w *worker) verifyCheckout(ctx context.Context, builder model.Builder) erro
 }
 
 // recoverBlock clears a builder block after verifying its evidence again.
-func (w *worker) recoverBlock(ctx context.Context) error {
-	snap, err := w.store.Snapshot(ctx)
-	if err != nil {
-		return err
-	}
+func (w *worker) recoverBlock(ctx context.Context, snap model.QueueSnapshot) error {
+	defer w.pollWaiting(ctx)()
 	var result error
 	for i, slot := range snap.BuilderSlots() {
 		if slot.Block == nil {

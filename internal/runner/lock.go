@@ -140,6 +140,20 @@ func recoveryRequested(dir string) (bool, error) {
 	return !available, err
 }
 
+// requestWorkerLock asks a polling worker to yield between jobs. Only the
+// worker lock grants ownership. Drop the request before starting a replacement
+// so the replacement won't immediately yield to its own caller. Even a failed
+// request can make a worker exit, so the caller must recheck for pending work.
+func requestWorkerLock(ctx context.Context, dir string, wait time.Duration) (*workerLock, bool, error) {
+	deadline := time.Now().Add(wait)
+	request, ok, err := acquireNamedLock(ctx, dir, recoveryLockName, wait)
+	if !ok || err != nil {
+		return nil, false, err
+	}
+	defer request.release()
+	return acquireLock(ctx, dir, time.Until(deadline))
+}
+
 func sleep(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()

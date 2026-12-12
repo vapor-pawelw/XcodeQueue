@@ -205,10 +205,10 @@ func TestPausedOrBlockedWorkerExitsAndWaitTimeoutExpires(t *testing.T) {
 	h.enqueue("deadline", func(r *model.JobRequest) { r.WaitTimeout = 50 * time.Millisecond })
 	h.activate()
 	job := h.waitTerminal("deadline")
+	h.waitWorkers()
 	if job.Outcome != model.OutcomeTimedOut || h.repo.pinned("deadline") {
 		t.Fatalf("expired job: %+v pinned=%v", job, h.repo.pinned("deadline"))
 	}
-	h.waitWorkers()
 	if j := h.job("plain"); j.Phase != model.PhaseQueued {
 		t.Fatalf("paused job dispatched: %+v", j)
 	}
