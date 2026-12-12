@@ -1,6 +1,7 @@
 package install
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,41 @@ import (
 
 	"xcodequeue/integrations"
 )
+
+func TestAccountInstallDoesNotDuplicateRegroupedHooks(t *testing.T) {
+	for target, config := range map[string]string{"claude": ".claude/settings.json", "codex": ".codex/hooks.json"} {
+		t.Run(target, func(t *testing.T) {
+			i, home, exe := accountFixture(t)
+			if r, err := i.InstallGlobal(home, target, exe); err != nil || len(r.Conflicts) != 0 {
+				t.Fatalf("install: %+v %v", r, err)
+			}
+			var settings map[string]map[string][]map[string]any
+			if err := json.Unmarshal([]byte(readFixture(t, home, config)), &settings); err != nil {
+				t.Fatal(err)
+			}
+			group := settings["hooks"]["PreToolUse"][0]
+			check := func(groups ...map[string]any) {
+				t.Helper()
+				settings["hooks"]["PreToolUse"] = groups
+				custom, err := json.Marshal(settings)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFixture(t, home, config, string(custom))
+				r, err := i.InstallGlobal(home, target, exe)
+				if err != nil || len(r.Conflicts) != 1 || r.Conflicts[0].Path != config || len(r.Changed) != 0 {
+					t.Fatalf("expected a conflict for a duplicate or regrouped hook: %+v %v", r, err)
+				}
+				if readFixture(t, home, config) != string(custom) {
+					t.Fatal("modified the custom hook group")
+				}
+			}
+			check(group, group)
+			group["hooks"] = append([]any{map[string]any{"type": "command", "command": "echo user"}}, group["hooks"].([]any)...)
+			check(group)
+		})
+	}
+}
 
 func accountFixture(t *testing.T) (Installer, string, string) {
 	t.Helper()

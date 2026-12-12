@@ -3,6 +3,8 @@ package classifier
 import (
 	"path/filepath"
 	"strings"
+
+	"xcodequeue/internal/model"
 )
 
 type invocation struct {
@@ -21,7 +23,10 @@ func unwrap(words []word) invocation {
 	for len(words) > 0 {
 		program := words[0]
 		args := words[1:]
-		if program.dynamic {
+		// The account skill quotes HOME so spaces in the path are safe.
+		// Treat that exact spelling like an absolute xq path without
+		// evaluating shell expressions or skipping later commands.
+		if program.dynamic && program.text != "$HOME/"+model.AccountHelper && program.text != "~/"+model.AccountHelper {
 			return invocation{opaque: true}
 		}
 		switch filepath.Base(program.text) {

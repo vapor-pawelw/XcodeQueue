@@ -4,6 +4,10 @@ import "encoding/json"
 
 const InstallManifestSchemaVersion = 1
 
+// AccountHelper is relative to HOME. The installer and the command classifier
+// agree on this path even when the shell has no Terminal installation.
+const AccountHelper = ".local/share/xcodequeue/agents/xq"
+
 type InstallTarget string
 
 const (

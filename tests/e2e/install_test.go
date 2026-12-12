@@ -320,6 +320,9 @@ console.log(JSON.stringify(results))
 	}
 	for i, c := range cases {
 		r := results[i]
+		if c.block && strings.HasPrefix(plugin, f.home+"/") && !strings.Contains(r.Message, "agents/xq") {
+			t.Errorf("OpenCode account hook did not identify its private xq: %s", r.Message)
+		}
 		if r.Blocked != c.block || (c.block && !hasSourceGuidance(r.Message)) || strings.Contains(r.Message, "hook error") {
 			t.Errorf("opencode %s: blocked=%v message=%q, want blocked=%v", c.name, r.Blocked, r.Message, c.block)
 		}

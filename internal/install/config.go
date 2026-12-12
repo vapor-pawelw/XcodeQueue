@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -142,14 +143,19 @@ func (edit configEdit) atExisting(value any) (*insertion, string) {
 		return nil, fmt.Sprintf("key path %q must be an array", edit.key)
 	}
 	identity, _ := lookup(edit.value, edit.match)
+	hook := slices.Equal(edit.match, []string{"hooks", "0", "command"})
 	found := false
 	for _, entry := range array {
 		if valuesEqual(entry, edit.value) {
+			if hook && found {
+				return nil, fmt.Sprintf("array at key path %q already has duplicate XcodeQueue hooks", edit.key)
+			}
 			found = true
 			continue
 		}
 		if len(edit.match) != 0 {
-			if existing, ok := lookup(entry, edit.match); ok && valuesEqual(existing, identity) {
+			existing, ok := lookup(entry, edit.match)
+			if (ok && valuesEqual(existing, identity)) || (hook && containsHook(entry, identity)) {
 				return nil, fmt.Sprintf("array at key path %q has a customized entry with the same identity at %q", edit.key, edit.match)
 			}
 		}
@@ -158,6 +164,21 @@ func (edit configEdit) atExisting(value any) (*insertion, string) {
 		return nil, ""
 	}
 	return &insertion{container: edit.key, value: edit.value, array: true}, ""
+}
+
+// A user can combine several commands in one matcher. An existing command
+// at any position belongs to that customized matcher. Adding a second group
+// would run the hook twice.
+func containsHook(entry, command any) bool {
+	group, _ := entry.(map[string]any)
+	hooks, _ := group["hooks"].([]any)
+	for _, value := range hooks {
+		hook, _ := value.(map[string]any)
+		if valuesEqual(hook["command"], command) {
+			return true
+		}
+	}
+	return false
 }
 
 func lookup(value any, keys []string) (any, bool) {

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+
+	"xcodequeue/internal/model"
 )
 
 // Codex CLI and Claude Code share the Bash PreToolUse wire format. Accept
@@ -44,7 +46,7 @@ func RunPreToolUse(ctx context.Context, in io.Reader, out io.Writer, resolve Res
 	case err != nil:
 		response.Hook = deny("XcodeQueue could not verify the build directory. Check `xq -C DIR route` and the hook configuration before retrying. " + err.Error())
 	case verdict.Decision == Block:
-		response.Hook = deny(verdict.Message + " If xq is missing from PATH, use `$HOME/.local/share/xcodequeue/agents/xq`.")
+		response.Hook = deny(verdict.Message + " If xq is missing from PATH, use \"$HOME/" + model.AccountHelper + "\".")
 	case verdict.Diagnostic != nil:
 		response.Message = verdict.Diagnostic.Message
 	default:

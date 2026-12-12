@@ -72,6 +72,8 @@ func TestAccountAgentsAcrossWorktrees(t *testing.T) {
 		{"switch into registered", "cd '" + subdir + "' && xcodebuild build", f.other, true},
 		{"switch away", "cd '" + f.other + "' && xcodebuild build", subdir, false},
 		{"inventory", "xcodebuild -list", subdir, false},
+		{"private helper", `"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" route --json`, subdir, false},
+		{"private helper and build", `~/.local/share/xcodequeue/agents/xq route && xcodebuild test`, subdir, true},
 		{"queued", "xq -C '" + subdir + "' run -- xcodebuild test", f.other, false},
 	}
 	for _, cmd := range []string{codex, claude} {
