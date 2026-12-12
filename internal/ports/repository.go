@@ -26,6 +26,10 @@ type Repository interface {
 	// Registration reads the existing registration or returns ErrUnregistered.
 	Registration(ctx context.Context, repo model.Repository) (model.Registration, error)
 
+	// CheckIdleLock probes an existing checkout lock without waiting or
+	// enrolling a legacy builder. A single builder uses index zero.
+	CheckIdleLock(ctx context.Context, snapshot model.QueueSnapshot, index int) error
+
 	// SingleBuilder loads the checkout binding for the worker lock owner.
 	// Only an idle queue can acquire a missing legacy binding. The worker
 	// must verify it against the live checkout before each operation.

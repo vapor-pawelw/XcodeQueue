@@ -49,5 +49,8 @@ func (c *CLI) currentSnapshot(ctx context.Context, q queue, command string, insp
 			snapshot, err = q.snapshot(ctx)
 		}
 	}
+	if err == nil && inspect && readyToEdit(snapshot) {
+		c.inspectIdleLocks(ctx, &snapshot)
+	}
 	return snapshot, err
 }

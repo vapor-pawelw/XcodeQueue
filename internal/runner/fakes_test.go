@@ -248,6 +248,10 @@ func (r *fakeRepo) Registration(context.Context, model.Repository) (model.Regist
 	return r.h.reg, nil
 }
 
+func (*fakeRepo) CheckIdleLock(context.Context, model.QueueSnapshot, int) error {
+	return nil
+}
+
 func (r *fakeRepo) SingleBuilder(_ context.Context, snapshot model.QueueSnapshot) (model.Builder, error) {
 	return snapshot.Registration.Builder, nil
 }
