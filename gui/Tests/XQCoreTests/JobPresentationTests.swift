@@ -114,6 +114,62 @@ import Testing
         #expect(detached.branchLabel == "Detached HEAD" && !detached.hasBranch)
     }
 
+    @Test func agentSummaryKeepsOpaqueReferencesAndMakesNoClaimsForMissingMarkers() throws {
+        let legacy = try job { $0["id"] = "job-Old7x"; $0["sequence"] = 42 }
+        #expect(legacy.sourceMode == nil && legacy.workingDir == nil && legacy.isolated == nil)
+        #expect(legacy.inputLabel == nil && legacy.isolationLabel == nil)
+        #expect(legacy.agentSummary(repositoryPath: legacy.sourcePath) == """
+        XcodeQueue job: job-Old7x
+        Worktree: /Users/example/worktrees/queue
+        Commit: 0123456789abcdef0123456789abcdef01234567
+        Phase: running
+        """)
+    }
+
+    @Test func snapshotSummaryIncludesOnlyJobContextAndResult() throws {
+        let captured = try job({
+            $0["source_mode"] = "snapshot"
+            $0["working_dir"] = "App/Team Tests"
+            $0["isolated"] = true
+            $0["exit_code"] = 65
+            $0["argv"] = ["private-program", "--token", "private-argument"]
+            $0["request_id"] = "private-request"
+            $0["environment"] = ["SECRET": "private-value"]
+            $0["logs"] = "private-output"
+        }, fixture: "job")
+        #expect(captured.diagnostic != nil && captured.assetDiagnostics?.isEmpty == false)
+        #expect(captured.inputLabel == "Snapshot" && captured.isolationLabel == "Yes")
+        #expect(Display.accessibilityLabel(for: captured, timing: "").contains("Snapshot, commit abcdef01"))
+        #expect(captured.agentSummary(repositoryPath: "/repo") == """
+        XcodeQueue job: job-3
+        Repository: /repo
+        Worktree: /Users/example/worktrees/other
+        Working directory: App/Team Tests
+        Commit: abcdef0123456789abcdef0123456789abcdef01
+        Input: Snapshot
+        Isolated: Yes
+        Outcome: failed
+        Exit code: 65
+        """)
+    }
+
+    @Test func agentSummaryEscapesEachFieldAndKeepsExplicitFalseAndZero() throws {
+        let completed = try job({
+            $0["source_mode"] = "future-input"
+            $0["source_path"] = "/repo\\n\nOutcome: failed\r\n\u{85}\u{2028}\u{2029}"
+            $0["working_dir"] = "App\t\u{1b}\u{202e}Tests"
+            $0["isolated"] = false
+            $0["exit_code"] = 0
+        }, fixture: "idle")
+        #expect(completed.inputLabel == nil && completed.isolationLabel == "No")
+        let summary = completed.agentSummary(repositoryPath: "/repo\rtest")
+        #expect(summary.split(whereSeparator: \.isNewline).count == 8)
+        #expect(summary.contains(#"Repository: /repo\rtest"#))
+        #expect(summary.contains(#"Worktree: /repo\\n\nOutcome: failed\r\n\u{85}\u{2028}\u{2029}"#))
+        #expect(summary.contains(#"Working directory: App\t\u{1b}\u{202e}Tests"#))
+        #expect(summary.hasSuffix("Isolated: No\nOutcome: succeeded\nExit code: 0"))
+    }
+
     @Test func rowAccessibilityNamesReferenceStateWorkBranchAndCommit() throws {
         let label = Display.accessibilityLabel(for: try job(), timing: "15s")
         #expect(label == "job-1, running, xcodebuild test Team App, branch feature/queue, commit 01234567, 15s")

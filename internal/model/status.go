@@ -75,6 +75,8 @@ type JobStatus struct {
 	Commit           string            `json:"commit"`
 	Branch           string            `json:"branch"`
 	SourcePath       string            `json:"source_path"`
+	SourceMode       SourceMode        `json:"source_mode,omitempty"`
+	WorkingDir       string            `json:"working_dir,omitempty"` // Relative to SourcePath, omitted at the root.
 	Argv             []string          `json:"argv"`
 	AdmittedAt       time.Time         `json:"admitted_at"`
 	ClaimedAt        *time.Time        `json:"claimed_at,omitempty"`

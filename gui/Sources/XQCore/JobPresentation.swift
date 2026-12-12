@@ -51,6 +51,7 @@ extension Display {
         var parts = [head, job.title.headline]
         if let detail = job.title.detail { parts.append(detail) }
         parts.append(job.hasBranch ? "branch \(job.branch)" : "detached HEAD")
+        if let input = job.inputLabel { parts.append(input) }
         parts.append("commit \(job.shortCommit)")
         if !timing.isEmpty { parts.append(timing) }
         if let note = job.completionNote { parts.append(note) }
