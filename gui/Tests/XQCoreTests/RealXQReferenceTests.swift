@@ -12,6 +12,19 @@ private let realXQ: String? = ProcessInfo.processInfo.environment["XQ_BIN"]
 private let oldXQ: String? = ProcessInfo.processInfo.environment["XQ_OLD_BIN"]
 private let preGuardXQ: String? = ProcessInfo.processInfo.environment["XQ_PRE_GUARD_BIN"]
 
+/// Simulate a redirect in the last gap between GUI validation and CLI discovery.
+private struct RedirectCancel: CommandRunning {
+    let executable: URL
+    let repository: URL
+
+    func run(executable: URL, arguments: [String], workingDirectory: URL, timeout: TimeInterval) async throws -> CommandResult {
+        let redirect = arguments.first == "cancel"
+        return try await ProcessCommandRunner().run(
+            executable: redirect ? self.executable : executable, arguments: arguments,
+            workingDirectory: redirect ? repository : workingDirectory, timeout: timeout)
+    }
+}
+
 private struct RealQueue {
     let root: URL
     var home: URL { root.appendingPathComponent("home", isDirectory: true) }
@@ -80,6 +93,31 @@ private struct RealQueue {
         try await scenario(xq: realXQ!, expectNumbered: true, guardedCancel: true)
     }
 
+    @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
+    func redirectedCommandRefusesTheOtherQueuesJobOne() async throws {
+        let a = try RealQueue(xq: realXQ!); defer { a.cleanUp() }
+        let b = try RealQueue(xq: realXQ!); defer { b.cleanUp() }
+        for queue in [a, b] {
+            try queue.xq("init", "--use-main-worktree")
+            try queue.xq("pause")
+            #expect(try queue.xq("run", "--", "/usr/bin/true") == "job-1")
+        }
+        let redirect = RedirectCancel(executable: b.wrapper, repository: b.repo)
+        let model = QueueViewModel(settings: GUISettings(cliPath: a.wrapper.path, repositoryPath: a.repo.path),
+                                   runner: { redirect })
+        await model.refresh()
+        let displayed = try #require(model.queuedJobs.first)
+        let token = try #require(displayed.controlToken)
+        await model.cancelAction(for: displayed)()
+        #expect(model.actionError?.contains("queue or job changed") == true)
+        #expect(b.recordedCalls().filter { $0.hasPrefix("cancel ") } == ["cancel job-1 --if-queued --if-job \(token)"])
+        for queue in [a, b] {
+            let client = XQClient(executable: queue.wrapper, repository: queue.repo)
+            let status = try await client.queueStatus()
+            #expect(status.paused && status.jobs.first?.phase == .queued)
+        }
+    }
+
     @Test(.enabled(if: preGuardXQ != nil, "set XQ_PRE_GUARD_BIN to an xq built from 8bc2a52"))
     func numberedXQWithoutGuardRequiresConfirmation() async throws {
         try await scenario(xq: preGuardXQ!, expectNumbered: true, guardedCancel: false)
@@ -133,7 +171,9 @@ private struct RealQueue {
 
         // Only a CLI advertising the guard can cancel a waiting job in one click.
         #expect((model.status?.guardedCancel == true) == guardedCancel)
-        await model.cancelAction(for: try #require(model.queuedJobs.first))()
+        let waitingJob = try #require(model.queuedJobs.first)
+        #expect((waitingJob.controlToken != nil) == guardedCancel)
+        await model.cancelAction(for: waitingJob)()
         if guardedCancel {
             #expect(model.pendingConfirmation == nil)
         } else {
@@ -158,8 +198,11 @@ private struct RealQueue {
 
         let calls = queue.recordedCalls()
         #expect(calls.contains("logs \(live) --tail 200"))
-        let waitingCancel = "cancel \(waiting)" + (guardedCancel ? " --if-queued" : "")
-        #expect(calls.filter { $0.hasPrefix("cancel ") } == [waitingCancel, "cancel \(live)"])
+        func guardArguments(_ job: Job) -> String {
+            job.controlToken.map { " --if-job \($0)" } ?? ""
+        }
+        let waitingCancel = "cancel \(waiting)" + (guardedCancel ? " --if-queued" : "") + guardArguments(waitingJob)
+        #expect(calls.filter { $0.hasPrefix("cancel ") } == [waitingCancel, "cancel \(live)" + guardArguments(active)])
         let targets = calls.compactMap { call -> String? in
             let words = call.split(separator: " ").map(String.init)
             return ["logs", "cancel"].contains(words.first ?? "") ? words.dropFirst().first : nil
@@ -189,7 +232,8 @@ private struct RealQueue {
         await cancel()
         if guardedCancel {
             #expect(model.actionError?.contains("no longer queued") == true)
-            #expect(queue.recordedCalls().filter { $0.hasPrefix("cancel \(next)") } == ["cancel \(next) --if-queued"])
+            #expect(queue.recordedCalls().filter { $0.hasPrefix("cancel \(next)") }
+                == ["cancel \(next) --if-queued" + guardArguments(staleRow)])
         } else {
             let queued = try #require(model.pendingConfirmation)
             #expect(queued.action == .cancelQueuedWithoutGuard)
@@ -207,7 +251,7 @@ private struct RealQueue {
             await model.refresh()
             return model.status?.paused == true && model.historyJobs.contains { $0.id == next && $0.outcome == .cancelled }
         }
-        let expectedPause = expectNumbered ? "pause --abort --if-active \(next)" : "pause --abort"
+        let expectedPause = expectNumbered ? "pause --abort --if-active \(next)" + guardArguments(staleRow) : "pause --abort"
         #expect(queue.recordedCalls().filter { $0.hasPrefix("pause ") } == [expectedPause])
     }
 }

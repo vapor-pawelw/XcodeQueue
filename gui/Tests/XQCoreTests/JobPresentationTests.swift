@@ -166,7 +166,7 @@ import Testing
     }
 
     @Test func logsAndCancelUseNumberedIDsFromCurrentXQ() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try cli.setStatus("active") { $0["guarded_cancel"] = true }
         let model = cli.viewModel()
         model.selectedJobID = "job-1"
@@ -182,7 +182,7 @@ import Testing
     }
 
     @Test func logsAndCancelUseOpaqueIDsFromOlderXQ() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try opaqueActive(cli)
         let model = cli.viewModel()
         model.selectedJobID = "job-LEGACYa1"
@@ -219,7 +219,7 @@ import Testing
     }
 
     @Test func jobsMoveFromActiveToHistoryWithoutLosingDetail() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try cli.setStatus("active")
         try cli.setStatus("idle", as: "after-cancel.json") { object in
             var jobs = object["jobs"] as! [[String: Any]]
