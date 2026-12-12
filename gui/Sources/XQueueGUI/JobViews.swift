@@ -3,47 +3,112 @@ import SwiftUI
 import XQCore
 
 struct JobSidebar: View {
-    @Bindable var model: QueueViewModel
+    let model: QueueViewModel
+    @State private var search = JobSearch()
+    @State private var index = JobSearch.Index()
     @FocusState private var hasFocus: Bool
 
     var body: some View {
-        List(selection: $model.selectedJobID) {
-            if !model.runningJobs.isEmpty {
-                Section {
-                    ForEach(model.runningJobs, content: row)
-                } header: {
-                    sectionHeader("Active")
+        let results = search.results(active: model.runningJobs, queued: model.queuedJobs,
+                                     history: model.historyJobs, index: index)
+        ScrollViewReader { reader in
+            VStack(spacing: 0) {
+                searchBar {
+                    guard let id = results.firstMatchID else { return }
+                    model.selectedJobID = id
+                    hasFocus = true
+                    reader.scrollTo(id)
                 }
+                jobList(results)
             }
-            if !model.queuedJobs.isEmpty {
-                Section {
-                    ForEach(model.queuedJobs, content: row)
-                } header: {
-                    sectionHeader("Queued (\(model.queuedJobs.count))")
-                }
-            }
-            if !model.historyJobs.isEmpty {
-                Section {
-                    ForEach(model.historyJobs, content: row)
-                } header: {
-                    sectionHeader("History")
+            .onChange(of: search) { _, _ in
+                if results.isFiltering {
+                    // Centering the first row keeps its section heading in view.
+                    if let top = results.active.first?.id ?? results.firstMatchID {
+                        reader.scrollTo(top, anchor: .center)
+                    }
+                } else if let id = model.selectedJobID {
+                    // Clearing the search reveals the open job, even deep in history.
+                    reader.scrollTo(id)
                 }
             }
         }
-        .focused($hasFocus)
         // The sidebar can arrive after the initial window focus pass.
         .task { hasFocus = true }
-        // Edit > Copy (Command-C) on the selected row copies the exact CLI reference.
-        .copyable(model.selectedJob.map { [$0.reference] } ?? [])
+        .task(id: model.status?.jobs.map(\.id)) {
+            let updated = await index.updating(with: model.status?.jobs ?? [])
+            if !Task.isCancelled { index = updated }
+        }
     }
 
-    private func sectionHeader(_ title: String) -> some View {
-        Text(title).font(.callout.weight(.semibold))
-            .foregroundStyle(Color(nsColor: .labelColor))
+    private func searchBar(submit: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            SearchField(label: "Search jobs", identifier: "job-search", text: $search.text) { _ in
+                submit()
+            } cancel: {
+                search.text = ""
+                hasFocus = true
+            }
+            .help("Search by job ID, title, command, branch or commit. Active jobs stay visible.")
+            Toggle(isOn: $search.unsuccessfulOnly) {
+                Label("Unsuccessful jobs only", systemImage: search.unsuccessfulOnly
+                      ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+            }
+            .labelStyle(.iconOnly)
+            .toggleStyle(.button)
+            .buttonStyle(.borderless)
+            .font(.title3)
+            .foregroundStyle(search.unsuccessfulOnly ? Color.accentColor : .secondary)
+            .help("Show failed, cancelled and timed-out jobs. Active jobs stay visible.")
+            .accessibilityIdentifier("job-filter-unsuccessful")
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 5)
     }
 
-    private func row(_ job: Job) -> some View {
-        JobRow(model: model, job: job, sidebarHasFocus: hasFocus).tag(job.id)
+    private func jobList(_ results: JobSearch.Results) -> some View {
+        List(selection: Binding(get: { results.visibleSelection(model.selectedJobID) }, set: { id in
+            // Removing a filtered row can send a transient deselection.
+            // Only an explicit row choice should switch the open detail.
+            if let id { model.selectedJobID = id }
+        })) {
+            section("Active", jobs: results.active)
+            section("Queued (\(results.queued.count))", jobs: results.queued)
+            section(search.unsuccessfulOnly ? "Unsuccessful" : "History", jobs: results.history)
+            if results.isFiltering && results.firstMatchID == nil {
+                VStack(spacing: 6) {
+                    Text(search.unsuccessfulOnly && search.text.isEmpty ? "No unsuccessful jobs" : "No matching jobs")
+                        .font(.callout.weight(.medium))
+                        .accessibilityIdentifier("job-search-empty")
+                    Button("Clear Filters") { search = JobSearch() }
+                        .buttonStyle(.link)
+                        .accessibilityIdentifier("job-search-clear")
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .selectionDisabled()
+            }
+        }
+        .focused($hasFocus)
+        // Edit > Copy belongs to the focused list, never to either search field.
+        .copyable(results.visibleSelection(model.selectedJobID).map { [$0] } ?? [])
+    }
+
+    @ViewBuilder
+    private func section(_ title: String, jobs: [Job]) -> some View {
+        if !jobs.isEmpty {
+            Section {
+                ForEach(jobs) { job in
+                    JobRow(model: model, job: job, sidebarHasFocus: hasFocus)
+                        .tag(job.id)
+                        .accessibilityIdentifier("job-row-\(job.id)")
+                }
+            } header: {
+                Text(title).font(.callout.weight(.semibold))
+                    .foregroundStyle(Color(nsColor: .labelColor))
+            }
+        }
     }
 }
 
@@ -198,7 +263,7 @@ struct JobDetail: View {
                 diagnostics
                 JobDetails(job: job)
                 Divider()
-                LogView(output: output, freshness: Display.freshness(of: job, now: now))
+                LogView(output: output, freshness: Display.freshness(of: job, now: now), tail: model.logTail)
                     .frame(minHeight: 120)
             }
             .padding(14)
@@ -309,90 +374,133 @@ private struct JobDetails: View {
 private struct LogView: View {
     let output: JobOutput
     let freshness: OutputFreshness
-    @State private var viewport: Viewport?
+    let tail: Int
+    @State private var atLatest = true
+    @State private var navigation: LogNavigation?
+    @State private var displayed = ""
+    @State private var finding = false
+    @State private var focusRequest = 0
+    @State private var query = ""
+    @State private var matches = LogSearch()
     @Environment(\.colorScheme) private var colorScheme
 
-    private struct Viewport: Equatable, Sendable {
-        var size: CGSize
-        var atLatest: Bool
-    }
-
     var body: some View {
-        ScrollViewReader { reader in
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Text(outputTitle).font(.headline)
-                        .padding(.leading, 12)
-                        .help(refreshIssue ?? "")
-                    Spacer(minLength: 0)
-                    if case .captured(_, let issue) = output {
-                        if issue == nil, case .stale(let age) = freshness {
-                            Label("No new output for \(Display.duration(age))", systemImage: "clock")
-                                .font(.caption).foregroundStyle(NoticeLevel.warning.tint(in: colorScheme))
-                        }
-                        if viewport?.atLatest == false {
-                            Button("Jump to Latest") { reader.scrollTo("latest", anchor: .bottom) }
-                                .controlSize(.small)
-                                .accessibilityIdentifier("jump-to-latest")
-                        }
+        VStack(alignment: .leading, spacing: 7) {
+            header
+            switch output {
+            case .captured(let text, _):
+                if finding { findBar }
+                LogTextView(text: displayed, match: matches.current, navigation: navigation, atLatest: $atLatest)
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                    .onChange(of: text, initial: true) { _, raw in
+                        let updated = LogText.displayed(raw)
+                        let retained = matches.current.flatMap { LogText.retained($0, from: displayed, in: updated) }
+                        displayed = updated
+                        matches = LogSearch(query, in: updated, retaining: retained)
                     }
-                }
-                switch output {
-                case .captured(let text, _):
-                    captured(text, reader: reader)
-                case .loading:
-                    ProgressView("Loading output…").controlSize(.small)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityIdentifier("job-output-loading")
-                case .waitingToStart: message("Output appears after the job starts.")
-                case .waitingForOutput: message("Waiting for first output…")
-                case .empty: message("No captured output to show.")
-                case .unavailable(let issue): message(issue, unavailable: true)
-                }
+            case .loading:
+                ProgressView("Loading output…").controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("job-output-loading")
+            case .waitingToStart: message("Output appears after the job starts.")
+            case .waitingForOutput: message("Waiting for first output…")
+            case .empty: message("No captured output to show.")
+            case .unavailable(let issue): message(issue, unavailable: true)
             }
         }
     }
 
-    private var refreshIssue: String? {
-        if case .captured(_, let issue) = output { return issue }
-        return nil
-    }
-
-    private var outputTitle: String {
-        refreshIssue == nil ? "Captured output" : "Last captured output"
-    }
-
-    private func captured(_ text: String, reader: ScrollViewProxy) -> some View {
-        GeometryReader { available in
-            let size = available.size
-            ScrollView {
-                VStack(spacing: 0) {
-                    Text(verbatim: text).font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                    Color.clear.frame(height: 1)
-                        .id("latest")
-                        .onGeometryChange(for: Viewport.self) { geometry in
-                            Viewport(size: size, atLatest: geometry.frame(in: .named("job-output")).maxY <= size.height + 2)
-                        } action: { current in
-                            let wasFollowing = viewport?.atLatest ?? true
-                            let resized = viewport?.size != current.size
-                            viewport = current
-                            // Keep following across a resize or disclosure change.
-                            // Measurements at the same size leave scrollback alone.
-                            if resized, wasFollowing {
-                                Task { reader.scrollTo("latest", anchor: .bottom) }
-                            }
-                        }
-                        .accessibilityHidden(true)
+    private var header: some View {
+        HStack(spacing: 8) {
+            if case .captured(_, let issue) = output {
+                Text(issue == nil ? "Captured output" : "Last captured output")
+                    .font(.headline)
+                    .help(issue ?? "")
+                if finding {
+                    Text("Latest \(tail) lines").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("log-find-scope")
                 }
+                Spacer(minLength: 0)
+                if issue == nil, case .stale(let age) = freshness {
+                    Label("No new output for \(Display.duration(age))", systemImage: "clock")
+                        .font(.caption).foregroundStyle(NoticeLevel.warning.tint(in: colorScheme))
+                }
+                if !atLatest {
+                    Button("Jump to Latest") { navigation = LogNavigation(target: .latest) }
+                        .controlSize(.small)
+                        .accessibilityIdentifier("jump-to-latest")
+                }
+                Button {
+                    finding = true
+                    focusRequest += 1
+                } label: {
+                    Label("Find in Output", systemImage: "magnifyingglass").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut("f")
+                .help("Find in the loaded output, up to the latest \(tail) lines (⌘F)")
+                .accessibilityIdentifier("log-find")
+            } else {
+                Text("Captured output").font(.headline)
             }
-            .coordinateSpace(name: "job-output")
-            .defaultScrollAnchor(.bottom)
-            .accessibilityIdentifier("job-output")
         }
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+        .padding(.leading, 12)
+    }
+
+    private var findBar: some View {
+        HStack(spacing: 8) {
+            SearchField(label: "Find in output", identifier: "log-find-field", text: $query,
+                        focusRequest: focusRequest, offersDiagnostics: true, submit: move, cancel: closeFind)
+                .help("Find text, or use the magnifying glass to find errors or warnings")
+                .onChange(of: query) { _, term in
+                    matches = LogSearch(term, in: displayed)
+                    navigation = LogNavigation(target: .match)
+                }
+            if !query.isEmpty {
+                Text(resultLabel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .fixedSize()
+                    .accessibilityIdentifier("log-find-result")
+            }
+            ControlGroup {
+                Button { move(backwards: true) } label: {
+                    Label("Previous Match", systemImage: "chevron.left")
+                }
+                .help("Previous match (⇧⌘G)")
+                .keyboardShortcut("g", modifiers: [.shift, .command])
+                .accessibilityIdentifier("log-find-previous")
+                Button { move(backwards: false) } label: {
+                    Label("Next Match", systemImage: "chevron.right")
+                }
+                .help("Next match (⌘G)")
+                .keyboardShortcut("g")
+                .accessibilityIdentifier("log-find-next")
+            }
+            .labelStyle(.iconOnly)
+            .frame(width: 56)
+            .disabled(matches.current == nil)
+            Button("Done", action: closeFind)
+                .accessibilityIdentifier("log-find-done")
+        }
+        .controlSize(.small)
+    }
+
+    private var resultLabel: String {
+        if matches.hasMore { return "\(matches.count)+ matches" }
+        guard let position = matches.position else { return "No matches" }
+        return "\(position) of \(matches.count)"
+    }
+
+    private func move(backwards: Bool) {
+        guard matches.current != nil else { return }
+        matches.move(backwards: backwards)
+        navigation = LogNavigation(target: .match)
+    }
+
+    private func closeFind() {
+        finding = false
+        query = ""
+        matches = LogSearch()
+        navigation = LogNavigation(target: .focus)
     }
 
     private func message(_ text: String, unavailable: Bool = false) -> some View {
