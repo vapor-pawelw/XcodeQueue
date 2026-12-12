@@ -71,6 +71,15 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration, conditi
 	if done, err := alreadyEnabled(); err != nil || done {
 		return err
 	}
+	if condition == ports.PoolIfPausedSingle {
+		current, err := repo.ReadRegistration(ctx, reg.Repository)
+		if err != nil {
+			return err
+		}
+		if current != reg {
+			return ports.ErrRegistrationConflict
+		}
+	}
 
 	// An older binary cannot become the queue owner during promotion.
 	// Establish the checkout lock before recording durable setup intent.

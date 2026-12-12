@@ -22,12 +22,14 @@ registration or treats an existing pool as a successful transition.
 
 ## Concurrency and recovery
 
-The registration lock covers the check through pool setup. Fresh setup checks
-for orphaned state before creating a worktree and writes its first queue revision
-with the maintenance reservation already held. A paused upgrade rechecks the
-registration, single-builder layout, pause and builder availability in the
-transaction that reserves maintenance. A resume that wins first prevents
-reservation, including when the single queue has no jobs.
+Fresh setup holds the registration lock through pool creation. It checks for
+orphaned state before creating a worktree and writes the first queue revision
+with maintenance already reserved. A paused upgrade releases the initial
+registration lock before taking worker ownership, so legacy registration
+migration can acquire it under the worker lock. The worker rechecks the
+registration. The transaction that reserves maintenance verifies the queue's
+registration, single-builder layout, pause and builder availability. A resume
+that wins first prevents reservation, even when the single queue has no jobs.
 
 After reservation, `xq resume` refuses while the upgrade holds
 `pool-pause.lock`. The queue state lock remains available during Git operations.

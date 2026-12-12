@@ -126,8 +126,8 @@ func lockSetup(ctx context.Context, repo model.Repository, create bool) (*os.Fil
 }
 
 // SetupPoolIf serializes conditional setup with all registrations, including
-// ordinary init from another worktree. Keep setup.lock until the queue is
-// provisioned so another init cannot initialize a fresh queue as a single.
+// ordinary init from another worktree. Keep setup.lock through creation so
+// another init cannot initialize a fresh queue as a single.
 func (r *Repository) SetupPoolIf(ctx context.Context, repo model.Repository, condition ports.PoolCondition, state ports.Store, enable func(model.Registration) error) (model.Registration, error) {
 	reg, err := r.expectedRegistration(repo, model.BuilderDedicated)
 	if err != nil {
@@ -137,10 +137,9 @@ func (r *Repository) SetupPoolIf(ctx context.Context, repo model.Repository, con
 	if err != nil {
 		return model.Registration{}, setupError(reg, err)
 	}
-	defer lock.Close()
-
 	switch condition {
 	case ports.PoolIfUnregistered:
+		defer lock.Close()
 		// Even an incomplete registration belongs to a previous setup.
 		if _, err := os.Lstat(filepath.Join(repo.StateDir, registrationName)); err == nil {
 			return model.Registration{}, fmt.Errorf("%w: a builder is already registered or setup is incomplete", ports.ErrRegistrationConflict)
@@ -154,11 +153,15 @@ func (r *Repository) SetupPoolIf(ctx context.Context, repo model.Repository, con
 		} else if !errors.Is(err, ports.ErrStateMissing) {
 			return model.Registration{}, err
 		}
-		if err := createRegistration(ctx, reg); err != nil {
+		if err := r.setupLocked(ctx, reg); err != nil {
 			return model.Registration{}, setupError(reg, err)
 		}
 	case ports.PoolIfPausedSingle:
 		current, err := r.Registration(ctx, repo)
+		// Existing registrations can require migration under worker then
+		// setup ownership. Release before taking the worker lock. The
+		// runner rechecks registration before reserving maintenance.
+		lock.Close()
 		if err != nil {
 			return model.Registration{}, err
 		}
@@ -166,6 +169,7 @@ func (r *Repository) SetupPoolIf(ctx context.Context, repo model.Repository, con
 			return model.Registration{}, fmt.Errorf("%w: a pool requires a single dedicated builder", ports.ErrRegistrationConflict)
 		}
 	default:
+		lock.Close()
 		return model.Registration{}, fmt.Errorf("unknown builder pool condition %q", condition)
 	}
 	if err := enable(reg); err != nil {
@@ -190,11 +194,7 @@ func (r *Repository) setupLocked(ctx context.Context, reg model.Registration) er
 		return err
 	}
 
-	return createRegistration(ctx, reg)
-}
-
-func createRegistration(ctx context.Context, reg model.Registration) error {
-	record := registrationRecord{Version: 1, Registration: reg}
+	record = registrationRecord{Version: 1, Registration: reg}
 	if reg.Builder.Mode == model.BuilderDedicated {
 		if err := createBuilder(ctx, record); err != nil {
 			return err

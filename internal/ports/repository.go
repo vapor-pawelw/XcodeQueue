@@ -52,8 +52,8 @@ type Repository interface {
 // PoolRepository separates queue identity from the health of individual worktrees.
 type PoolRepository interface {
 	ReadRegistration(context.Context, model.Repository) (model.Registration, error)
-	// SetupPoolIf holds setup ownership from the registration check through
-	// enable. A paused upgrade must never create or repair a registration.
+	// SetupPoolIf holds setup ownership through fresh creation. For an
+	// existing builder, enable must recheck registration under worker ownership.
 	SetupPoolIf(context.Context, model.Repository, PoolCondition, Store, func(model.Registration) error) (model.Registration, error)
 	PreparePool(context.Context, model.Registration) ([model.PoolSize]model.WorktreeIdentity, error)
 }

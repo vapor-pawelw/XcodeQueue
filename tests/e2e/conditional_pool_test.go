@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -200,6 +201,17 @@ func TestConditionalPoolResumeDuringProvisioning(t *testing.T) {
 	entered, release, _ := f.holdGitFilter(f.builder + "-2")
 	finish := f.startConditionalInit(ifPaused)
 	f.awaitFile(entered)
+	// A worker upgrading a legacy registration must be able to take
+	// setup.lock. The existing queue is protected by maintenance at this point.
+	setupLock, err := os.Open(filepath.Join(f.stateDir, "setup.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = syscall.Flock(int(setupLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	setupLock.Close()
+	if err != nil {
+		t.Fatalf("paused upgrade retained the registration lock under worker ownership: %v", err)
+	}
 	path := filepath.Join(f.stateDir, "state.json")
 	before := readFile(t, path)
 	r := f.refuse(f.repo, "resume")
