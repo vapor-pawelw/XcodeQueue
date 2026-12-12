@@ -76,7 +76,9 @@ public final class QueueViewModel {
     }
 
     public var selectedJobID: String? {
-        didSet { if selectedJobID != oldValue { resetLogs() } }
+        didSet {
+            if selectedJobID != oldValue { resetSelectionOutput() }
+        }
     }
     public private(set) var logText: String?
     public private(set) var logError: String?
@@ -85,7 +87,7 @@ public final class QueueViewModel {
     public private(set) var cleanupSessionID = UUID()
     public private(set) var pendingConfirmation: PendingConfirmation?
 
-    public var logTail = 200 {
+    public var logTail = LogDepth.standard.rawValue {
         didSet { if logTail != oldValue { resetLogs() } }
     }
     public var pollInterval: Duration = .seconds(2)
@@ -177,6 +179,14 @@ public final class QueueViewModel {
     public var isDedicated: Bool { status?.builder.mode == .dedicated || isPool }
     public var isPool: Bool { status?.builder.mode == .pool }
     public var activeJob: Job? { status?.activeJob }
+
+    /// A menu opened on another job must not expand the current selection.
+    public func requestLogDepth(_ depth: LogDepth, for jobID: String) async {
+        guard selectedJob?.id == jobID, connectionError == nil, !isRefreshing,
+              logTail != depth.rawValue else { return }
+        logTail = depth.rawValue
+        await reloadSelectedOutput()
+    }
 
     public var queuedJobs: [Job] { status?.jobs.filter { $0.phase == .queued } ?? [] }
     public var runningJobs: [Job] {
@@ -288,8 +298,12 @@ public final class QueueViewModel {
             await refreshTask.value
             guard generation == settingsGeneration else { return }
         }
-        let generation = refreshGeneration
         historyWindow = .full
+        await reloadSelectedOutput()
+    }
+
+    private func reloadSelectedOutput() async {
+        let generation = refreshGeneration
         await poll(reloadFinalLog: true)
         // A joined log refresh may have exhausted both attempts on obsolete
         // selections. Give Command-R one read of the current selection.
@@ -382,7 +396,7 @@ public final class QueueViewModel {
             if previous?.admittedAt != job.admittedAt {
                 // A reused ID belongs to a different job, even if its first
                 // log read fails. Never carry the previous output across.
-                resetLogs()
+                resetSelectionOutput()
             } else if previous.flatMap(FinalLog.init) != FinalLog(job) {
                 // A read started while running cannot supply final output.
                 logRead?.cancel()
@@ -399,6 +413,11 @@ public final class QueueViewModel {
             await refreshLogs(client: client, attempts: attempts)
             if !Task.isCancelled { logRefreshTask = nil }
         }
+    }
+
+    private func resetSelectionOutput() {
+        if logTail == LogDepth.standard.rawValue { resetLogs() }
+        else { logTail = LogDepth.standard.rawValue }
     }
 
     private func resetLogs() {

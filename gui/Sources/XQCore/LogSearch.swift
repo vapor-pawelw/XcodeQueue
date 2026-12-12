@@ -1,5 +1,11 @@
 import Foundation
 
+public enum LogDepth: Int, CaseIterable, Sendable {
+    case standard = 200
+    case expanded = 2_000
+    case maximum = 10_000
+}
+
 public enum LogText {
     /// Remove only complete terminal styling sequences. Never interpret escape
     /// sequences as instructions to erase, hide or overwrite captured output.
@@ -10,10 +16,22 @@ public enum LogText {
 
     /// The CLI drops leading lines and appends output. Align the longest
     /// surviving block, since the selected line alone can occur many times.
-    public static func retained(_ range: NSRange, from old: String, in new: String) -> NSRange? {
+    public static func retained(_ range: NSRange, from old: String, in new: String,
+                                depthChanged: Bool = false) -> NSRange? {
         guard range.location != NSNotFound, range.location >= 0, range.length > 0, !new.isEmpty else { return nil }
         let length = old.utf16.count
         guard range.location <= length, range.length <= length - range.location else { return nil }
+        // An explicit change can prepend earlier lines. Check the suffix
+        // before the prefix so repeated identical lines keep their position.
+        if depthChanged {
+            let shift = new.utf16.count - length
+            let longer = shift >= 0 ? new : old
+            let shorter = shift >= 0 ? old : new
+            if longer.utf8.reversed().starts(with: shorter.utf8.reversed()) {
+                guard range.location + shift >= 0 else { return nil }
+                return NSRange(location: range.location + shift, length: range.length)
+            }
+        }
         if new.utf8.starts(with: old.utf8) { return range }
 
         let before = Array(old.utf16)

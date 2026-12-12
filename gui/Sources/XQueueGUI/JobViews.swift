@@ -279,7 +279,7 @@ struct JobDetail: View {
                 diagnostics
                 JobDetails(job: job)
                 Divider()
-                LogView(output: output, freshness: Display.freshness(of: job, now: now), tail: model.logTail)
+                LogView(model: model, jobID: job.id, output: output, freshness: Display.freshness(of: job, now: now))
                     .frame(minHeight: 120)
             }
             .padding(14)
@@ -396,12 +396,14 @@ private struct JobDetails: View {
 }
 
 private struct LogView: View {
+    let model: QueueViewModel
+    let jobID: String
     let output: JobOutput
     let freshness: OutputFreshness
-    let tail: Int
     @State private var atLatest = true
     @State private var navigation: LogNavigation?
     @State private var displayed = ""
+    @State private var displayedTail = LogDepth.standard.rawValue
     @State private var finding = false
     @State private var focusRequest = 0
     @State private var query = ""
@@ -411,16 +413,26 @@ private struct LogView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             header
+            if finding { findBar }
             switch output {
             case .captured(let text, _):
-                if finding { findBar }
                 LogTextView(text: displayed, match: matches.current, navigation: navigation, atLatest: $atLatest)
                     .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
                     .onChange(of: text, initial: true) { _, raw in
                         let updated = LogText.displayed(raw)
-                        let retained = matches.current.flatMap { LogText.retained($0, from: displayed, in: updated) }
+                        let depthChanged = displayedTail != model.logTail
+                        let retained = matches.current.flatMap {
+                            LogText.retained($0, from: displayed, in: updated, depthChanged: depthChanged)
+                        }
                         displayed = updated
                         matches = LogSearch(query, in: updated, retaining: retained)
+                        if depthChanged {
+                            displayedTail = model.logTail
+                            // A new document starts at the end. Reveal the result
+                            // once for a deliberate change, never on a routine poll.
+                            atLatest = true
+                            navigation = finding && matches.current != nil ? LogNavigation(target: .match) : nil
+                        }
                     }
             case .loading:
                 ProgressView("Loading output…").controlSize(.small)
@@ -435,16 +447,15 @@ private struct LogView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
+            if case .captured(_, let issue?) = output {
+                Text("Last captured output").font(.headline).help(issue)
+            } else {
+                Text("Captured output").font(.headline)
+            }
+            if finding || model.logTail != LogDepth.standard.rawValue { depthPicker }
+            Spacer(minLength: 0)
             if case .captured(_, let issue) = output {
-                Text(issue == nil ? "Captured output" : "Last captured output")
-                    .font(.headline)
-                    .help(issue ?? "")
-                if finding {
-                    Text("Latest \(tail) lines").font(.caption).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("log-find-scope")
-                }
-                Spacer(minLength: 0)
                 if issue == nil, case .stale(let age) = freshness {
                     Label("No new output for \(Display.duration(age))", systemImage: "clock")
                         .font(.caption).foregroundStyle(NoticeLevel.warning.tint(in: colorScheme))
@@ -462,13 +473,41 @@ private struct LogView: View {
                 }
                 .buttonStyle(.borderless)
                 .keyboardShortcut("f")
-                .help("Find in the loaded output, up to the latest \(tail) lines (⌘F)")
+                .help("Find in the loaded output, up to the latest \(model.logTail) lines (⌘F)")
                 .accessibilityIdentifier("log-find")
-            } else {
-                Text("Captured output").font(.headline)
             }
         }
         .padding(.leading, 12)
+    }
+
+    private var depthPicker: some View {
+        Picker("Output line limit", selection: Binding(
+            get: { LogDepth(rawValue: model.logTail) ?? .standard },
+            set: { depth in
+                Task { await model.requestLogDepth(depth, for: jobID) }
+            }
+        )) {
+            ForEach(LogDepth.allCases, id: \.self) { depth in
+                Text("Up to \(depth.rawValue) lines").tag(depth)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .buttonStyle(.borderless)
+        .font(.caption)
+        .controlSize(.small)
+        .fixedSize()
+        .disabled(model.connectionError != nil || model.isRefreshing)
+        .help("Load the latest lines for this job. Each read is limited to 1 MiB.")
+        .accessibilityLabel("Output line limit")
+        .accessibilityValue("Up to \(model.logTail) lines")
+        .accessibilityHint("Loads the latest lines for this job, up to 1 MiB.")
+        .accessibilityIdentifier("log-find-scope")
+    }
+
+    private var hasOutput: Bool {
+        if case .captured = output { return true }
+        return false
     }
 
     private var findBar: some View {
@@ -477,10 +516,10 @@ private struct LogView: View {
                         focusRequest: focusRequest, offersDiagnostics: true, submit: move, cancel: closeFind)
                 .help("Find text, or use the magnifying glass to find errors or warnings")
                 .onChange(of: query) { _, term in
-                    matches = LogSearch(term, in: displayed)
+                    matches = LogSearch(term, in: hasOutput ? displayed : "")
                     navigation = LogNavigation(target: .match)
                 }
-            if !query.isEmpty {
+            if hasOutput, !query.isEmpty {
                 Text(resultLabel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     .fixedSize()
                     .accessibilityIdentifier("log-find-result")
@@ -501,7 +540,7 @@ private struct LogView: View {
             }
             .labelStyle(.iconOnly)
             .frame(width: 56)
-            .disabled(matches.current == nil)
+            .disabled(!hasOutput || matches.current == nil)
             Button("Done", action: closeFind)
                 .accessibilityIdentifier("log-find-done")
         }
@@ -515,7 +554,7 @@ private struct LogView: View {
     }
 
     private func move(backwards: Bool) {
-        guard matches.current != nil else { return }
+        guard hasOutput, matches.current != nil else { return }
         matches.move(backwards: backwards)
         navigation = LogNavigation(target: .match)
     }

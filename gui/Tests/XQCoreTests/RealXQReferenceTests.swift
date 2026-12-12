@@ -166,6 +166,44 @@ private struct RealQueue {
     }
 
     @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
+    func deeperOutputFindsCompilerErrorBeforeSummary() async throws {
+        let queue = try RealQueue(xq: realXQ!); defer { queue.cleanUp() }
+        try queue.xq("init")
+        // Fewer than 2,000 lines but more than 1 MiB. The oldest marker must
+        // stay outside the CLI's byte window even after expanding Find.
+        let reference = try queue.xq("run", "--", "/usr/bin/awk", #"""
+            BEGIN {
+                print "outside byte window"
+                for (i = 1; i <= 1100; i++) printf "%01024d\n", i
+                print "App.swift:12:8: error: cannot find symbol"
+                for (i = 1; i <= 250; i++) print "summary", i
+                exit 1
+            }
+            """#)
+        let client = XQClient(executable: queue.wrapper, repository: queue.repo)
+        try await until("failed build") { (try? await client.jobStatus(reference))?.isTerminal == true }
+        let model = QueueViewModel(settings: GUISettings(cliPath: queue.wrapper.path, repositoryPath: queue.repo.path))
+        model.selectedJobID = reference
+        await model.refresh()
+        #expect(model.selectedJob?.outcome == .failed)
+        let query = "error:"
+        let recent = try #require(model.logText)
+        #expect(recent.split(separator: "\n").count == 200)
+        #expect(LogSearch(query, in: recent).count == 0)
+        await model.requestLogDepth(.expanded, for: reference)
+        let expanded = try #require(model.logText)
+        #expect(expanded.utf8.count <= 1 << 20)
+        #expect(!expanded.contains("outside byte window"))
+        #expect(LogSearch(query, in: expanded).count == 1)
+        #expect(expanded.split(separator: "\n").suffix(251).first == "App.swift:12:8: error: cannot find symbol")
+        await model.requestLogDepth(.standard, for: reference)
+        #expect(model.logText == recent)
+        #expect(queue.recordedCalls().filter { $0.hasPrefix("logs ") } == [
+            "logs \(reference) --tail 200", "logs \(reference) --tail 2000", "logs \(reference) --tail 200",
+        ])
+    }
+
+    @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
     func snapshotContextSurvivesAJobFromAnotherWorktree() async throws {
         let queue = try RealQueue(xq: realXQ!); defer { queue.cleanUp() }
         let linked = queue.root.appendingPathComponent("task worktree", isDirectory: true)
