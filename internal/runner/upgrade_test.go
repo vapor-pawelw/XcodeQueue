@@ -163,22 +163,52 @@ func TestRefusedUpgradeRearmsPausedDeadline(t *testing.T) {
 }
 
 func TestRefusedUpgradeDoesNotRecoverAnOrphan(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, func(o *Options) { o.LockRetry = time.Second })
 	h.enqueue("job-1")
 	h.orphan(model.RecoveryJournal{
 		StageStarted: true, SavedCheckout: &model.SavedCheckout{Commit: baseCommit},
 	}, model.PhaseRestoring, false)
 	h.r.deps.Spawner = lockHandoffSpawner{start: func(context.Context, *workerLock) error {
-		t.Fatal("refusal started a worker for an existing orphan")
-		return nil
+		h.spawns.Add(1)
+		return errors.New("refusal started a worker for an existing orphan")
 	}}
-	activationErr, writeErr := h.r.UpgradeState(t.Context(), h.reg, func(context.Context) error {
-		t.Fatal("upgraded with an orphaned lease")
-		return nil
+	refuse := func() error {
+		activationErr, writeErr := h.r.UpgradeState(h.ctx, h.reg, func(context.Context) error {
+			return errors.New("upgraded with an orphaned lease")
+		})
+		if activationErr != nil {
+			return activationErr
+		}
+		return writeErr
+	}
+	if err := refuse(); !errors.Is(err, ports.ErrStateUpgradeBusy) || h.spawns.Load() != 0 {
+		t.Fatalf("refusal without an owner: %v, starts=%d", err, h.spawns.Load())
+	}
+	if _, err := h.store.Pause(t.Context(), false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.enqueue("waiting", waitForHour)
+	if err := refuse(); !errors.Is(err, ports.ErrStateUpgradeBusy) || h.spawns.Load() != 0 {
+		t.Fatalf("refusal with a paused deadline: %v, starts=%d", err, h.spawns.Load())
+	}
+
+	// A lock holder can also die after the requester asks it to yield.
+	owner, held, err := tryLock(h.dir)
+	if err != nil || !held {
+		t.Fatalf("reserve worker: held=%t, err=%v", held, err)
+	}
+	defer owner.release()
+	done := make(chan error, 1)
+	go func() { done <- refuse() }()
+	h.waitFor("upgrade request", func(model.QueueSnapshot) bool {
+		requested, err := recoveryRequested(h.dir)
+		return err == nil && requested
 	})
-	if activationErr != nil || !errors.Is(writeErr, ports.ErrStateUpgradeBusy) ||
-		h.snapshot().Active == nil || !h.repo.pinned("job-1") {
-		t.Fatalf("unexpected refusal: activation=%v write=%v", activationErr, writeErr)
+	owner.release()
+	if err := <-done; !errors.Is(err, ports.ErrStateUpgradeBusy) || h.spawns.Load() != 0 ||
+		h.snapshot().Active == nil || !h.repo.pinned("job-1") || !h.repo.pinned("waiting") ||
+		h.job("waiting").Phase != model.PhaseQueued || h.co.callList() != "" {
+		t.Fatalf("refusal after a crash: %v, starts=%d", err, h.spawns.Load())
 	}
 }
 

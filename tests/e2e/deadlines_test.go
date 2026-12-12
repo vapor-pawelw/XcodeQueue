@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -194,6 +195,18 @@ func TestPausedDeadlineAcrossQueueUpgrades(t *testing.T) {
 	f.waitRefReleased(pending)
 }
 
+func (f *fixture) killDeadlineWorker() {
+	f.t.Helper()
+	pid := f.workerPID()
+	if pid <= 1 || !alive(pid) {
+		f.t.Fatal("fixture deadline worker missing")
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		f.t.Fatal(err)
+	}
+	f.waitWorkerExit()
+}
+
 // A paused worker can die with no active lease. Even if one pool checkout
 // fails verification, recovery must rearm the timer without touching the edit.
 func TestPausedDeadlineAfterWorkerDeathWithDirtyPoolSlot(t *testing.T) {
@@ -202,14 +215,7 @@ func TestPausedDeadlineAfterWorkerDeathWithDirtyPoolSlot(t *testing.T) {
 	f.ok(f.repo, "pause")
 	ran := f.path("ran")
 	due, _ := f.submit(f.task, []string{"--wait-timeout=3s"}, fixtureArgv("touch="+ran))
-	pid := f.workerPID()
-	if pid <= 0 || !alive(pid) {
-		t.Fatal("fixture deadline worker missing")
-	}
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
-	f.waitWorkerExit()
+	f.killDeadlineWorker()
 	edit := filepath.Join(f.builder+"-2", "README.md")
 	writeFile(t, edit, "user edits\n")
 	if refused := f.refuse(f.repo, "recover"); !strings.Contains(refused.stderr, "slot-2") {
@@ -222,6 +228,40 @@ func TestPausedDeadlineAfterWorkerDeathWithDirtyPoolSlot(t *testing.T) {
 	f.waitWorkerExit()
 	if j := f.job(due); j.Outcome != "timed_out" || j.ClaimedAt != nil ||
 		!f.poolStatus().Paused || readFile(t, edit) != "user edits\n" || exists(ran) {
+		t.Fatalf("invalid expiry with dirty pool slot: %+v", j)
+	}
+}
+
+func TestUnpausedDeadlineAfterFailedStartupWithDirtyPoolSlot(t *testing.T) {
+	f := newFixture(t)
+	f.initPool()
+	log := filepath.Join(f.stateDir, "worker.log")
+	if err := os.Mkdir(log, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ran := f.path("ran")
+	failed := f.refuse(f.task, "run", "--wait-timeout=1ms", "--", fixtureBinary, "touch="+ran)
+	if !strings.Contains(failed.stderr, "activation failed") {
+		t.Fatal(failed)
+	}
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	due := strings.TrimSpace(failed.stdout)
+	edit := filepath.Join(f.builder+"-2", "README.md")
+	writeFile(t, edit, "user edits\n")
+	if j := f.job(due); j.Phase != "queued" || f.jobRef(due) == "" || time.Since(j.AdmittedAt) < time.Millisecond {
+		t.Fatalf("expected an overdue pinned admission: %+v", j)
+	}
+	if refused := f.refuse(f.repo, "recover"); !strings.Contains(refused.stderr, "slot-2") {
+		t.Fatalf("recovery did not report the dirty slot: %s", refused)
+	}
+	if wait := f.run(f.task, "wait", due, "--timeout=5s"); wait.code != 1 {
+		t.Fatalf("timer stalled after recovery refusal: %s", wait)
+	}
+	f.waitRefReleased(due)
+	if j := f.job(due); j.Outcome != "timed_out" || j.ClaimedAt != nil ||
+		f.poolStatus().Paused || readFile(t, edit) != "user edits\n" || exists(ran) {
 		t.Fatalf("invalid expiry with dirty pool slot: %+v", j)
 	}
 }

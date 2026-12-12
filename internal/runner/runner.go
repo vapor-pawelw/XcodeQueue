@@ -278,6 +278,14 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) (err error
 			if err := r.checkSingleRegistration(ctx, reg); err != nil {
 				return errors.Join(err, timerErr)
 			}
+		} else if timerErr == nil {
+			// A timer may have been admitted or lost during pool inspection.
+			// On refusal the CLI won't reach its dispatch recheck.
+			defer func() {
+				if errors.Is(err, ports.ErrRecoveryUnsafe) {
+					err = errors.Join(err, r.activatePending(ctx, st, reg, hasWaitingDeadline))
+				}
+			}()
 		}
 		for i := range snap.Slots {
 			if err := r.VerifyPoolSlot(ctx, reg, i); err != nil {
@@ -324,7 +332,12 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) (err error
 			return fmt.Errorf("%w: maintenance process %d is still live or could not be verified", ports.ErrRecoveryUnsafe, m.Owner.PID)
 		}
 	}
-	defer func() { err = errors.Join(err, r.activateAfterRelease(ctx, st, reg, false)) }()
+	defer func() {
+		// Once we own the lock, a concurrent submitter can rely on us to
+		// recover a lease that still prevents its job from being claimed.
+		interrupted := ok && ctx.Err() != nil
+		err = errors.Join(err, r.activateAfterRelease(ctx, st, reg, interrupted))
+	}()
 	if !ok {
 		// Wait for the worker and any unrelated slot to yield ownership.
 		lock, ok, err = requestWorkerLock(ctx, dir, r.opts.RecoverLockWait)
@@ -337,7 +350,14 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) (err error
 	}
 	defer lock.release()
 
-	if err := w.checkRegistration(ctx); err != nil {
+	// Registration can involve slow Git checks while new admissions
+	// already see our lock. Keep the timer's registration immutable while
+	// checkRegistration fills in the live builder and slot identities.
+	timer := *w
+	stopPolling := timer.pollWaiting(ctx)
+	err = w.checkRegistration(ctx)
+	stopPolling()
+	if err != nil {
 		return err
 	}
 	if err := w.recoverStale(ctx); err != nil {
@@ -360,15 +380,17 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) (err error
 	return w.recoverBlock(ctx, after)
 }
 
-// activateIfNeeded is the fallback for a refused state upgrade, which
-// already reports its write error separately from worker startup.
-func (r *Runner) activateIfNeeded(ctx context.Context, st ports.Store, reg model.Registration) {
-	if err := r.activateAfterRelease(ctx, st, reg, false); err != nil {
-		r.opts.Logf("reactivate queue worker: %v", err)
-	}
+func (r *Runner) activateAfterRelease(ctx context.Context, st ports.Store, reg model.Registration, interruptedOwner bool) error {
+	return r.activatePending(ctx, st, reg, func(snap model.QueueSnapshot) bool {
+		// A worker with dispatch permission or an explicit recovery may
+		// have stopped before its first recovery read.
+		return needsWorker(snap) || interruptedOwner && hasActiveLease(snap)
+	})
 }
 
-func (r *Runner) activateAfterRelease(ctx context.Context, st ports.Store, reg model.Registration, workerStopped bool) error {
+// Use a fresh registration-checked snapshot. A concurrent submission may
+// have seen our lock, and the original caller may already be cancelled.
+func (r *Runner) activatePending(ctx context.Context, st ports.Store, reg model.Registration, needed func(model.QueueSnapshot) bool) error {
 	ctx = context.WithoutCancel(ctx)
 	readCtx, cancel := context.WithTimeout(ctx, r.opts.StoreTimeout)
 	defer cancel()
@@ -379,20 +401,23 @@ func (r *Runner) activateAfterRelease(ctx context.Context, st ports.Store, reg m
 	if snap.Registration != reg {
 		return ports.ErrRegistrationConflict
 	}
-	if needsWorker(snap) {
+	if needed(snap) {
 		return r.Activate(ctx, reg)
 	}
-	if workerStopped {
-		// A stop immediately after the dispatch grant can interrupt the
-		// first recovery read. Only the worker was authorized to recover
-		// that lease. A refused upgrade must leave an existing orphan alone.
-		for _, slot := range snap.BuilderSlots() {
-			if slot.Active != nil {
-				return r.Activate(ctx, reg)
-			}
+	return nil
+}
+
+func hasActiveLease(snap model.QueueSnapshot) bool {
+	for _, slot := range snap.BuilderSlots() {
+		if slot.Active != nil {
+			return true
 		}
 	}
-	return nil
+	return false
+}
+
+func hasWaitingDeadline(snap model.QueueSnapshot) bool {
+	return hasWaitingWork(snap, false)
 }
 
 // needsWorker reports whether queued work requires a live worker: dispatch
@@ -402,7 +427,12 @@ func needsWorker(snap model.QueueSnapshot) bool {
 	if snap.Maintenance != nil && !snap.Paused {
 		dispatch = true // The owner will release it, or the worker will recover it.
 	}
-	for _, j := range snap.Jobs {
+	return hasWaitingWork(snap, dispatch)
+}
+
+func hasWaitingWork(snap model.QueueSnapshot, dispatch bool) bool {
+	for i := range snap.Jobs {
+		j := &snap.Jobs[i]
 		if j.Phase == model.PhaseQueued && (dispatch || j.Request.WaitTimeout > 0) {
 			return true
 		}

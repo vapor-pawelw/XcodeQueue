@@ -60,9 +60,10 @@ if err := serve(ctx, stateDir); err != nil { /* print to stderr, exit 1 */ }
 - SIGKILL leaves any active leases for the next worker or `xq recover`.
   Recovery waits for startup to settle before treating a locked active
   lease as owned. It refuses to clear an unverified block or a live
-  maintenance lease. If a paused deadline worker died without a lease,
-  `xq recover` restarts it before checking idle pool slots. A dirty slot
-  still fails verification and dispatch stays paused.
+  maintenance lease. Recovery restarts paused timers before checking idle
+  pool slots and checks again for late admissions. Even if a dirty slot
+  fails verification, pending deadlines still get a worker. Recovery
+  preserves pause. In an unpaused pool, eligible slots can keep working.
 
 ### Waiting deadlines and ownership
 
@@ -77,10 +78,12 @@ without lingering.
 Recovery, pool setup and snapshot upgrades can request the worker lock. A
 cooperating worker stops taking new jobs and yields after its active slots
 finish. A suspended or older worker that retains the lock still prevents the
-operation. The new owner keeps polling deadlines during checkout verification,
-pool provisioning and snapshot handoff. A refused operation rechecks for
-pending work after releasing its locks. Recovery and pool setup report a
-failed worker restart even if the repair or promotion already committed.
+operation. The new owner keeps polling deadlines during registration and
+checkout verification, pool provisioning and snapshot handoff. An interrupted
+recovery hands outstanding leases to a replacement worker after releasing
+its lock. A refused snapshot upgrade can restart a displaced timer, but it
+leaves an orphaned lease for explicit recovery. Recovery and pool setup
+report a failed worker restart even if the repair or promotion already committed.
 After correcting the startup problem, retry `xq recover` to restart waiting
 deadlines without clearing pause. If a committed snapshot upgrade cannot start
 its compatible worker, inspect `worker.log` and use the upgraded `xq resume`

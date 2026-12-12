@@ -14,6 +14,99 @@ import (
 
 func waitForHour(req *model.JobRequest) { req.WaitTimeout = time.Hour }
 
+type heldRecoveryRepo struct {
+	ports.Repository
+	checking         atomic.Bool
+	entered, release chan struct{}
+}
+
+func (r *heldRecoveryRepo) Registration(ctx context.Context, repo model.Repository) (model.Registration, error) {
+	if r.checking.CompareAndSwap(false, true) {
+		close(r.entered)
+		select {
+		case <-ctx.Done():
+			return model.Registration{}, ctx.Err()
+		case <-r.release:
+		}
+	}
+	return r.Repository.Registration(ctx, repo)
+}
+
+func TestRecoverWhileCheckingRegistration(t *testing.T) {
+	for _, mode := range []string{"deadline", "interrupted"} {
+		t.Run(mode, func(t *testing.T) {
+			var offset atomic.Int64
+			h := newHarness(t, func(o *Options) {
+				o.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+			})
+			h.enqueue("job-1")
+			h.orphan(model.RecoveryJournal{
+				StageStarted: true, SavedCheckout: &model.SavedCheckout{Commit: baseCommit},
+			}, model.PhaseRestoring, false)
+			if mode == "deadline" {
+				if _, err := h.store.Pause(t.Context(), false, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			repo := &heldRecoveryRepo{Repository: h.repo, entered: make(chan struct{}), release: make(chan struct{})}
+			h.r.deps.Repository = repo
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				defer close(done)
+				done <- h.r.Recover(ctx, h.reg)
+			}()
+			t.Cleanup(func() { cancel(); <-done })
+			select {
+			case <-repo.entered:
+			case err := <-done:
+				t.Fatalf("recovery exited before checking registration: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("recovery never checked registration")
+			}
+
+			// This successful activation relies on the recovery lock holder.
+			h.enqueue("next")
+			h.activate()
+			if h.spawns.Load() != 0 {
+				t.Fatal("expected recovery to own the worker lock")
+			}
+			if mode == "interrupted" {
+				cancel()
+				if err := <-done; !errors.Is(err, context.Canceled) {
+					t.Fatalf("expected interrupted recovery: %v", err)
+				}
+				h.waitWorkers()
+				if h.spawns.Load() != 1 || h.proc.launches() != 1 || h.repo.pinned("next") ||
+					h.job("next").Outcome != model.OutcomeSucceeded {
+					t.Fatalf("lost admission during interrupted recovery: %+v", h.snapshot())
+				}
+			} else {
+				h.enqueue("due", waitForHour)
+				h.activate()
+				offset.Store(int64(2 * time.Hour))
+				snap := h.waitFor("timeout while checking registration", func(s model.QueueSnapshot) bool {
+					return findJob(s, "due").Outcome == model.OutcomeTimedOut && !h.repo.pinned("due")
+				})
+				if snap.Active == nil || !h.repo.pinned("job-1") || !h.repo.pinned("next") ||
+					h.job("due").ClaimedAt != nil || h.co.callList() != "" || h.proc.launches() != 0 {
+					t.Fatalf("deadline affected the lease or launched a job: %+v", snap)
+				}
+				close(repo.release)
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if !h.snapshot().Paused || h.job("next").Phase != model.PhaseQueued || h.spawns.Load() != 0 {
+					t.Fatal("recovery lost pause or started an unnecessary worker")
+				}
+			}
+			if h.job("job-1").Outcome != model.OutcomeFailed || h.repo.pinned("job-1") || h.snapshot().Active != nil {
+				t.Fatalf("orphan was not recovered: %+v", h.snapshot())
+			}
+		})
+	}
+}
+
 func TestShutdownDuringOrphanRecovery(t *testing.T) {
 	for _, tt := range []struct {
 		name   string

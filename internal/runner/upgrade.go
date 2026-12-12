@@ -101,9 +101,14 @@ func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write
 	defer func() {
 		startup.release()
 		if rearm {
-			// A refused upgrade can still have displaced a deadline worker.
-			// Activate takes the startup lock itself.
-			r.activateIfNeeded(ctx, st, reg)
+			// The worker could have died with a lease while we waited.
+			// A refusal cannot authorize recovery of that orphan.
+			err := r.activatePending(ctx, st, reg, func(s model.QueueSnapshot) bool {
+				return !hasActiveLease(s) && needsWorker(s)
+			})
+			if err != nil {
+				r.opts.Logf("reactivate queue worker: %v", err)
+			}
 		}
 	}()
 	snap, err := upgradeSnapshot(ctx, st, reg)
@@ -116,10 +121,19 @@ func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write
 	var lock *workerLock
 	w := worker{r: r, store: st, stateDir: dir, reg: reg}
 	if !snap.HasSnapshots() {
-		rearm = true
-		lock, err = r.lockForUpgrade(ctx, dir)
+		// Only asking a live owner to yield can displace a deadline
+		// worker. A refused admission must not recover an existing orphan.
+		var available bool
+		lock, available, err = tryLock(dir)
 		if err != nil {
 			return nil, err
+		}
+		if !available {
+			rearm = true
+			lock, err = r.lockForUpgrade(ctx, dir)
+			if err != nil {
+				return nil, err
+			}
 		}
 		defer lock.release()
 		// The old worker could have changed the lease before yielding.
