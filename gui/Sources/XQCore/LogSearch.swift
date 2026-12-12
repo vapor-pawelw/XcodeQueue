@@ -34,16 +34,46 @@ public enum LogText {
         }
         if new.utf8.starts(with: old.utf8) { return range }
 
-        let before = Array(old.utf16)
-        let prefix = PrefixMatcher(Array(new.utf16.prefix(length)))
+        // A read may end inside a UTF-8 scalar or an ANSI colour sequence.
+        // Once the next read completes it, only the end of that line changes.
+        // Don't keep a selection that includes those unstable characters.
+        var before = Array(old.utf16)
+        if before.last == 0xFFFD || before.last == 0x1B {
+            before.removeLast()
+        } else {
+            var start = before.count
+            while start > 0, (0x30...0x3B).contains(before[start - 1]) { start -= 1 }
+            if start >= 2, before[start - 2] == 0x1B, before[start - 1] == 0x5B {
+                before.removeSubrange((start - 2)...)
+            }
+        }
+        guard range.upperBound <= before.count else { return nil }
+        // A deeper tail can contain both earlier context and lines written
+        // while the request was in flight. Locate the whole old block, not
+        // just the selected diagnostic, which might occur in the new context.
+        if depthChanged, new.utf16.count > before.count {
+            let block = PrefixMatcher(before)
+            let units = Array(new.utf16)
+            var matched = 0
+            for index in units.indices {
+                matched = block.advance(matched, with: units[index])
+                if matched == before.count {
+                    let start = index + 1 - matched
+                    if start == 0 || units[start - 1] == 0x0A {
+                        return NSRange(location: range.location + start, length: range.length)
+                    }
+                }
+            }
+        }
+        let prefix = PrefixMatcher(Array(new.utf16.prefix(before.count)))
         var overlap = 0
         for unit in before { overlap = prefix.advance(overlap, with: unit) }
         // A shorter suffix may start on a line boundary even if the longest
         // one starts inside a line.
-        while overlap > 0, overlap < length, before[length - overlap - 1] != 0x0A {
+        while overlap > 0, overlap < before.count, before[before.count - overlap - 1] != 0x0A {
             overlap = prefix.fallback[overlap - 1]
         }
-        let dropped = length - overlap
+        let dropped = before.count - overlap
         guard range.location >= dropped else { return nil }
         return NSRange(location: range.location - dropped, length: range.length)
     }

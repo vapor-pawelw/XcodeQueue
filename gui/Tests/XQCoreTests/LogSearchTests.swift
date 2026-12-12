@@ -96,6 +96,46 @@ import Testing
         #expect(repeated == NSRange(location: 0, length: 3))
     }
 
+    @Test func expandingWhenTheJobAlsoAppendsOutput() throws {
+        let old = (1...200).map { i in
+            i == 10 || i == 150 ? "error: duplicate\n" : "line \(i)\n"
+        }.joined()
+        let new = "old context\nerror: duplicate\n" + old + "one new line\n"
+        var find = LogSearch("error:", in: old)
+        find.move()
+        let selected = try #require(find.current)
+        let retained = LogText.retained(selected, from: old, in: new, depthChanged: true)
+        let result = LogSearch("error:", in: new, retaining: retained)
+        #expect(result.position == 3)
+        #expect(result.current == (new as NSString).range(of: "error:", options: .backwards))
+    }
+
+    @Test(arguments: ["ANSI", "UTF8"])
+    func pollingAcrossAPartialSequence(kind: String) throws {
+        let prefix = Data("error: duplicate\ncontext\nerror: duplicate\nfinished\nprogress ".utf8)
+        let sequence = kind == "ANSI" ? Data("\u{1B}[31mred\u{1B}[0m\n".utf8) : Data("🔧\n".utf8)
+        let partial = prefix + sequence.prefix(kind == "ANSI" ? 3 : 2)
+        let old = LogText.displayed(String(decoding: partial, as: UTF8.self))
+        let new = LogText.displayed(String(decoding: prefix + sequence, as: UTF8.self))
+        var find = LogSearch("error:", in: old)
+        find.move()
+        let selected = try #require(find.current)
+        let retained = LogText.retained(selected, from: old, in: new)
+        let result = LogSearch("error:", in: new, retaining: retained)
+        #expect(result.position == 2)
+        let manual = NSRange(location: selected.location + 7, length: 9)
+        #expect(LogText.retained(manual, from: old, in: new) == manual)
+    }
+
+    @Test func completedEscapePreservesTheSurvivingLinesOnly() {
+        let old = "lost\nkeep\nprogress \u{1B}[3"
+        let new = "keep\nprogress done"
+        let keep = (old as NSString).range(of: "keep")
+        let escape = (old as NSString).range(of: "\u{1B}[3")
+        #expect(LogText.retained(keep, from: old, in: new) == NSRange(location: 0, length: 4))
+        #expect(LogText.retained(escape, from: old, in: new) == nil)
+    }
+
     @Test func denseMegabyteTailBoundsTheIndexWithoutMakingLaterMatchesUnreachable() {
         let large = String(repeating: "a", count: 1 << 20) + "warning: End"
         var search = LogSearch("a", in: large)
