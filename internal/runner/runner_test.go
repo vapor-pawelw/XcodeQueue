@@ -22,18 +22,22 @@ func TestFullLifecycle(t *testing.T) {
 			return []string{"Vendor/" + job.ID}, nil
 		}
 	})
-	h.proc.set(func(p *fakeProcess) {
-		p.behave = func(f *fakeHandle) {
-			now := time.Now().UTC()
-			f.output.Store(&now)
-			time.Sleep(20 * time.Millisecond)
-			f.exit(0)
-		}
-	})
+	h.proc.set(func(p *fakeProcess) { p.behave = waitForever })
 	h.enqueue("job-1", func(r *model.JobRequest) { r.Source.WorkingDir = "App/Sub" })
 	h.activate()
 
+	// A synced launch update may take longer than a short-lived fake child.
+	// Keep it running until the worker has recorded the observed output.
+	child := h.proc.handle(0)
+	output := time.Now().UTC()
+	child.output.Store(&output)
+	h.waitFor("job-1 output timestamp", func(s model.QueueSnapshot) bool {
+		j := findJob(s, "job-1")
+		return j != nil && j.LastOutputAt != nil && j.LastOutputAt.Equal(output)
+	})
+	child.exit(0)
 	job := h.waitTerminal("job-1")
+	h.waitWorkers() // Ref release follows the terminal state transaction.
 	if job.Outcome != model.OutcomeSucceeded || job.ExitCode == nil || *job.ExitCode != 0 {
 		t.Fatalf("unexpected outcome %+v", job)
 	}
@@ -59,7 +63,6 @@ func TestFullLifecycle(t *testing.T) {
 	if h.repo.pinned("job-1") || h.co.isStaged() {
 		t.Fatal("pin or staged checkout left behind")
 	}
-	h.waitWorkers()
 	if h.spawns.Load() != 1 {
 		t.Fatalf("spawned %d workers", h.spawns.Load())
 	}
