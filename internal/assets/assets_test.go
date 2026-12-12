@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -213,14 +214,20 @@ func TestRejectAttachedCheckout(t *testing.T) {
 func TestCancellationDuringMaterialization(t *testing.T) {
 	payload := bytes.Repeat([]byte("offline data\n"), 16384)
 	raw := pointerFor(payload)
-	request := stagedRepo(t, map[string][]byte{vendorPath: raw})
+	const missing = "Vendor/0-missing.bin"
+	request := stagedRepo(t, map[string][]byte{missing: pointerFor([]byte("missing")), vendorPath: raw})
+	bindAssetBuilder(t, &request, 0)
 	seedCache(t, request, "lfs", raw, payload)
 	dir := filepath.Join(request.Registration.Builder.Path, "Vendor")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ctx = duringCopy{Context: ctx, onWrite: cancel, dir: dir}
-	if _, err := (Materializer{}).Materialize(ctx, request); err != context.Canceled {
-		t.Fatalf("mid-copy cancellation returned %v", err)
+	diags, err := (Materializer{}).Materialize(ctx, request)
+	if err != context.Canceled || len(diags) != 1 || diags[0].Path != missing {
+		t.Fatalf("mid-copy cancellation returned %v, %v", diags, err)
+	}
+	if err := checkoutlock.VerifyIdle(t.Context(), request.Registration.Builder); err != nil {
+		t.Fatalf("lock after cancellation: %v", err)
 	}
 	assertFile(t, filepath.Join(dir, "asset.bin"), raw)
 	assertNoTemporaryFiles(t, dir)
@@ -318,7 +325,10 @@ func shellQuote(value string) string {
 
 func stagedRepo(t testing.TB, files map[string][]byte) ports.AssetRequest {
 	t.Helper()
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "no-global-config"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	repo, builder := filepath.Join(root, "repo"), filepath.Join(root, "builder")

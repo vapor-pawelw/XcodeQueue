@@ -9,13 +9,17 @@ import (
 	"os"
 	"path/filepath"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 )
 
 // RestorePointers converts verified cached payloads back to their commit's
-// pointers. The checkout owner must hold the lease and verify that paths are
-// unstaged modifications with unchanged index entries before calling this.
+// pointers. The checkout owner must hold the lease and mutation lock in ctx
+// and verify that paths are unstaged modifications with unchanged index entries.
 func RestorePointers(ctx context.Context, checkout model.Builder, commit string, paths []string) error {
+	if err := checkoutlock.CheckHeld(ctx, checkout); err != nil {
+		return err
+	}
 	builder, commonDir := checkout.Path, checkout.GitCommonDir
 	if err := verifyCheckout(ctx, builder, commonDir, commit); err != nil {
 		return err
@@ -28,7 +32,7 @@ func RestorePointers(ctx context.Context, checkout model.Builder, commit string,
 	if err != nil {
 		return err
 	}
-	root, err := openBuilderRoot(ctx, checkout)
+	root, err := openBuilderRoot(ctx, checkout, commit)
 	if err != nil {
 		return err
 	}
@@ -43,7 +47,7 @@ func RestorePointers(ctx context.Context, checkout model.Builder, commit string,
 	return nil
 }
 
-func restorePointer(ctx context.Context, root *os.Root, cachePath string, p pointer, buffer []byte) error {
+func restorePointer(ctx context.Context, root *builderRoot, cachePath string, p pointer, buffer []byte) error {
 	// Retain the working copy if it may be the only copy of this payload.
 	cache, _, err := openRegular(os.Lstat, os.Open, cachePath)
 	if err != nil {
@@ -54,7 +58,7 @@ func restorePointer(ctx context.Context, root *os.Root, cachePath string, p poin
 		return fmt.Errorf("verify cached LFS payload: %w", err)
 	}
 
-	dir, name, err := openAssetDir(root, p.path)
+	dir, name, err := root.openAssetDir(p.path)
 	if err != nil {
 		return err
 	}
@@ -72,6 +76,9 @@ func restorePointer(ctx context.Context, root *os.Root, cachePath string, p poin
 	}
 
 	tempName := ".xq-lfs-" + rand.Text()
+	if err := root.checkBinding(ctx); err != nil {
+		return err
+	}
 	temp, err := dir.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -94,7 +101,7 @@ func restorePointer(ctx context.Context, root *os.Root, cachePath string, p poin
 		before.Size() != latest.Size() || !before.ModTime().Equal(latest.ModTime()) {
 		return errors.New("working file changed during LFS verification")
 	}
-	if err := ctx.Err(); err != nil {
+	if err := root.checkBinding(ctx); err != nil {
 		return err
 	}
 	if err := dir.Rename(tempName, name); err != nil {

@@ -87,6 +87,7 @@ func benchmarkFixture(b *testing.B) (ports.AssetRequest, []string) {
 		files[fmt.Sprintf("Sources/group-%02d/file-%05d.txt", i%64, i)] = []byte(fmt.Sprintf("source file %d\n", i))
 	}
 	request := stagedRepo(b, files)
+	bindAssetBuilder(b, &request, 0)
 	objects := filepath.Join(request.Registration.Repository.GitCommonDir, "lfs", "objects")
 	for i := range names {
 		binary.LittleEndian.PutUint64(payload, uint64(i))

@@ -127,6 +127,22 @@ func Identity(ctx context.Context, builder model.Builder) model.FileIdentity {
 	return model.FileIdentity{}
 }
 
+// CheckHeld verifies that the caller still owns the registered lock and that
+// its path still names that file. A context can outlive Acquire's release.
+func CheckHeld(ctx context.Context, builder model.Builder) error {
+	if builder.MutationLock == "" && builder.Identity == (model.WorktreeIdentity{}) {
+		return nil
+	}
+	lock, ok := ctx.Value(mutationLockKey{}).(heldLock)
+	if !ok || lock.path != builder.MutationLock || lock.identity != builder.Identity.Lock {
+		return lockError(builder, errors.New("registered checkout lock is not held"))
+	}
+	if _, err := lock.file.Stat(); err != nil {
+		return lockError(builder, err)
+	}
+	return CheckIdentity(builder)
+}
+
 // VerifyIdle proves there is no surviving owner of the recorded lock.
 func VerifyIdle(ctx context.Context, builder model.Builder) error {
 	_, release, err := Acquire(ctx, builder)
