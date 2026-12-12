@@ -42,8 +42,8 @@ extension XQClient {
         return (status, worktree)
     }
 
-    /// Check the original logical path immediately before each job control.
-    /// Launch at the physical root even when the CLI predates --if-job.
+    /// Check the original logical path before each job or dispatch control.
+    /// Launch at the physical root, including for commands without a job token.
     func forControl(in worktree: SetupWorktree) throws -> XQClient {
         guard SetupWorktree(repository.path) == worktree else { throw XQError.worktreeChanged }
         return rooted(at: worktree)

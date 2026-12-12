@@ -48,7 +48,7 @@ private actor RepositorySwitchRunner: CommandRunning {
     // MARK: Active and paused
 
     @Test func activeQueueShowsRunningQueuedAndLogs() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try cli.setStatus("active")
         try cli.write("Compiling App\nTest Case started\n", as: "logs.txt")
         let model = cli.viewModel()
@@ -102,7 +102,7 @@ private actor RepositorySwitchRunner: CommandRunning {
     }
 
     @Test func pausedQueueIsSafeToEditAndOffersResume() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try cli.setStatus("paused")
         let model = cli.viewModel()
         await model.refresh()
@@ -114,7 +114,7 @@ private actor RepositorySwitchRunner: CommandRunning {
     }
 
     @Test func pauseSendsPlainPause() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try cli.setStatus("active")
         try cli.setStatus("paused", as: "after-pause.json")
         let model = cli.viewModel()
@@ -424,7 +424,7 @@ private actor RepositorySwitchRunner: CommandRunning {
     }
 
     @Test func controlFailureSurfacesAndKeepsState() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         try cli.setStatus("active")
         try cli.write("builder is busy\n", as: "fail-pause")
         let model = cli.viewModel()

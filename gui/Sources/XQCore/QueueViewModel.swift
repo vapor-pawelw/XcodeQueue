@@ -203,8 +203,9 @@ public final class QueueViewModel {
         }
     }
 
-    public var canPause: Bool { status.map { !$0.paused } ?? false }
-    public var canResume: Bool { status?.paused ?? false }
+    private var dispatchWorktree: SetupWorktree? { connectionError == nil ? snapshot?.controlWorktree : nil }
+    public var canPause: Bool { dispatchWorktree != nil && status?.paused == false }
+    public var canResume: Bool { dispatchWorktree != nil && status?.paused == true }
     public var canAbortAndPause: Bool {
         guard let job = abortTarget, job.phase != .queued else { return false }
         return canCancel(job)
@@ -513,8 +514,42 @@ public final class QueueViewModel {
         try await client.forControl(in: worktree).cancelIfQueued(admission.id, ifJob: admission.token)
     }
 
-    public func pause() async { await perform { try await $0.pause() } }
-    public func resume() async { await perform { try await $0.resume() } }
+    /// Settings can change away and back. Within one generation, a poll
+    /// can also discover another checkout or lose the connection.
+    struct DispatchTarget: Equatable {
+        let generation: Int
+        let session: UUID
+        let worktree: SetupWorktree?
+    }
+
+    var dispatchTarget: DispatchTarget {
+        DispatchTarget(generation: settingsGeneration, session: cancellationSession, worktree: dispatchWorktree)
+    }
+
+    public func pause() async { await setPaused(true, for: dispatchTarget) }
+    public func resume() async { await setPaused(false, for: dispatchTarget) }
+
+    func setPaused(_ paused: Bool, for target: DispatchTarget) async {
+        guard canSwitchRepository, connectionError == nil else { return }
+        guard target == dispatchTarget else {
+            clearActionError()
+            actionError = target.generation == settingsGeneration && target.worktree != dispatchWorktree
+                ? XQError.worktreeChanged.errorDescription
+                : "The queue selection or connection changed. Review the current queue and try again."
+            return
+        }
+        guard let worktree = target.worktree else {
+            clearActionError()
+            actionError = "Couldn’t verify the Git worktree. Check the repository in Settings and refresh the queue."
+            return
+        }
+        guard let status, status.paused != paused else { return }
+        await perform { client in
+            let client = try client.forControl(in: worktree)
+            if paused { try await client.pause() }
+            else { try await client.resume() }
+        }
+    }
 
     public func requestAbortAndPause() {
         guard let job = abortTarget, let status, canAbortAndPause,

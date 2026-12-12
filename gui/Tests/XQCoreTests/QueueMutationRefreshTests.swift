@@ -178,7 +178,7 @@ private actor MutationRunner: CommandRunning {
     }
 
     @Test func concurrentRefreshesWaitForOnePostPauseStatusWithoutChangingSettings() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         let runner = try MutationRunner(cli, paused: false)
         let model = QueueViewModel(settings: cli.settings, runner: { runner })
         await model.poll()
@@ -244,7 +244,7 @@ private actor MutationRunner: CommandRunning {
 
     @Test(arguments: [true, false])
     func lateSuccessCannotUndoAFailedPostCommandStatus(refuse: Bool) async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         let runner = try MutationRunner(cli, refuse: refuse, disconnect: true)
         let model = QueueViewModel(settings: cli.settings, runner: { runner })
         await model.poll()
@@ -268,7 +268,7 @@ private actor MutationRunner: CommandRunning {
     }
 
     @Test func delayedLogCannotReplaceNewOutputForTheSameJobAfterResume() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         let runner = try MutationRunner(cli, heldLogs: 1)
         let model = QueueViewModel(settings: cli.settings, runner: { runner })
         model.selectedJobID = "job-1"
@@ -286,7 +286,7 @@ private actor MutationRunner: CommandRunning {
     }
 
     @Test func repeatedSelectionChangesCannotStarveStatusOrResume() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         let runner = try MutationRunner(cli, heldLogs: 5)
         let model = QueueViewModel(settings: cli.settings, runner: { runner })
         model.selectedJobID = "job-1"
@@ -315,7 +315,7 @@ private actor MutationRunner: CommandRunning {
     }
 
     @Test func supersededAutomaticPollCannotHoldTheSchedulerAfterResume() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
         let runner = try MutationRunner(cli)
         let model = QueueViewModel(settings: cli.settings, runner: { runner })
         model.pollInterval = .milliseconds(20)
@@ -375,9 +375,11 @@ private actor MutationRunner: CommandRunning {
 
     @Test(arguments: [false, true])
     func linkedWorktreeNeedsStatusAfterTheOriginalResume(disconnect: Bool) async throws {
-        let main = try FakeCLI(); defer { main.cleanUp() }
+        let main = try FakeCLI.controlQueue(); defer { main.cleanUp() }
         let linked = main.directory.appendingPathComponent("linked worktree", isDirectory: true)
         try FileManager.default.createDirectory(at: linked, withIntermediateDirectories: true)
+        try "gitdir: ../repo dir/.git/worktrees/linked".write(to: linked.appendingPathComponent(".git"),
+                                                              atomically: true, encoding: .utf8)
         let linkedSettings = GUISettings(cliPath: main.executable.path, repositoryPath: linked.path)
         let runner = try MutationRunner(main, disconnect: disconnect, sharedQueue: true)
         let model = QueueViewModel(settings: main.settings, runner: { runner })
@@ -412,8 +414,8 @@ private actor MutationRunner: CommandRunning {
 
     @Test(arguments: [false, true])
     func switchingDuringACommandRechecksOnlyTheCurrentSettings(returnToOriginal: Bool) async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
-        let other = try FakeCLI(); defer { other.cleanUp() }
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
+        let other = try FakeCLI.controlQueue(); defer { other.cleanUp() }
         let runner = try MutationRunner(cli, refuse: true)
         let model = QueueViewModel(settings: cli.settings, runner: { runner })
         await model.poll()

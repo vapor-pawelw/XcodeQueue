@@ -321,8 +321,9 @@ private struct PrivateHomeRunner: CommandRunning {
 
     @Test(arguments: [true, false])
     func delayedDispatchControlCannotRunInAnotherProject(resuming: Bool) async throws {
-        let box = try RepositorySandbox(); defer { box.cleanUp() }
+        let box = try RepositorySandbox(controllable: true); defer { box.cleanUp() }
         let second = try box.folder("Second project")
+        _ = try box.folder("Second project/.git")
         let runner = try ActionProbe(status: box.cli.fixture(resuming ? "paused" : "active"))
         let model = QueueViewModel(settings: box.cli.settings, runner: { runner })
         await model.refresh()
@@ -367,7 +368,7 @@ private struct PrivateHomeRunner: CommandRunning {
     }
 
     @Test func switchingCannotInterruptAnActionInFlight() async throws {
-        let box = try RepositorySandbox(); defer { box.cleanUp() }
+        let box = try RepositorySandbox(controllable: true); defer { box.cleanUp() }
         let other = try box.folder("Another project")
         let runner = try ActionProbe(status: box.cli.fixture("idle"))
         let model = QueueViewModel(settings: box.cli.settings, runner: { runner })

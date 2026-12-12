@@ -92,25 +92,18 @@ extension QueueViewModel {
 @MainActor
 public struct QueueDispatchControls {
     private let model: QueueViewModel
-    private let target: GUISettings
+    private let target: QueueViewModel.DispatchTarget
 
     public init(_ model: QueueViewModel) {
         self.model = model
-        target = model.settings
+        target = model.dispatchTarget
     }
 
-    public var isCurrent: Bool { model.settings == target }
+    public var isCurrent: Bool { model.dispatchTarget == target }
     private var canAct: Bool { isCurrent && model.canSwitchRepository && model.connectionError == nil }
 
-    public func pause() async {
-        guard canAct, model.canPause else { return }
-        await model.pause()
-    }
-
-    public func resume() async {
-        guard canAct, model.canResume else { return }
-        await model.resume()
-    }
+    public func pause() async { await model.setPaused(true, for: target) }
+    public func resume() async { await model.setPaused(false, for: target) }
 
     public func requestAbortAndPause() {
         guard canAct else { return }
