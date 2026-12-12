@@ -211,54 +211,54 @@ func (r *Repository) setupLocked(ctx context.Context, reg model.Registration) er
 	return err
 }
 
-func createBuilder(ctx context.Context, record registrationRecord) error {
+func createBuilder(ctx context.Context, record registrationRecord) (os.FileInfo, error) {
 	return createBuilderAt(ctx, record.Registration.Repository, record.Registration.Builder.Path, true, func() error {
 		record.Pending = true
 		return writeRegistration(record)
 	})
 }
 
-func createBuilderAt(ctx context.Context, repo model.Repository, path string, checkout bool, recordIntent func() error) error {
+func createBuilderAt(ctx context.Context, repo model.Repository, path string, checkout bool, recordIntent func() error) (os.FileInfo, error) {
 	if within(path, repo.StateDir) || within(repo.StateDir, path) {
-		return errors.New("builder and state directories must be separate")
+		return nil, errors.New("builder and state directories must be separate")
 	}
 	if _, err := os.Lstat(path); err == nil {
-		return fmt.Errorf("dedicated builder path %q already exists; inspect it before retrying setup", path)
+		return nil, fmt.Errorf("dedicated builder path %q already exists; inspect it before retrying setup", path)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return nil, err
 	}
 	if err := ensureOutsideCheckout(ctx, path); err != nil {
-		return err
+		return nil, err
 	}
 	trees, err := listWorktrees(ctx, repo.GitCommonDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, tree := range trees {
 		treePath, err := resolvePath(tree.path)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if treePath == path {
-			return fmt.Errorf("Git already lists a worktree at %q; inspect git worktree list before retrying setup", path)
+			return nil, fmt.Errorf("Git already lists a worktree at %q; inspect git worktree list before retrying setup", path)
 		}
 	}
 	commit, err := git(ctx, repo.GitCommonDir, repo.GitCommonDir, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return fmt.Errorf("resolve the repository's HEAD before creating a builder: %w", err)
+		return nil, fmt.Errorf("resolve the repository's HEAD before creating a builder: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
+		return nil, err
 	}
 	if err := recordIntent(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.Mkdir(path, 0700); err != nil {
-		return err
+		return nil, err
 	}
 	created, err := os.Lstat(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	args := []string{"worktree", "add", "--detach"}
 	if !checkout {
@@ -267,16 +267,16 @@ func createBuilderAt(ctx context.Context, repo model.Repository, path string, ch
 	args = append(args, "--", path, gitLine(commit))
 	_, err = git(context.WithoutCancel(ctx), repo.GitCommonDir, repo.GitCommonDir, builderGitArgs(args...)...)
 	if err != nil {
-		return fmt.Errorf("create dedicated worktree: %w", err)
+		return nil, fmt.Errorf("create dedicated worktree: %w", err)
 	}
 	current, err := os.Lstat(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !current.IsDir() || !os.SameFile(created, current) {
-		return fmt.Errorf("worktree identity changed at %q during creation", path)
+		return nil, fmt.Errorf("worktree identity changed at %q during creation", path)
 	}
-	return nil
+	return created, nil
 }
 
 // Disable only the LFS filter and checkout hooks. The asset phase

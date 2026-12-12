@@ -153,7 +153,7 @@ func (r *run) execute() (bool, error) {
 		}
 	}
 	r.checkoutTime = time.Since(started)
-	if w.slot == 0 && errors.Is(err, checkoutlock.ErrUnverified) {
+	if w.slot == 0 && completedLockFailure(err) {
 		// Keep the failed preflight as evidence even if cancellation won
 		// and the lock has since become available.
 		return false, r.blockSingleCheckout(err)
@@ -329,6 +329,13 @@ func (r *run) launch() end {
 		e.process.Activity = model.ActivityStopped
 		return e
 	}
+	// Recording launch intent and reading cancellation can wait on the
+	// state lock. Recheck ownership after that wait, just before Start.
+	if err := w.verifySlotBinding(r.ctx); err != nil {
+		e := slotBindingFailed(err)
+		e.process.Activity = model.ActivityStopped
+		return e
+	}
 	res, err := w.deps().Process.Start(r.ctx, spec)
 	h := res.Handle
 	if h == nil {
@@ -500,8 +507,8 @@ func (r *run) blockSingleCheckout(err error) error {
 func (r *run) requeue(diag model.Diagnostic) error {
 	// Cancellation can also precede preflight entirely. Never publish a
 	// verified single builder while Git may still be mutating it.
-	if b := r.builder(); r.w.slot == 0 && b.MutationLock != "" {
-		if err := checkoutlock.VerifyIdle(context.WithoutCancel(r.ctx), b); err != nil {
+	if r.w.slot == 0 && r.builder().MutationLock != "" {
+		if err := r.recheckCheckoutLock(); err != nil {
 			return r.blockSingleCheckout(err)
 		}
 	}
@@ -511,17 +518,27 @@ func (r *run) requeue(diag model.Diagnostic) error {
 	return nil
 }
 
+// A cancelled lock wait says nothing about whether the owner has exited.
+// Only an independent failure must survive a later successful probe.
+func completedLockFailure(err error) bool {
+	return errors.Is(err, checkoutlock.ErrUnverified) &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
+func (r *run) recheckCheckoutLock() error {
+	ctx, cancel := r.w.durable(r.ctx)
+	defer cancel()
+	return checkoutlock.VerifyIdle(ctx, r.builder())
+}
+
 // Requeue marks a slot verified. Cancellation can interrupt either preflight
 // lock check while Git is still alive, or arrive before the first check.
 // Preserve independent lock failures and retry interrupted checks with a
 // fresh, bounded context. Quarantine honors the job's cancellation too.
 func (r *run) cancelBeforeStaging(checkErr error) error {
 	if r.w.slot != 0 {
-		interrupted := errors.Is(checkErr, context.Canceled) || errors.Is(checkErr, context.DeadlineExceeded)
-		if interrupted || !errors.Is(checkErr, checkoutlock.ErrUnverified) {
-			ctx, cancel := r.w.durable(r.ctx)
-			checkErr = checkoutlock.VerifyIdle(ctx, r.builder())
-			cancel()
+		if !completedLockFailure(checkErr) {
+			checkErr = r.recheckCheckoutLock()
 		}
 		if checkErr != nil {
 			return r.w.quarantine(r.ctx, r.token, r.job.ID, checkErr)

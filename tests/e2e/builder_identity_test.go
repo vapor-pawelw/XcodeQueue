@@ -300,6 +300,16 @@ func TestSingleBuilderHoldsOrphanGitLock(t *testing.T) {
 }
 
 func TestSingleBuilderCancellationCannotClearBusyLock(t *testing.T) {
+	f, id := cancelSingleBuilderWithBusyLock(t)
+	f.ok(f.task, "recover")
+	f.waitRefReleased(id)
+	if !f.status().ReadyToEdit {
+		t.Fatal("idle checkout not verified after the lock was released")
+	}
+}
+
+func cancelSingleBuilderWithBusyLock(t *testing.T) (*fixture, string) {
+	t.Helper()
 	f := newFixture(t)
 	f.initQueue(f.repo)
 	f.hold("claimed")
@@ -323,9 +333,5 @@ func TestSingleBuilderCancellationCannotClearBusyLock(t *testing.T) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
-	f.ok(f.task, "recover")
-	f.waitRefReleased(id)
-	if !f.status().ReadyToEdit {
-		t.Fatal("idle checkout not verified after the lock was released")
-	}
+	return f, id
 }

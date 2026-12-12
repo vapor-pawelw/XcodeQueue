@@ -213,7 +213,13 @@ func (w *worker) verifyIdleCheckout(ctx context.Context) error {
 	if err := checkoutlock.VerifyIdle(ctx, builder); err != nil {
 		return err
 	}
-	return w.verifyCheckout(ctx, builder)
+	if err := w.verifyCheckout(ctx, builder); err != nil {
+		return err
+	}
+	// Preflight can spend time reading a diff after checking identity.
+	// Reacquire the registered lock and verify the checkout before clearing
+	// the block and releasing its pin.
+	return w.verifySlotBinding(ctx)
 }
 
 func (w *worker) verifyCheckout(ctx context.Context, builder model.Builder) error {

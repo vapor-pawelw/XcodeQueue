@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"xcodequeue/internal/checkoutlock"
+	"xcodequeue/internal/fileid"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 	"xcodequeue/internal/worktreeid"
@@ -127,10 +128,14 @@ func (record registrationRecord) bind(ctx context.Context, create bool) (model.B
 		return model.Builder{}, err
 	}
 	defer release()
+	var initial os.FileInfo
 	if create && b.Mode == model.BuilderDedicated {
-		if err := createBuilder(ctx, record); err != nil {
-			return model.Builder{}, err
-		}
+		initial, err = createBuilder(ctx, record)
+	} else {
+		initial, err = os.Lstat(b.Path)
+	}
+	if err != nil {
+		return model.Builder{}, err
 	}
 	gitDir, err := builderGitDir(ctx, reg)
 	if err != nil {
@@ -145,9 +150,25 @@ func (record registrationRecord) bind(ctx context.Context, create bool) (model.B
 	if err != nil {
 		return model.Builder{}, err
 	}
+	if err := verifyBoundRoot(b.Path, initial, b.Identity); err != nil {
+		return model.Builder{}, err
+	}
 	record.Identity = &b.Identity
 	if err := record.verify(ctx); err != nil {
 		return model.Builder{}, err
 	}
 	return b, writeRegistration(record)
+}
+
+// Git discovery can outlast the directory at the builder path. Only bind
+// the root we created or observed at the start of enrollment.
+func verifyBoundRoot(path string, initial os.FileInfo, identity model.WorktreeIdentity) error {
+	root, err := fileid.Of(initial)
+	if err != nil {
+		return err
+	}
+	if root != identity.Root {
+		return fmt.Errorf("worktree identity changed at %q during registration", path)
+	}
+	return nil
 }
