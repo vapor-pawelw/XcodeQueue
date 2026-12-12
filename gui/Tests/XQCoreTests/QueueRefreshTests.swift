@@ -102,7 +102,11 @@ private actor DelayedReadRunner: CommandRunning {
         model.pollInterval = .milliseconds(25)
         model.startPolling()
         defer { model.stopPolling() }
-        for _ in 0..<200 where cli.calls().filter({ $0.first == "status" }).count < 3 {
+        // The helper records its argv before returning stdout. Polling is
+        // independent of log completion, especially on a busy test machine.
+        let deadline = ContinuousClock.now + .seconds(15)
+        while ContinuousClock.now < deadline {
+            if model.logText == "final", cli.calls().filter({ $0.first == "status" }).count >= 3 { break }
             try await Task.sleep(for: .milliseconds(25))
         }
         #expect(cli.calls().filter { $0.first == "status" }.count >= 3)

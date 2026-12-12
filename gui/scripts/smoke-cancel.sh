@@ -81,7 +81,13 @@ echo content > file
 git add file
 git -c user.name=smoke -c user.email=smoke@example.invalid commit -q -m file
 "$xq_bin" init >/dev/null
-job=$("$xq_bin" run -- sh -c 'i=0; while :; do echo "line $i"; i=$((i+1)); sleep 0.05; done')
+# Start with a full tail so the scroll test does not depend on window
+# height or on the number of shell sleeps completed before the first poll.
+job=$("$xq_bin" run -- sh -c '
+  i=0
+  while [ "$i" -lt 250 ]; do echo "line $i"; i=$((i+1)); done
+  while :; do echo "line $i"; i=$((i+1)); sleep 0.05; done
+')
 echo "job: $job"
 
 status_json() { "$xq_bin" status --json; }
@@ -131,12 +137,19 @@ copied=$(board_text)
 "$xq_bin" status "$copied" --json | grep -q "\"id\":\"$job\"" || fail "copied reference does not resolve"
 echo "ok: copied $job resolves through xq (private pasteboard, user clipboard untouched)"
 
-# Log follows the newest lines on open (scroll bar value 1.0 means bottom).
+# Wait for the first scrollable sample and the initial AppKit layout.
 at_bottom() {
   control job-output vscroll | awk '$0 ~ /^[0-9.]+$/ && $0 > 0.98 { bottom = 1 } END { exit !bottom }'
 }
-sleep 3
-at_bottom || fail "log did not open at its latest lines"
+wait_for_bottom() {
+  attempts=0
+  until at_bottom; do
+    attempts=$((attempts+1))
+    [ "$attempts" -le 40 ] || fail "$1 (scroll position: $(control job-output vscroll))"
+    sleep 0.25
+  done
+}
+wait_for_bottom "log did not open at its latest lines"
 echo "ok: log opens scrolled to the latest lines"
 
 open_dialog() {
@@ -160,8 +173,7 @@ sleep 5
 if at_bottom; then fail "scrollback was reset to the bottom by a refresh"; fi
 echo "ok: scrolling up is preserved while output grows"
 [ "$(control jump-to-latest click)" = ok ] || fail "Jump to Latest did not appear for scrollback"
-sleep 0.5
-at_bottom || fail "Jump to Latest did not go to the log's latest lines"
+wait_for_bottom "Jump to Latest did not go to the log's latest lines"
 echo "ok: Jump to Latest returns to live output"
 
 # 3. Cancel Job and confirm.
