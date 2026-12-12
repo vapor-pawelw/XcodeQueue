@@ -12,6 +12,7 @@ public enum XQCommand: Equatable, Sendable {
     case pause(abort: Bool)
     case pauseIfActive(String, ifJob: String? = nil)
     case resume
+    case setPaused(Bool, ifQueue: String)
     case cleanPreview
     case cleanApply(ifPreview: String)
 
@@ -27,6 +28,7 @@ public enum XQCommand: Equatable, Sendable {
         case .pause(let abort): abort ? ["pause", "--abort"] : ["pause"]
         case .pauseIfActive(let id, let token): ["pause", "--abort", "--if-active", id] + Self.jobGuard(token)
         case .resume: ["resume"]
+        case .setPaused(let paused, let token): [paused ? "pause" : "resume", "--if-queue", token]
         case .cleanPreview: ["clean", "--json"]
         case .cleanApply(let token): ["clean", "--apply", "--if-preview", token, "--json"]
         }
@@ -135,6 +137,9 @@ public struct XQClient: Sendable {
     private func decodeQueue(_ result: CommandResult, limited: Bool) throws -> QueueStatus {
         let response: StatusResponse<QueueStatus> = try decode(result, command: "status")
         let status = response.value
+        if let token = status.queueToken, !CleanReport.usableToken(token) {
+            throw XQError.malformedOutput(command: "status", detail: "invalid queue control token")
+        }
         // A compatibility field must never hide an active job just because
         // a second, empty list is present in the same response.
         if let one = status.activeJobId, let many = status.activeJobIds, many != [one] {

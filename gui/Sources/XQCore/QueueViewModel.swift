@@ -59,6 +59,9 @@ public final class QueueViewModel {
     public private(set) var lastSuccessfulRefresh: Date?
     public var isRefreshing: Bool { refreshTask != nil }
     public var actionInFlight: Bool { mutation != nil }
+    // A final status read still blocks repeat actions in this window. It can
+    // be discarded when switching repositories once the command has exited.
+    var executingCommand: Bool { mutation?.readingResult == false }
     public private(set) var actionError: String?
     private var failedQueuedCancel: JobAdmission?
     // A failed poll invalidates buttons and confirmations. Only a change of
@@ -205,8 +208,8 @@ public final class QueueViewModel {
     }
 
     private var dispatchWorktree: SetupWorktree? { connectionError == nil ? snapshot?.controlWorktree : nil }
-    public var canPause: Bool { dispatchWorktree != nil && status?.paused == false }
-    public var canResume: Bool { dispatchWorktree != nil && status?.paused == true }
+    public var canPause: Bool { !actionInFlight && dispatchWorktree != nil && status?.paused == false }
+    public var canResume: Bool { !actionInFlight && dispatchWorktree != nil && status?.paused == true }
     public var canAbortAndPause: Bool {
         guard let job = abortTarget, job.phase != .queued else { return false }
         return canCancel(job)
@@ -527,17 +530,19 @@ public final class QueueViewModel {
         let generation: Int
         let session: UUID
         let worktree: SetupWorktree?
+        let queueToken: String?
     }
 
     var dispatchTarget: DispatchTarget {
-        DispatchTarget(generation: settingsGeneration, session: cancellationSession, worktree: dispatchWorktree)
+        DispatchTarget(generation: settingsGeneration, session: cancellationSession,
+                       worktree: dispatchWorktree, queueToken: status?.queueToken)
     }
 
     public func pause() async { await setPaused(true, for: dispatchTarget) }
     public func resume() async { await setPaused(false, for: dispatchTarget) }
 
     func setPaused(_ paused: Bool, for target: DispatchTarget) async {
-        guard canSwitchRepository, connectionError == nil else { return }
+        guard canSwitchRepository, !actionInFlight, connectionError == nil else { return }
         guard target == dispatchTarget else {
             clearActionError()
             actionError = target.generation == settingsGeneration && target.worktree != dispatchWorktree
@@ -553,8 +558,14 @@ public final class QueueViewModel {
         guard let status, status.paused != paused else { return }
         await perform { client in
             let client = try client.forControl(in: worktree)
-            if paused { try await client.pause() }
-            else { try await client.resume() }
+            if let token = target.queueToken {
+                // Refusal must not fall through to an unguarded retry.
+                _ = try await client.execute(.setPaused(paused, ifQueue: token))
+            } else if paused {
+                try await client.pause()
+            } else {
+                try await client.resume()
+            }
         }
     }
 

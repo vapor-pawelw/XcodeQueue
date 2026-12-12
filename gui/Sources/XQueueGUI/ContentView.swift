@@ -253,11 +253,12 @@ struct ControlsToolbar: ToolbarContent {
             if let snapshot = model.snapshot {
                 let dispatch = QueueDispatchControls(model)
                 if recovery == nil {
-                    if model.canResume {
+                    if snapshot.status.paused {
                         Button { Task { await dispatch.resume() } } label: {
                             Label("Resume", systemImage: "play.fill").labelStyle(.titleAndIcon)
                         }
                             .accessibilityIdentifier("queue-resume")
+                            .disabled(!model.canResume)
                             .help("Resume dispatching queued jobs")
                     } else {
                         Button { Task { await dispatch.pause() } } label: {
@@ -272,6 +273,7 @@ struct ControlsToolbar: ToolbarContent {
                             Label("Cancel and Pause…", systemImage: "stop.circle").labelStyle(.titleAndIcon)
                         }
                         .accessibilityIdentifier("queue-cancel-and-pause")
+                        .disabled(model.actionInFlight)
                         .help("Cancel the active job and pause so you can edit the main worktree")
                     }
                 }
@@ -286,6 +288,7 @@ struct ControlsToolbar: ToolbarContent {
                     if recovery == nil {
                         if !model.isMainWorktree && model.canAbortAndPause {
                             Button("Cancel and Pause…", action: dispatch.requestAbortAndPause)
+                                .disabled(model.actionInFlight)
                         }
                         if model.isDedicated {
                             Button(model.isPool ? "Clean Builders…" : "Clean Builder…") { Task { await model.previewCleanup() } }

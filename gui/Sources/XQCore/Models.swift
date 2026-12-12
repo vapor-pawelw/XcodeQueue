@@ -243,6 +243,8 @@ public struct QueueStatus: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var guardedAbort: Bool?
     public var guardedCancel: Bool?
+    /// Supplied only by CLIs that check pause and resume inside the queue transaction.
+    public var queueToken: String?
     public var paused: Bool
     public var builder: BuilderStatus
     public var readyToEdit: Bool

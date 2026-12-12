@@ -320,6 +320,26 @@ private struct PrivateHomeRunner: CommandRunning {
     }
 
     @Test(arguments: [true, false])
+    func pauseAndResumeSendTheDisplayedQueueToken(paused: Bool) async throws {
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
+        let token = String(repeating: "a", count: 64)
+        try cli.setStatus(paused ? "paused" : "active") { $0["queue_token"] = token }
+        let model = cli.viewModel()
+        await model.refresh()
+        let stale = QueueDispatchControls(model)
+        try cli.setStatus(paused ? "paused" : "active") { $0["queue_token"] = String(repeating: "b", count: 64) }
+        await model.refresh()
+        #expect(!stale.isCurrent)
+        if paused { await stale.resume() } else { await stale.pause() }
+        let command = paused ? "resume" : "pause"
+        #expect(!cli.calls().contains { $0.first == command })
+        try cli.write("the queue changed", as: "fail-" + command)
+        if paused { await model.resume() } else { await model.pause() }
+        #expect(cli.calls().filter { $0.first == command } == [[command, "--if-queue", String(repeating: "b", count: 64)]])
+        #expect(model.actionError?.contains("the queue changed") == true)
+    }
+
+    @Test(arguments: [true, false])
     func delayedDispatchControlCannotRunInAnotherProject(resuming: Bool) async throws {
         let box = try RepositorySandbox(controllable: true); defer { box.cleanUp() }
         let second = try box.folder("Second project")

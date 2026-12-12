@@ -74,7 +74,7 @@ extension QueueViewModel {
     /// A running build belongs to xq and can be left alone. A queue control
     /// or confirmation belongs to the window and must finish in its context.
     public var canSwitchRepository: Bool {
-        cleanup == .idle && pendingConfirmation == nil && !actionInFlight
+        cleanup == .idle && pendingConfirmation == nil && !executingCommand
     }
 
     public func openRepository(at path: String, defaults: UserDefaults = .standard) throws {

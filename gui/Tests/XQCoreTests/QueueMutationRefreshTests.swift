@@ -354,7 +354,11 @@ private actor MutationRunner: CommandRunning {
         await runner.release(.command)
         let resume = Task { await model.resume() }
         try await runner.waitFor(.freshRead)
-        model.updateSettings(other.settings)
+        #expect(model.canSwitchRepository && !model.canResume && !model.canPause)
+        let suite = "xq-switch-after-command-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try model.openRepository(at: other.repository.path, defaults: defaults)
         await model.poll()
         #expect(model.snapshot?.worktreePath == other.repository.path)
         #expect(!model.actionInFlight && model.editSafety == .safeToEdit)
