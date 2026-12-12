@@ -132,12 +132,12 @@ func (r *run) execute() (bool, error) {
 	w := r.w
 	r.checkpoint(r.ctx, CheckpointClaimed)
 	if r.stopped() {
-		return false, r.requeue(r.cancelDiag())
+		return false, r.cancelBeforeStaging(nil)
 	}
 	if w.slot != 0 {
 		if err := w.prepareSlotOutput(); err != nil {
 			if r.cancelled() {
-				return false, r.requeue(r.cancelDiag())
+				return false, r.cancelBeforeStaging(err)
 			}
 			return false, w.quarantine(r.ctx, r.token, r.job.ID, err)
 		}
@@ -154,7 +154,7 @@ func (r *run) execute() (bool, error) {
 	}
 	r.checkoutTime = time.Since(started)
 	if r.cancelled() {
-		return false, r.requeue(r.cancelDiag())
+		return false, r.cancelBeforeStaging(err)
 	}
 	if err != nil {
 		if errors.Is(err, ports.ErrSnapshotSourceBuilder) {
@@ -181,10 +181,11 @@ func (r *run) execute() (bool, error) {
 		if errors.Is(err, checkoutlock.ErrUnverified) {
 			return false, w.quarantine(r.ctx, r.token, r.job.ID, err)
 		}
-		if slotErr := w.verifyIdleCheckout(r.ctx); slotErr != nil {
-			if r.cancelled() {
-				return false, r.requeue(r.cancelDiag())
-			}
+		slotErr := w.verifyIdleCheckout(r.ctx)
+		if r.cancelled() {
+			return false, r.cancelBeforeStaging(slotErr)
+		}
+		if slotErr != nil {
 			return false, w.quarantine(r.ctx, r.token, r.job.ID, slotErr)
 		}
 		return false, r.finish(end{outcome: model.OutcomeFailed, diag: &diag})
@@ -487,6 +488,25 @@ func (r *run) requeue(diag model.Diagnostic) error {
 		return fmt.Errorf("requeue job %s: %w", r.job.ID, err)
 	}
 	return nil
+}
+
+// Requeue marks a slot verified. Cancellation can interrupt either preflight
+// lock check while Git is still alive, or arrive before the first check.
+// Preserve independent lock failures and retry interrupted checks with a
+// fresh, bounded context. Quarantine honors the job's cancellation too.
+func (r *run) cancelBeforeStaging(checkErr error) error {
+	if r.w.slot != 0 {
+		interrupted := errors.Is(checkErr, context.Canceled) || errors.Is(checkErr, context.DeadlineExceeded)
+		if interrupted || !errors.Is(checkErr, checkoutlock.ErrUnverified) {
+			ctx, cancel := r.w.durable(r.ctx)
+			checkErr = checkoutlock.VerifyIdle(ctx, r.builder())
+			cancel()
+		}
+		if checkErr != nil {
+			return r.w.quarantine(r.ctx, r.token, r.job.ID, checkErr)
+		}
+	}
+	return r.requeue(r.cancelDiag())
 }
 
 // record journals the current evidence with an update.
