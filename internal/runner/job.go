@@ -267,34 +267,38 @@ func (r *run) materialize(payloads map[string]model.LFSPayload) (end, bool) {
 			if r.stopped() {
 				return r.cancelEnd(), false
 			}
-			return end{outcome: model.OutcomeFailed, staged: true, diag: &model.Diagnostic{
+			detail := err.Error()
+			return r.assetFailure(end{outcome: model.OutcomeFailed, staged: true, diag: &model.Diagnostic{
 				Code:    "asset_config_invalid",
-				Message: fmt.Sprintf("Could not read the required LFS path configuration: %v.", err),
-			}}, false
+				Message: fmt.Sprintf("Could not read the required LFS path configuration: %s.", detail),
+			}}, detail), false
 		}
 	}
 	diags, err := w.deps().Assets.Materialize(r.ctx, ports.AssetRequest{
 		Registration: w.jobRegistration(), Commit: r.commit(), RequiredPaths: paths, Materialized: payloads,
 	})
-	switch {
-	case err == nil:
+	if err == nil {
 		return end{}, true
+	}
+	detail := err.Error()
+	e := end{outcome: model.OutcomeFailed, staged: true}
+	switch {
 	case r.stopped():
-		e := r.cancelEnd()
-		e.assets = diags
-		return e, false
+		e = r.cancelEnd()
 	case errors.Is(err, ports.ErrAssetsMissing):
-		return end{outcome: model.OutcomeFailed, staged: true, assets: diags, diag: &model.Diagnostic{
+		e.diag = &model.Diagnostic{
 			Code:    "assets_missing",
 			Message: "Required LFS objects are missing from the local cache, so the command was not launched.",
 			Hint:    "Fetch the listed objects with git lfs fetch, then resubmit the job.",
-		}}, false
+		}
 	default:
-		return end{outcome: model.OutcomeFailed, staged: true, assets: diags, diag: &model.Diagnostic{
+		e.diag = &model.Diagnostic{
 			Code:    "asset_check_failed",
-			Message: fmt.Sprintf("The LFS asset check failed, so the command was not launched: %v.", err),
-		}}, false
+			Message: fmt.Sprintf("The LFS asset check failed, so the command was not launched: %s.", detail),
+		}
 	}
+	e.assets = diags
+	return r.assetFailure(e, detail), false
 }
 
 func (r *run) launch() end {

@@ -57,9 +57,31 @@ func toQueueStatus(snapshot model.QueueSnapshot, now time.Time) model.QueueStatu
 	}
 	// The store returns snapshots in ascending admission sequence.
 	for _, job := range snapshot.Jobs {
-		status.Jobs = append(status.Jobs, toJobStatus(job, now))
+		status.Jobs = append(status.Jobs, queueJobPreview(toJobStatus(job, now)))
 	}
 	return status
+}
+
+// Bound both forms of legacy LFS error in aggregate status. Individual
+// reports and the original snapshot retain the full message and records.
+func queueJobPreview(entry model.JobStatus) model.JobStatus {
+	const maxMessage = 4096 // Leave room for new workers' inline report notices.
+	if entry.Diagnostic == nil && len(entry.AssetDiagnostics) == 0 {
+		return entry
+	}
+	sample, notice := model.AssetDiagnosticPreview(entry.AssetDiagnostics)
+	d := model.Diagnostic{Code: "asset_diagnostics"}
+	if entry.Diagnostic != nil {
+		d = *entry.Diagnostic
+	}
+	isAsset := strings.HasPrefix(d.Code, "asset_") || d.Code == "assets_missing"
+	if notice == "" && (!isAsset || len(d.Message) <= maxMessage) {
+		return entry
+	}
+	d.Message = strings.TrimSpace(model.AssetMessagePreview(d.Message, maxMessage) + " " + notice)
+	d.Hint = strings.TrimSpace(d.Hint + " Run xq status " + entry.ID + " --json for all recorded asset diagnostics.")
+	entry.Diagnostic, entry.AssetDiagnostics = &d, sample
+	return entry
 }
 
 func toBuilderStatus(snapshot model.QueueSnapshot) model.BuilderStatus {
