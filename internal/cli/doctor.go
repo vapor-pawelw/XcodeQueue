@@ -38,16 +38,14 @@ func (c *CLI) doctor(ctx context.Context, loc model.Location, discoverErr error,
 	code := "repository_unavailable"
 	if checkErr == nil {
 		code = "registration_unavailable"
-		q, err := c.registeredQueue(ctx, loc)
+		q, snapshot, err := c.registeredQueue(ctx, loc)
 		checkErr = err
 		if err == nil {
+			c.inspectSlots(ctx, &snapshot)
+			report.record(snapshot)
+		} else if q.store != nil {
+			// Registration succeeded, but the queue state was unavailable.
 			code = "state_unavailable"
-			snapshot, err := q.snapshot(ctx)
-			checkErr = err
-			if err == nil {
-				c.inspectSlots(ctx, &snapshot)
-				report.record(snapshot)
-			}
 		}
 	}
 	if checkErr != nil {

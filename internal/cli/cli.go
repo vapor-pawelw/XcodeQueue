@@ -96,7 +96,11 @@ func (q queue) snapshot(ctx context.Context) (model.QueueSnapshot, error) {
 	return snapshot, nil
 }
 
-func (c *CLI) registeredQueue(ctx context.Context, loc model.Location) (queue, error) {
+// registeredQueue returns the snapshot used to validate the registration.
+// On error, a populated queue tells doctor that registration was verified
+// and only the state read failed.
+// Later reads through q.snapshot always load fresh state.
+func (c *CLI) registeredQueue(ctx context.Context, loc model.Location) (queue, model.QueueSnapshot, error) {
 	read := c.repository.Registration
 	poolRepo, supportsPool := c.repository.(ports.PoolRepository)
 	if supportsPool {
@@ -104,28 +108,34 @@ func (c *CLI) registeredQueue(ctx context.Context, loc model.Location) (queue, e
 	}
 	reg, err := read(ctx, loc.Repository)
 	if errors.Is(err, ports.ErrUnregistered) {
-		return queue{}, fmt.Errorf("%w. Run xq init in this repository", err)
+		return queue{}, model.QueueSnapshot{}, fmt.Errorf("%w. Run xq init in this repository", err)
 	}
 	if err != nil {
-		return queue{}, err
+		return queue{}, model.QueueSnapshot{}, err
 	}
 	state, err := c.openStore(reg.Repository.StateDir)
 	if err != nil {
-		return queue{}, err
+		return queue{}, model.QueueSnapshot{}, err
 	}
 	q := queue{reg: reg, store: state}
+	snapshot, err := q.snapshot(ctx)
 	if supportsPool {
-		snapshot, err := q.snapshot(ctx)
 		if err != nil && !errors.Is(err, ports.ErrStateMissing) {
-			return queue{}, err
+			return queue{}, model.QueueSnapshot{}, err
 		}
+		// A single builder still needs worktree verification, even if the
+		// queue is missing. Pool slots are checked independently.
 		if len(snapshot.Slots) == 0 {
-			if _, err := c.repository.Registration(ctx, loc.Repository); err != nil {
-				return queue{}, err
+			verified, verifyErr := c.repository.Registration(ctx, loc.Repository)
+			if verifyErr != nil {
+				return queue{}, model.QueueSnapshot{}, verifyErr
+			}
+			if verified != reg {
+				return queue{}, model.QueueSnapshot{}, fmt.Errorf("%w: builder registration changed while reading queue state", ports.ErrRegistrationConflict)
 			}
 		}
 	}
-	return q, nil
+	return q, snapshot, err
 }
 
 func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, stderr io.Writer) error {
@@ -143,11 +153,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		return c.init(ctx, loc, cmd.main, cmd.pool, stdout)
 	}
 
-	q, err := c.registeredQueue(ctx, loc)
-	if err != nil {
-		return err
-	}
-	snapshot, err := q.snapshot(ctx)
+	q, snapshot, err := c.registeredQueue(ctx, loc)
 	if err != nil {
 		return err
 	}
@@ -171,7 +177,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		if job == nil || !cmd.json {
 			c.inspectSlots(ctx, &snapshot)
 		}
-		return writeStatus(stdout, snapshot, job, cmd.json, c.now())
+		return writeStatus(stdout, snapshot, job, cmd.json, cmd.historyLimit, c.now())
 	case "logs":
 		return c.tail(ctx, q, job, cmd.tail, stdout)
 	case "wait":

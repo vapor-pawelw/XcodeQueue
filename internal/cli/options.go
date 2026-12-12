@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"time"
 
 	"xcodequeue/internal/model"
@@ -14,7 +15,7 @@ import (
 const usage = `Usage:
   xq init [--use-main-worktree | --builder-pool]
   xq run [--isolated] [--snapshot [--include PATH]...] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
-  xq status [JOB] [--json]
+  xq status [JOB | --history-limit N] [--json]
   xq logs JOB [--tail N]
   xq wait JOB [--timeout DURATION]
   xq cancel JOB
@@ -26,6 +27,7 @@ const usage = `Usage:
 --builder-pool enables two dedicated builders. --isolated asserts that the
 command avoids shared outputs, daemons, simulators and devices.
 Use a job reference such as job-1. Wait defaults to five minutes.
+Queue status shows all history by default. --history-limit 0 shows only active and queued jobs.
 Log tail defaults to the last 100 lines.`
 
 type command struct {
@@ -41,6 +43,8 @@ type command struct {
 	request  model.JobRequest
 	capture  bool
 	includes []string
+
+	historyLimit *int // nil includes all completed jobs.
 }
 
 func parse(args []string) (command, error) {
@@ -74,7 +78,17 @@ func parse(args []string) (command, error) {
 			cmd.includes = append(cmd.includes, path)
 			return nil
 		})
-	case "status", "doctor":
+	case "status":
+		flags.BoolVar(&cmd.json, "json", false, "")
+		flags.Func("history-limit", "", func(value string) error {
+			limit, err := strconv.Atoi(value)
+			if err != nil || limit < 0 {
+				return errors.New("expected a non-negative integer")
+			}
+			cmd.historyLimit = &limit
+			return nil
+		})
+	case "doctor":
 		flags.BoolVar(&cmd.json, "json", false, "")
 	case "logs":
 		flags.IntVar(&cmd.tail, "tail", 100, "")
@@ -123,6 +137,8 @@ func parse(args []string) (command, error) {
 		return command{}, errors.New("xq init: --builder-pool requires dedicated worktrees")
 	case len(cmd.includes) != 0 && !cmd.capture:
 		return command{}, errors.New("xq run: --include requires --snapshot")
+	case cmd.historyLimit != nil && cmd.jobRef != "":
+		return command{}, errors.New("xq status: --history-limit cannot be used with a job reference")
 	case cmd.ifActive != "" && !cmd.abort:
 		return command{}, errors.New("xq pause: --if-active requires --abort")
 	case cmd.request.WaitTimeout < 0 || cmd.request.RunTimeout < 0:
