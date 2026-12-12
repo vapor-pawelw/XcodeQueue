@@ -24,6 +24,7 @@ type command struct {
 	ifQueued bool
 	ifActive string
 	ifJob    string
+	ifQueue  string
 	tail     int
 	follow   bool
 	timeout  time.Duration
@@ -42,6 +43,15 @@ func parse(args []string) (command, error) {
 	args = args[1:]
 	flags := flag.NewFlagSet(cmd.name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	if cmd.name == "pause" || cmd.name == "resume" {
+		flags.Func("if-queue", "", func(token string) error {
+			if token == "" || cmd.ifQueue != "" {
+				return errors.New("expected one nonempty queue token")
+			}
+			cmd.ifQueue = token
+			return nil
+		})
+	}
 	if cmd.name == "cancel" || cmd.name == "pause" {
 		flags.Func("if-job", "", func(token string) error {
 			if token == "" || cmd.ifJob != "" {
@@ -153,6 +163,8 @@ func parse(args []string) (command, error) {
 		return command{}, errors.New("xq run: --include requires --snapshot")
 	case cmd.historyLimit != nil && cmd.jobRef != "":
 		return command{}, errors.New("xq status: --history-limit cannot be used with a job reference")
+	case cmd.ifQueue != "" && cmd.abort:
+		return command{}, errors.New("xq pause: use --if-active JOB and --if-job TOKEN to guard an abort")
 	case cmd.ifActive != "" && !cmd.abort:
 		return command{}, errors.New("xq pause: --if-active requires --abort")
 	case cmd.name == "pause" && cmd.ifJob != "" && cmd.ifActive == "":

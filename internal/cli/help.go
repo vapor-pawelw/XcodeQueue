@@ -29,7 +29,8 @@ For a guarded setup, add --if-unregistered to create a new pool or
 directly. The command runs in the corresponding builder subdirectory.
 
   --snapshot                Capture working bytes of indexed files.
-  --include PATH            Add one nonignored untracked file to a snapshot.
+  --include PATH            With --snapshot, add a nonignored untracked file.
+                            Use a literal path relative to the worktree root.
                             Repeat with paths relative to the worktree root.
   --isolated                Allow overlap in a pool only when the command
                             avoids shared outputs and daemons, and uses
@@ -62,14 +63,18 @@ exits 124 and leaves the job in the queue.
 To require the same queue and admission, pass --if-job TOKEN with the
 control_token shown by xq status JOB --json while the job is pending.
 Check xq status JOB for the final outcome and restoration progress.`},
-	{"pause", "[--abort [--if-active JOB [--if-job TOKEN]]]", "Stop dispatching new work.",
-		`Active jobs finish normally unless you pass --abort. To cancel a particular
+	{"pause", "[--if-queue TOKEN | --abort [--if-active JOB [--if-job TOKEN]]]", "Stop dispatching new work.",
+		`For a simple pause, use --if-queue TOKEN with queue_token from xq status --json
+to verify the selected queue before changing it.
+Active jobs finish normally unless you pass --abort. To cancel a particular
 active job and pause in one step, use --abort --if-active JOB. You can also
 pass --if-job TOKEN with that job's control_token from xq status JOB --json.
 A changed target leaves dispatch untouched. Check ready_to_edit in
 xq status --json before editing a builder.`},
-	{"resume", "", "Allow the worker to dispatch queued jobs.",
-		`The next submission to an empty, healthy queue starts its own worker.
+	{"resume", "[--if-queue TOKEN]", "Allow the worker to dispatch queued jobs.",
+		`Pass --if-queue TOKEN with queue_token from xq status --json to resume only
+the displayed queue. A mismatch leaves dispatch untouched.
+The next submission to an empty, healthy queue starts its own worker.
 Use xq doctor to inspect a builder that remains blocked.`},
 	{"doctor", "[--json]", "Inspect builder health and recovery diagnostics.",
 		`Run this in a worktree of the affected repository. The command can print

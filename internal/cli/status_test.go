@@ -107,6 +107,7 @@ func TestStatusJSONContracts(t *testing.T) {
 				t.Fatal(err)
 			}
 			if test.fixture != "job" {
+				wantJSON.(map[string]any)["queue_token"] = snapshot.DispatchToken()
 				wantJSON.(map[string]any)["guarded_abort"] = true
 				wantJSON.(map[string]any)["guarded_cancel"] = true
 				for i, job := range snapshot.Jobs {

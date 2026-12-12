@@ -90,6 +90,10 @@ type Store interface {
 	// still owns the active lease and can be cancelled. A mismatch changes nothing.
 	PauseIfActive(ctx context.Context, target JobTarget, now time.Time) (abortedJobID string, err error)
 
+	// SetPausedIfQueue changes only dispatch, and only for the registration
+	// that produced the queue_token in the caller's status response.
+	SetPausedIfQueue(ctx context.Context, paused bool, token string) error
+
 	// Resume clears pause without clearing any builder block or lease.
 	// A live conditional pool upgrade that requires pause refuses resume.
 	Resume(ctx context.Context) error

@@ -821,3 +821,26 @@ func TestContextBoundsLockWait(t *testing.T) {
 	held.release()
 	mustEnqueue(t, s, "job-01", request("one"), at(0))
 }
+
+func TestSetPausedValidatesRegistrationInsideMutation(t *testing.T) {
+	s := newStore(t, model.BuilderDedicated)
+	before := mustSnapshot(t, s)
+	token := before.DispatchToken()
+	for _, paused := range []bool{true, false} {
+		for _, bad := range []string{"", token + "-stale"} {
+			if err := s.SetPausedIfQueue(t.Context(), paused, bad); err == nil {
+				t.Fatalf("accepted stale token %q", bad)
+			}
+			if got := mustSnapshot(t, s); !reflect.DeepEqual(before, got) {
+				t.Fatalf("refused dispatch changed the queue: %+v", got)
+			}
+		}
+		if err := s.SetPausedIfQueue(t.Context(), paused, token); err != nil {
+			t.Fatal(err)
+		}
+		before = mustSnapshot(t, s)
+		if before.Paused != paused || before.DispatchToken() != token {
+			t.Fatalf("unexpected dispatch result: %+v", before)
+		}
+	}
+}

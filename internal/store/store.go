@@ -534,7 +534,7 @@ func (s *Store) CancelGuarded(ctx context.Context, target ports.JobTarget, ifQue
 
 // Pause implements ports.Store.
 func (s *Store) Pause(ctx context.Context, abort bool, now time.Time) (string, error) {
-	return s.pause(ctx, abort, ports.JobTarget{}, now)
+	return s.pause(ctx, abort, ports.JobTarget{}, now, "")
 }
 
 // PauseIfActive implements ports.Store.
@@ -542,13 +542,36 @@ func (s *Store) PauseIfActive(ctx context.Context, target ports.JobTarget, now t
 	if target.ID == "" {
 		return "", fmt.Errorf("%w: expected job ID is empty", ports.ErrInvalidTransition)
 	}
-	return s.pause(ctx, true, target, now)
+	return s.pause(ctx, true, target, now, "")
 }
 
-func (s *Store) pause(ctx context.Context, abort bool, expected ports.JobTarget, now time.Time) (string, error) {
+// SetPausedIfQueue implements ports.Store. Never let a delayed control in
+// one checkout redirect to a different registration at command startup.
+func (s *Store) SetPausedIfQueue(ctx context.Context, paused bool, token string) error {
+	if token == "" {
+		return fmt.Errorf("%w: expected queue token is empty", ports.ErrInvalidTransition)
+	}
+	if paused {
+		_, err := s.pause(ctx, false, ports.JobTarget{}, time.Time{}, token)
+		return err
+	}
+	return s.resume(ctx, token)
+}
+
+func checkDispatchToken(st *state, token string) error {
+	if token != "" && st.snap.DispatchToken() != token {
+		return fmt.Errorf("%w: the queue changed. Check xq status and try again", ports.ErrInvalidTransition)
+	}
+	return nil
+}
+
+func (s *Store) pause(ctx context.Context, abort bool, expected ports.JobTarget, now time.Time, token string) (string, error) {
 	now = now.UTC()
 	var aborted string
 	err := s.mutate(ctx, "pause", false, func(st *state) (*state, bool, error) {
+		if err := checkDispatchToken(st, token); err != nil {
+			return st, false, err
+		}
 		var target *model.Job
 		if abort {
 			for _, slot := range st.snap.Slots {
@@ -594,7 +617,14 @@ func (s *Store) pause(ctx context.Context, abort bool, expected ports.JobTarget,
 
 // Resume implements ports.Store.
 func (s *Store) Resume(ctx context.Context) error {
+	return s.resume(ctx, "")
+}
+
+func (s *Store) resume(ctx context.Context, token string) error {
 	return s.mutate(ctx, "resume", false, func(st *state) (*state, bool, error) {
+		if err := checkDispatchToken(st, token); err != nil {
+			return st, false, err
+		}
 		if m := st.snap.Maintenance; st.snap.Paused && m != nil && m.PoolSetupLock.Inode != 0 {
 			// A paused upgrade has reserved this queue. Never wait here
 			// while holding state.lock, which promotion also needs.

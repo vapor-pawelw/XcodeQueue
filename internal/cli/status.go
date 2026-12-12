@@ -55,6 +55,7 @@ func toQueueStatus(snapshot model.QueueSnapshot, historyLimit *int, now time.Tim
 		skip = max(0, skip-*historyLimit)
 	}
 	status := model.QueueStatus{
+		QueueToken:     snapshot.DispatchToken(),
 		GuardedAbort:   true,
 		GuardedCancel:  true,
 		SchemaVersion:  model.StatusSchemaVersion,

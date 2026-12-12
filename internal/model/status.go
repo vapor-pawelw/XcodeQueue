@@ -39,7 +39,20 @@ func ActiveJobReference(snapshot QueueSnapshot) string {
 	return ""
 }
 
+// DispatchToken binds a displayed pause or resume action to this registration.
+// All linked checkouts of the same queue agree. Job progress, history filtering,
+// and pause state are deliberately absent. Changing to a pool invalidates the
+// single-builder controls. No persistent format change is necessary.
+func (s QueueSnapshot) DispatchToken() string {
+	r := s.Registration
+	sum := sha256.Sum256([]byte("xq-queue-v1\x00" + r.Repository.ID + "\x00" +
+		r.Repository.GitCommonDir + "\x00" + r.Repository.StateDir + "\x00" +
+		string(r.Builder.Mode) + "\x00" + r.Builder.Path + "\x00" + strconv.Itoa(len(s.BuilderSlots()))))
+	return hex.EncodeToString(sum[:])
+}
+
 type QueueStatus struct {
+	QueueToken    string              `json:"queue_token,omitempty"`
 	GuardedAbort  bool                `json:"guarded_abort,omitempty"`
 	GuardedCancel bool                `json:"guarded_cancel,omitempty"`
 	SchemaVersion int                 `json:"schema_version"`

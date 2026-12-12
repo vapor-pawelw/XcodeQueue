@@ -166,8 +166,14 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 	case "pause":
 		return c.pause(ctx, q, snapshot, cmd, stdout)
 	case "resume":
-		if err := q.store.Resume(ctx); err != nil {
-			return err
+		var resumeErr error
+		if cmd.ifQueue != "" {
+			resumeErr = q.store.SetPausedIfQueue(ctx, false, cmd.ifQueue)
+		} else {
+			resumeErr = q.store.Resume(ctx)
+		}
+		if resumeErr != nil {
+			return resumeErr
 		}
 		// A job admitted since the first read may have seen its worker exit
 		// while paused. Admissions after this read arrange their own activation.

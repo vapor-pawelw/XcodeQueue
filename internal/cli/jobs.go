@@ -142,6 +142,8 @@ func (c *CLI) pause(ctx context.Context, q queue, snapshot model.QueueSnapshot, 
 		}
 		target := ports.JobTarget{ID: job.ID, ControlToken: cmd.ifJob}
 		id, err = q.store.PauseIfActive(ctx, target, c.now())
+	} else if cmd.ifQueue != "" {
+		err = q.store.SetPausedIfQueue(ctx, true, cmd.ifQueue)
 	} else {
 		id, err = q.store.Pause(ctx, cmd.abort, c.now())
 	}

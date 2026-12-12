@@ -393,6 +393,7 @@ type jobStatus struct {
 }
 
 type queueStatus struct {
+	QueueToken    string        `json:"queue_token"`
 	SchemaVersion int           `json:"schema_version"`
 	Paused        bool          `json:"paused"`
 	Builder       builderStatus `json:"builder"`

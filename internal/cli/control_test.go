@@ -454,3 +454,17 @@ func TestResumeRechecksRegistrationBeforeActivation(t *testing.T) {
 		t.Fatalf("resume after registration changed: %+v, activations %d", got, worker.activations.Load())
 	}
 }
+
+func TestRejectInvalidDispatchGuards(t *testing.T) {
+	for _, args := range [][]string{
+		{"pause", "--if-queue="}, {"resume", "--if-queue", ""},
+		{"pause", "--if-queue", "a", "--if-queue", "b"},
+		{"resume", "--if-queue", "a", "--if-queue", "a"},
+		{"pause", "--if-queue", "a", "--abort"},
+		{"cancel", "job-1", "--if-queue", "a"},
+	} {
+		if _, err := parse(args); err == nil {
+			t.Fatalf("accepted invalid dispatch guard: %q", args)
+		}
+	}
+}

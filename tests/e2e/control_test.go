@@ -229,3 +229,33 @@ func TestCancelDuringStagingAndWhileQueued(t *testing.T) {
 		t.Fatalf("builder at end %+v, want %+v", got, builderBefore)
 	}
 }
+
+// A stale menu item must not start another queue's waiting build, even
+// when both repositories have a job with the same public reference.
+func TestDispatchGuardAcrossRepositories(t *testing.T) {
+	a, b := newFixture(t), newFixture(t)
+	a.initQueue(a.task)
+	b.initQueue(b.task)
+	tokenA, tokenB := a.status().QueueToken, b.status().QueueToken
+	if len(tokenA) != 64 || len(tokenB) != 64 || tokenA == tokenB {
+		t.Fatalf("unexpected queue tokens %q and %q", tokenA, tokenB)
+	}
+	for _, op := range []string{"pause", "resume"} {
+		before := b.status()
+		out := b.run(b.task, op, "--if-queue", tokenA)
+		if out.code != 1 || !strings.Contains(out.stderr, "queue changed") || b.status().Paused != before.Paused {
+			t.Fatalf("redirected %s was not refused: %+v", op, out)
+		}
+		if op == "pause" {
+			b.ok(b.repo, "pause", "--if-queue", tokenB)
+			b.submit(b.task, nil, fixtureArgv("touch="+b.path("ran")))
+		}
+	}
+	if q := b.status(); !q.Paused || q.QueueToken != tokenB || q.job("job-1").Phase != "queued" || exists(b.path("ran")) {
+		t.Fatalf("wrong queue was resumed: %+v", q)
+	}
+	b.ok(b.repo, "resume", "--if-queue", tokenB)
+	if job, _ := b.waitDone("job-1"); job.Outcome != "succeeded" || !exists(b.path("ran")) {
+		t.Fatalf("matching queue was not resumed: %+v", job)
+	}
+}
