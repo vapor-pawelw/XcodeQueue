@@ -8,12 +8,18 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 
 	"xcodequeue/internal/fileid"
 	"xcodequeue/internal/model"
 )
 
-var ErrUnverified = errors.New("checkout mutation could not be ruled out")
+var (
+	ErrUnverified = errors.New("checkout mutation could not be ruled out")
+	errReplaced   = errors.New("the registered checkout lock was replaced")
+)
+
+const contentionTimeout = 250 * time.Millisecond
 
 type mutationLockKey struct{}
 
@@ -29,6 +35,9 @@ type heldLock struct {
 func Acquire(ctx context.Context, builder model.Builder) (context.Context, func(), error) {
 	if builder.MutationLock == "" {
 		return ctx, func() {}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return ctx, nil, lockError(builder, err)
 	}
 	flags := os.O_RDWR | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 	if builder.Identity.Lock.Inode == 0 {
@@ -47,10 +56,10 @@ func Acquire(ctx context.Context, builder model.Builder) (context.Context, func(
 		}
 	}
 	if err == nil && builder.Identity.Lock.Inode != 0 && identity != builder.Identity.Lock {
-		err = errors.New("the registered checkout lock was replaced")
+		err = errReplaced
 	}
 	if err == nil {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err = acquireFlock(ctx, f, info)
 	}
 	if err != nil {
 		f.Close()
@@ -60,8 +69,54 @@ func Acquire(ctx context.Context, builder model.Builder) (context.Context, func(
 	return context.WithValue(ctx, mutationLockKey{}, l), func() { f.Close() }, nil
 }
 
+// A concurrent fork can briefly retain this descriptor until exec. Give it
+// time to close, but never drop a surviving Git child's inherited lock.
+func acquireFlock(ctx context.Context, f *os.File, opened os.FileInfo) error {
+	const flags = syscall.LOCK_EX | syscall.LOCK_NB
+	fd := int(f.Fd())
+	if err := syscall.Flock(fd, flags); !errors.Is(err, syscall.EWOULDBLOCK) {
+		return err
+	}
+
+	deadline := time.Now().Add(contentionTimeout)
+	for delay := time.Millisecond; ; delay = min(2*delay, 10*time.Millisecond) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(min(delay, time.Until(deadline))):
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return syscall.EWOULDBLOCK
+		}
+		err := syscall.Flock(fd, flags)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return err
+		}
+	}
+
+	// Check the held descriptor and the directory entry against the original
+	// inode, even during setup before its identity is registered.
+	held, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := os.Lstat(f.Name())
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, held) || !current.Mode().IsRegular() || !os.SameFile(held, current) {
+		return errReplaced
+	}
+	return ctx.Err()
+}
+
 func lockError(builder model.Builder, err error) error {
-	return fmt.Errorf("%w in %q: %v", ErrUnverified, builder.Path, err)
+	return fmt.Errorf("%w in %q: %w", ErrUnverified, builder.Path, err)
 }
 
 // Identity returns the file identity of the lock held for this operation.
@@ -98,7 +153,7 @@ func CheckIdentity(builder model.Builder) error {
 		return lockError(builder, err)
 	}
 	if !info.Mode().IsRegular() || id != builder.Identity.Lock {
-		return lockError(builder, errors.New("the registered checkout lock was replaced"))
+		return lockError(builder, errReplaced)
 	}
 	return nil
 }
