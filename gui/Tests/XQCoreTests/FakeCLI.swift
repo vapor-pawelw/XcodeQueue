@@ -67,11 +67,20 @@ struct FakeCLI {
 }
 
 extension FakeCLI {
-    /// Like an initialized xq repository, a controllable queue has a Git marker.
+    /// The minimal layout recognized by Git, including when a parent
+    /// repository exists. An empty .git directory is skipped by discovery.
+    static func initializeGit(at directory: URL) throws {
+        let marker = directory.appendingPathComponent(".git")
+        for name in ["objects", "refs"] {
+            try FileManager.default.createDirectory(at: marker.appendingPathComponent(name),
+                                                    withIntermediateDirectories: true)
+        }
+        try "ref: refs/heads/main\n".write(to: marker.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+    }
+
     static func controlQueue() throws -> FakeCLI {
         let cli = try FakeCLI()
-        try FileManager.default.createDirectory(at: cli.repository.appendingPathComponent(".git"),
-                                                withIntermediateDirectories: false)
+        try initializeGit(at: cli.repository)
         return cli
     }
 }

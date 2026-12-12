@@ -343,7 +343,7 @@ private struct PrivateHomeRunner: CommandRunning {
     func delayedDispatchControlCannotRunInAnotherProject(resuming: Bool) async throws {
         let box = try RepositorySandbox(controllable: true); defer { box.cleanUp() }
         let second = try box.folder("Second project")
-        _ = try box.folder("Second project/.git")
+        try FakeCLI.initializeGit(at: URL(fileURLWithPath: second, isDirectory: true))
         let runner = try ActionProbe(status: box.cli.fixture(resuming ? "paused" : "active"))
         let model = QueueViewModel(settings: box.cli.settings, runner: { runner })
         await model.refresh()

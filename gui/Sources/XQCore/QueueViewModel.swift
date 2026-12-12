@@ -6,6 +6,7 @@ public struct QueueSnapshot: Equatable, Sendable {
     public var fetchedAt: Date
     public var worktreePath: String
     var controlWorktree: SetupWorktree?
+    var dispatchWorktree: DispatchWorktree?
 }
 
 public enum CleanupState: Equatable, Sendable {
@@ -207,7 +208,7 @@ public final class QueueViewModel {
         }
     }
 
-    private var dispatchWorktree: SetupWorktree? { connectionError == nil ? snapshot?.controlWorktree : nil }
+    private var dispatchWorktree: DispatchWorktree? { connectionError == nil ? snapshot?.dispatchWorktree : nil }
     public var canPause: Bool { !actionInFlight && dispatchWorktree != nil && status?.paused == false }
     public var canResume: Bool { !actionInFlight && dispatchWorktree != nil && status?.paused == true }
     public var canAbortAndPause: Bool {
@@ -369,11 +370,12 @@ public final class QueueViewModel {
         var history = historyWindow
         do {
             let client = try settings.makeClient(runner: runnerFactory())
-            let (status, worktree) = try await client.queueWithWorktree(history: &history)
+            let (status, worktree, dispatch) = try await client.queueWithWorktree(history: &history)
             guard generation == refreshGeneration else { return }
             historyWindow = history
             let fetchedAt = now()
-            if let snapshot, snapshot.controlWorktree != worktree {
+            if let snapshot, snapshot.controlWorktree != worktree || snapshot.dispatchWorktree != dispatch
+                || snapshot.status.queueToken != status.queueToken {
                 let interrupted = pendingConfirmation != nil || actionInFlight
                 invalidateActionTarget()
                 resetLogs()
@@ -381,8 +383,8 @@ public final class QueueViewModel {
             }
             let previous = selectedJob
             snapshot = QueueSnapshot(status: status, fetchedAt: fetchedAt,
-                                     worktreePath: worktree?.scope.root ?? settings.repositoryPath,
-                                     controlWorktree: worktree)
+                                     worktreePath: dispatch?.root.path ?? worktree?.scope.root ?? settings.repositoryPath,
+                                     controlWorktree: worktree, dispatchWorktree: dispatch)
             lastSuccessfulRefresh = fetchedAt
             connectionError = nil
             needsFreshStatus = false
@@ -529,7 +531,7 @@ public final class QueueViewModel {
     struct DispatchTarget: Equatable {
         let generation: Int
         let session: UUID
-        let worktree: SetupWorktree?
+        let worktree: DispatchWorktree?
         let queueToken: String?
     }
 
@@ -557,7 +559,8 @@ public final class QueueViewModel {
         }
         guard let status, status.paused != paused else { return }
         await perform { client in
-            let client = try client.forControl(in: worktree)
+            let client = try await client.forDispatch(in: worktree)
+            guard await self.dispatchTarget == target else { return }
             if let token = target.queueToken {
                 // Refusal must not fall through to an unguarded retry.
                 _ = try await client.execute(.setPaused(paused, ifQueue: token))

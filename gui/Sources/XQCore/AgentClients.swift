@@ -100,8 +100,8 @@ public struct DetectedClient: Equatable, Identifiable, Sendable {
     public var id: String { client.id }
 }
 
-/// Where `xq install` and `xq init` will act, derived from file presence only
-/// (the GUI never runs git). The CLI stays authoritative.
+/// Setup estimates where `xq install` and `xq init` will act from local markers.
+/// Queue dispatch separately verifies Git's root and common directory.
 public struct WorktreeScope: Equatable, Sendable {
     public enum Kind: Equatable, Sendable { case mainWorktree, linkedWorktree }
     public var selectedPath: String
