@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -24,6 +25,10 @@ func (r statusRepository) Discover(context.Context, string) (model.Location, err
 
 func (r statusRepository) Registration(context.Context, model.Repository) (model.Registration, error) {
 	return r.reg, nil
+}
+
+func (statusRepository) CheckIdleLock(context.Context, model.QueueSnapshot, int) error {
+	return nil
 }
 
 type statusStore struct {
@@ -161,6 +166,30 @@ func TestMaintenancePreventsReadyToEdit(t *testing.T) {
 	}
 	if readyToEdit(snapshot) {
 		t.Fatal("builder reported ready to edit during maintenance")
+	}
+}
+
+func TestEditClearanceAfterConcurrentPause(t *testing.T) {
+	f := newFixture(t)
+	f.mustRun(t, "init")
+	snapshot, err := f.state.Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the refreshed snapshot qualifies for edit clearance.
+	cli := duringVerification(f, func() {
+		f.mustRun(t, "pause")
+		_, release, err := checkoutlock.Acquire(t.Context(), snapshot.Registration.PoolBuilder(0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+	})
+	got := invoke(t.Context(), cli, f.cwd, "status", "--json")
+	var q model.QueueStatus
+	if got.code != 0 || json.Unmarshal([]byte(got.stdout), &q) != nil || !q.Paused ||
+		q.ReadyToEdit || q.Builder.BlockReason == nil || q.Builder.BlockReason.Code != "checkout_activity_unverified" {
+		t.Fatalf("missed lock after concurrent pause: %+v", got)
 	}
 }
 

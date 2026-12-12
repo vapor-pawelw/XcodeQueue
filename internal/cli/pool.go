@@ -75,6 +75,27 @@ func (c *CLI) inspectSlots(ctx context.Context, snapshot *model.QueueSnapshot) {
 	make(slotChecks).inspect(ctx, c, snapshot)
 }
 
+// Probe only after Git verification and any queue refresh. A live lease can
+// legitimately hold the lock. A surviving Git process without one must still
+// prevent edit clearance, without changing the durable queue.
+func (c *CLI) inspectIdleLocks(ctx context.Context, snapshot *model.QueueSnapshot) {
+	for i := range snapshot.BuilderSlots() {
+		err := c.repository.CheckIdleLock(ctx, *snapshot, i)
+		if err == nil {
+			continue
+		}
+		block := &model.BuilderBlock{Diagnostic: model.Diagnostic{
+			Code: "checkout_activity_unverified", Message: err.Error(),
+			Hint: "Wait for Git to finish, then check xq status again before editing.",
+		}}
+		if len(snapshot.Slots) == 0 {
+			snapshot.CheckoutVerified, snapshot.Block = false, block
+		} else {
+			snapshot.Slots[i].CheckoutVerified, snapshot.Slots[i].Block = false, block
+		}
+	}
+}
+
 // Each idle slot needs at most one Git check per report. After a concurrent
 // commit, apply its result only to the same still-idle slot. Check any newly
 // idle slot before reporting readiness, even when the other slot stays busy.

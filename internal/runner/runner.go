@@ -284,6 +284,13 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) (err error
 				return errors.Join(fmt.Errorf("%w: %s: %v", ports.ErrRecoveryUnsafe, model.SlotID(i), err), timerErr)
 			}
 		}
+		// Check every lock after the slower Git checks. VerifyPoolSlot is
+		// also used by maintenance while it already owns these locks.
+		for i := range snap.BuilderSlots() {
+			if err := r.deps.Repository.CheckIdleLock(ctx, snap, i); err != nil {
+				return errors.Join(fmt.Errorf("%w: %s: %w", ports.ErrRecoveryUnsafe, model.SlotID(i), err), timerErr)
+			}
+		}
 		if !snap.Paused && needsWorker(snap) {
 			return r.Activate(ctx, reg)
 		}
