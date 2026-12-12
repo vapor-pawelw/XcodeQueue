@@ -12,6 +12,9 @@ import (
 type jsonNode struct {
 	value  any
 	fields map[string]*jsonNode
+	// Array boundaries allow removing one hook without rewriting neighboring
+	// entries, whitespace, or numbers in a user's settings.
+	bounds []int
 	last   int // After the opening delimiter or the last entry.
 	close  int // At the closing delimiter.
 }
@@ -64,6 +67,7 @@ func readJSONNode(decoder *json.Decoder) (*jsonNode, error) {
 		node.value = object
 	case json.Delim('['):
 		list := []any{}
+		node.bounds = []int{node.last}
 		for decoder.More() {
 			child, err := readJSONNode(decoder)
 			if err != nil {
@@ -71,6 +75,7 @@ func readJSONNode(decoder *json.Decoder) (*jsonNode, error) {
 			}
 			list = append(list, child.value)
 			node.last = int(decoder.InputOffset())
+			node.bounds = append(node.bounds, node.last)
 		}
 		node.value = list
 	default:

@@ -110,7 +110,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return 2
 		}
 	case "agents":
-		return runAgents(operands, stdout, stderr)
+		return runAgents(ctx, dir, operands, stdout, stderr)
 	case workerCommand:
 		if len(operands) == 2 && operands[1] == runner.InheritWorkerLockFlag {
 			inheritWorkerLock = true

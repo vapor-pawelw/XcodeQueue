@@ -45,6 +45,9 @@ type TrustStep struct {
 type Report struct {
 	Changed                []string
 	Unchanged              []string
+	Backup                 string
+	Archived               []string
+	Edited                 []string
 	Conflicts              []Conflict
 	TrustSteps             []TrustStep
 	RepositoryInstructions string
@@ -77,11 +80,6 @@ func (i Installer) Install(repositoryRoot, selector string) (Report, error) {
 }
 
 func (i Installer) install(base, selector string, user *account) (Report, error) {
-	report := Report{preview: user != nil && user.preview}
-	p, err := i.plan(selector, &report, user)
-	if err != nil {
-		return Report{}, err
-	}
 	root, err := os.OpenRoot(base)
 	if err != nil {
 		return Report{}, fmt.Errorf("open install directory: %w", err)
@@ -92,7 +90,15 @@ func (i Installer) install(base, selector string, user *account) (Report, error)
 		return Report{}, err
 	}
 	defer lock.Close()
+	return i.installLocked(root, selector, user)
+}
 
+func (i Installer) installLocked(root *os.Root, selector string, user *account) (Report, error) {
+	report := Report{preview: user != nil && user.preview}
+	p, err := i.plan(selector, &report, user)
+	if err != nil {
+		return Report{}, err
+	}
 	if user != nil {
 		if err := user.prepare(root, &report); err != nil || len(report.Conflicts) != 0 {
 			return report, err

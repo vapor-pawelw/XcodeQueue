@@ -48,6 +48,10 @@ func (e *pathConflict) Error() string {
 // Check each component so existing symlinks are preserved even when their
 // targets are in the worktree. Root additionally confines each filesystem call.
 func readDestination(root *os.Root, name string) (destination, error) {
+	return readLimitedDestination(root, name, 0)
+}
+
+func readLimitedDestination(root *os.Root, name string, limit int64) (destination, error) {
 	var component string
 	for part := range strings.SplitSeq(name, "/") {
 		component = path.Join(component, part)
@@ -66,6 +70,9 @@ func readDestination(root *os.Root, name string) (destination, error) {
 		case component == name:
 			if !info.Mode().IsRegular() {
 				return destination{}, &pathConflict{component, "is not a regular file"}
+			}
+			if limit > 0 && info.Size() > limit {
+				return destination{}, &pathConflict{component, "is too large to inspect automatically"}
 			}
 			content, err := root.ReadFile(name)
 			return destination{info, content}, err

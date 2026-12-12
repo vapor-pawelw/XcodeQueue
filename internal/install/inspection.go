@@ -13,13 +13,15 @@ type AccountStatus struct {
 	SchemaVersion int           `json:"schema_version"`
 	Helper        string        `json:"helper"`
 	Clients       []ClientFiles `json:"clients"`
+	WorktreeRoot  string        `json:"worktree_root,omitempty"`
 }
 
 type ClientFiles struct {
-	Target model.InstallTarget `json:"target"`
-	State  string              `json:"state"`
-	Paths  []string            `json:"paths,omitempty"`
-	Detail string              `json:"detail,omitempty"`
+	Target   model.InstallTarget `json:"target"`
+	State    string              `json:"state"`
+	Paths    []string            `json:"paths,omitempty"`
+	Detail   string              `json:"detail,omitempty"`
+	Worktree *WorktreeFiles      `json:"worktree,omitempty"`
 }
 
 // InspectGlobal uses the same file comparisons and config merge checks as a

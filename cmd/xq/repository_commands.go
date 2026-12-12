@@ -14,23 +14,56 @@ import (
 	"xcodequeue/internal/install"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
+	"xcodequeue/internal/repository"
 )
 
-func runAgents(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 1 || (len(args) == 1 && args[0] != "--json") {
-		fmt.Fprintln(stderr, "Usage: xq agents [--json]")
-		return 2
+// Plain account inspection works outside a Git checkout and without Git.
+func agentLocation(ctx context.Context, dir string) (model.Location, error) {
+	cwd, err := commandDirectory(dir)
+	if err != nil {
+		return model.Location{}, err
 	}
-	assets, _, loadErr := integrations.Load()
+	repo, err := repository.New("", "")
+	if err != nil {
+		return model.Location{}, err
+	}
+	return discover(ctx, repo, cwd)
+}
+
+func runAgents(ctx context.Context, dir string, args []string, stdout, stderr io.Writer) int {
+	var worktree, asJSON bool
+	for _, arg := range args {
+		switch {
+		case arg == "--worktree" && !worktree:
+			worktree = true
+		case arg == "--json" && !asJSON:
+			asJSON = true
+		default:
+			fmt.Fprintln(stderr, "Usage: xq agents [--worktree] [--json]")
+			return 2
+		}
+	}
+	assets, manifests, loadErr := integrations.Load()
 	home, homeErr := os.UserHomeDir()
 	executable, exeErr := os.Executable()
 	if err := errors.Join(loadErr, homeErr, exeErr); err != nil {
 		fmt.Fprintf(stderr, "xq agents: %v\n", err)
 		return 1
 	}
-	status := (install.Installer{Assets: assets}).InspectGlobal(home, executable)
+	installer := install.Installer{Assets: assets, Manifests: manifests}
+	status := installer.InspectGlobal(home, executable)
+	if worktree {
+		loc, err := agentLocation(ctx, dir)
+		if err == nil {
+			err = installer.InspectWorktree(home, loc, &status)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "xq agents: %v\n", err)
+			return 1
+		}
+	}
 	var err error
-	if len(args) == 1 {
+	if asJSON {
 		err = json.NewEncoder(stdout).Encode(status)
 	} else {
 		var output strings.Builder
@@ -41,7 +74,40 @@ func runAgents(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(&output, "             %s\n", client.Detail)
 			}
 		}
-		fmt.Fprintln(&output, "Use xq install --global CLIENT to install or update.")
+		if !worktree {
+			fmt.Fprintln(&output, "Use xq install --global CLIENT to install or update.")
+		} else {
+			fmt.Fprintf(&output, "\nProject integrations in %s\n", status.WorktreeRoot)
+			found := false
+			for _, client := range status.Clients {
+				local := client.Worktree
+				if local == nil {
+					continue
+				}
+				found = true
+				fmt.Fprintf(&output, "  %s\n", client.Target)
+				if local.Detail != "" {
+					fmt.Fprintf(&output, "    %s\n", local.Detail)
+					continue
+				}
+				if client.State == "installed" {
+					fmt.Fprintln(&output, "    Verify the existing account installation.")
+				} else {
+					fmt.Fprintln(&output, "    Install and verify the account integration.")
+				}
+				for _, name := range local.Paths {
+					fmt.Fprintf(&output, "    Back up and remove %s\n", name)
+				}
+				if local.Config != "" {
+					fmt.Fprintf(&output, "    Back up and remove the XcodeQueue hook in %s\n", local.Config)
+				}
+				fmt.Fprintf(&output, "    To apply this plan, run in this worktree\n    xq install --global %s --migrate-worktree %s\n", client.Target, local.PreviewToken)
+			}
+			if !found {
+				fmt.Fprintln(&output, "  No XcodeQueue project files found.")
+				fmt.Fprintln(&output, "Use xq install --global CLIENT to install or update.")
+			}
+		}
 		_, err = io.WriteString(stdout, output.String())
 	}
 	if err != nil {
@@ -52,14 +118,18 @@ func runAgents(args []string, stdout, stderr io.Writer) int {
 }
 
 func runInstall(ctx context.Context, repo ports.Repository, cwd string, args []string, stdout, stderr io.Writer) int {
-	const usage = "Usage: xq install [--global] <claude|codex|opencode|all>"
+	const usage = "Usage: xq install [--global] <claude|codex|opencode|all>\n       xq install --global CLIENT --migrate-worktree TOKEN (from xq agents --worktree)"
+	var token string
+	if len(args) == 4 && args[2] == "--migrate-worktree" && args[3] != "" {
+		args, token = args[:2], args[3]
+	}
 	global := false
 	if len(args) == 2 && args[0] == "--global" {
 		global, args = true, args[1:]
 	} else if len(args) == 2 && args[1] == "--global" {
 		global, args = true, args[:1]
 	}
-	if len(args) != 1 || !validInstallTarget(args[0]) {
+	if len(args) != 1 || !validInstallTarget(args[0]) || (token != "" && (!global || args[0] == "all")) {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
@@ -77,7 +147,14 @@ func runInstall(ctx context.Context, repo ports.Repository, cwd string, args []s
 		home, homeErr := os.UserHomeDir()
 		executable, exeErr := os.Executable()
 		if err = errors.Join(homeErr, exeErr); err == nil {
-			report, err = installer.InstallGlobal(home, args[0], executable)
+			if token == "" {
+				report, err = installer.InstallGlobal(home, args[0], executable)
+			} else {
+				var loc model.Location
+				if loc, err = discover(ctx, repo, cwd); err == nil {
+					report, err = installer.MigrateWorktree(home, executable, loc, model.InstallTarget(args[0]), token)
+				}
+			}
 		}
 	} else {
 		var loc model.Location
@@ -98,6 +175,15 @@ func runInstall(ctx context.Context, repo ports.Repository, cwd string, args []s
 	}
 	for _, name := range report.Unchanged {
 		fmt.Fprintf(&output, "Unchanged %s%s\n", prefix, name)
+	}
+	if report.Backup != "" {
+		fmt.Fprintf(&output, "Backup %s\n", report.Backup)
+	}
+	for _, name := range report.Edited {
+		fmt.Fprintf(&output, "Removed XcodeQueue hook from %s\n", name)
+	}
+	for _, name := range report.Archived {
+		fmt.Fprintf(&output, "Archived %s\n", name)
 	}
 	if len(report.TrustSteps) > 0 && (err != nil || len(report.Conflicts) > 0) {
 		fmt.Fprintln(&output, "Resolve the reported issues and rerun installation before following the trust steps.")
