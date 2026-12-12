@@ -6,6 +6,14 @@ extension Diagnostic {
     }
 }
 
+extension QueueStatus {
+    public var historyNotice: String? {
+        guard let count = omittedHistory, count > 0 else { return nil }
+        let jobs = count == 1 ? "completed job" : "completed jobs"
+        return "\(count.formatted()) \(jobs) omitted. Run xq status in Terminal for the full history."
+    }
+}
+
 /// What the user should believe about touching the builder checkout. Derived
 /// strictly from CLI fields; "safe" is reported only when `ready_to_edit` is.
 public enum EditSafety: Equatable, Sendable {
@@ -224,6 +232,18 @@ public struct QueueDiagnostic: Equatable, Sendable {
             (title, explanation, repair) = ("XcodeQueue couldn’t start xq", "Reinstall the app or select a working executable.", .settings)
         case .unsupportedSchema:
             (title, explanation, repair) = ("This version of xq is incompatible", "Update XcodeQueue or choose a compatible xq in Settings.", .settings)
+        case .commandFailed(let command, let code, let stderr) where command.hasPrefix("status --json --history-limit "):
+            title = "The full queue exceeded the size limit"
+            if code == 2 || stderr.contains("history-limit") {
+                explanation = "Choose a version of xq that supports --history-limit in Settings."
+                repair = .settings
+            } else {
+                explanation = "xq couldn’t return a shorter history. See Details for the command error."
+                repair = .retry
+            }
+        case .malformedOutput("status", "output exceeded the size limit"):
+            (title, explanation, repair) = ("The queue response is too large",
+                "Even xq status --json --history-limit 0 exceeded the size limit. Run xq status in Terminal.", .retry)
         case .malformedOutput:
             (title, explanation, repair) = ("XcodeQueue couldn’t read the response from xq", nil, .settings)
         case .timedOut:

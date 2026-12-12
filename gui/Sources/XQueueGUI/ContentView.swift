@@ -94,7 +94,8 @@ struct ContentView: View {
                     JobDetail(model: model, job: job, output: output).id(job.id)
                 } else if snapshot.status.jobs.isEmpty {
                     ContentUnavailableView {
-                        Label("No jobs yet", systemImage: "tray")
+                        Label(snapshot.status.historyNotice == nil ? "No jobs yet" : "No active or queued jobs",
+                              systemImage: "tray")
                     } description: {
                         if model.connectionError == nil && snapshot.status.builder.health == .healthy {
                             Text("Submit a build through an agent or use `xq run -- <command>` from your worktree.")
@@ -117,7 +118,7 @@ struct ContentView: View {
 
     private func refreshTarget(diagnostic: QueueDiagnostic?) -> QueueViewModel? {
         guard setupPresentation == nil, model.cleanup == .idle, model.pendingConfirmation == nil,
-              model.status != nil || diagnostic?.repair == .retry else { return nil }
+              model.status != nil || diagnostic?.repair == .retry || model.canRetryFullHistory else { return nil }
         return model
     }
 

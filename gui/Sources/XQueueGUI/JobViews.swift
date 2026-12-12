@@ -35,6 +35,17 @@ struct JobSidebar: View {
         .task { hasFocus = true }
         // Edit > Copy (Command-C) on the selected row copies the exact CLI reference.
         .copyable(model.selectedJob.map { [$0.reference] } ?? [])
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let notice = model.status?.historyNotice {
+                Text(notice)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(.bar)
+                    .accessibilityIdentifier("omitted-history")
+            }
+        }
     }
 
     private func sectionHeader(_ title: String) -> some View {

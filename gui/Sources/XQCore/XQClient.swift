@@ -4,6 +4,7 @@ import Foundation
 /// state only through these commands.
 public enum XQCommand: Equatable, Sendable {
     case status
+    case limitedStatus(historyLimit: Int)
     case jobStatus(String)
     case logs(String, tail: Int)
     case cancel(String)
@@ -17,6 +18,7 @@ public enum XQCommand: Equatable, Sendable {
     public var arguments: [String] {
         switch self {
         case .status: ["status", "--json"]
+        case .limitedStatus(let limit): ["status", "--json", "--history-limit", String(limit)]
         case .jobStatus(let id): ["status", id, "--json"]
         case .logs(let id, let tail): ["logs", id, "--tail", String(tail)]
         case .cancel(let id): ["cancel", id]
@@ -94,12 +96,50 @@ public struct XQClient: Sendable {
     }
 
     public func queueStatus() async throws -> QueueStatus {
-        let response: StatusResponse<QueueStatus> = try decode(try await execute(.status), command: "status")
+        var history = History.full
+        return try await queueStatus(history: &history)
+    }
+
+    enum History: Sendable { case full, recent, liveOnly }
+
+    /// Only a successful, cut report narrows the next request. Remember that
+    /// size even if the smaller request fails, so a poll won't repeat it.
+    func queueStatus(history: inout History) async throws -> QueueStatus {
+        while true {
+            try Task.checkCancellation()
+            let command: XQCommand = switch history {
+            case .full: .status
+            case .recent: .limitedStatus(historyLimit: 100)
+            case .liveOnly: .limitedStatus(historyLimit: 0)
+            }
+            let result = try await execute(command)
+            if result.truncated, history != .liveOnly {
+                history = history == .full ? .recent : .liveOnly
+                continue
+            }
+            let status = try decodeQueue(result, limited: history != .full)
+            if (status.omittedHistory ?? 0) == 0 { history = .full }
+            return status
+        }
+    }
+
+    private func decodeQueue(_ result: CommandResult, limited: Bool) throws -> QueueStatus {
+        let response: StatusResponse<QueueStatus> = try decode(result, command: "status")
         let status = response.value
         if status.schemaVersion == 2 || status.builder.mode == .pool || status.builders?.isEmpty == false,
            !status.hasConsistentPoolRegistration {
             throw XQError.malformedOutput(
                 command: "status", detail: "missing or inconsistent builder slots. Check the original builder path and slot-1 in xq status --json.")
+        }
+        // A history limit can never remove an active job. Don't give edit
+        // clearance or enable controls on an incomplete report.
+        if limited {
+            let ids = status.activeJobIds ?? [status.activeJobId].compactMap { $0 }
+            let running = status.jobs.filter { !$0.isTerminal && $0.phase != .queued }
+            let slots = status.builders?.compactMap(\.activeJobId) ?? ids
+            guard running.count == ids.count, Set(running.map(\.id)) == Set(ids), Set(slots) == Set(ids) else {
+                throw XQError.malformedOutput(command: "status", detail: "inconsistent active jobs in limited status")
+            }
         }
         return status
     }
@@ -141,7 +181,12 @@ public struct XQClient: Sendable {
         guard FileManager.default.fileExists(atPath: repository.path, isDirectory: &isDir), isDir.boolValue else {
             throw XQError.repositoryUnavailable(path: repository.path)
         }
-        let name = command.arguments.prefix { !$0.hasPrefix("-") }.joined(separator: " ")
+        let name: String
+        if case .limitedStatus = command {
+            name = command.arguments.joined(separator: " ")
+        } else {
+            name = command.arguments.prefix { !$0.hasPrefix("-") }.joined(separator: " ")
+        }
         let result: CommandResult
         do {
             result = try await runner.run(

@@ -247,6 +247,8 @@ public struct QueueStatus: Codable, Equatable, Sendable {
     public var activeJobIds: [String]?
     public var builders: [BuilderSlotStatus]?
     public var dispatchHeld: Bool?
+    /// Completed jobs left out by xq. Older and complete reports omit this field.
+    public var omittedHistory: UInt?
     public var jobs: [Job]
 
     /// Slot 1 is the original dedicated registration. Its path must agree with

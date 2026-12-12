@@ -73,6 +73,7 @@ public final class QueueViewModel {
     private var mutation: (repository: String, task: Task<Void, Never>)?
     private var needsFreshStatus = false
     @ObservationIgnored private var settingsGeneration = 0
+    private var historyWindow = XQClient.History.full
     @ObservationIgnored private var refreshGeneration = 0
     // The refresh may follow a selection change. Only the individual read
     // needs cancelling when the selected job or tail changes.
@@ -113,6 +114,9 @@ public final class QueueViewModel {
 
     public var status: QueueStatus? { snapshot?.status }
     public var screen: QueueScreen { QueueScreen(snapshot: snapshot, error: connectionError) }
+    /// Keep Command-R available even if a limited request failed before
+    /// the first snapshot and the suggested repair is to change Settings.
+    public var canRetryFullHistory: Bool { historyWindow != .full }
     /// The error to show as a diagnostic bar. Routine first-time setup has its own
     /// empty state and needs none, but a failure stays visible, with or without
     /// a last-known queue.
@@ -206,6 +210,7 @@ public final class QueueViewModel {
         logRefreshTask?.cancel()
         logRefreshTask = nil
         logRead = nil
+        historyWindow = .full
         let changedTarget = settings.repositoryPath != new.repositoryPath || settings.cliPath != new.cliPath
         if changedTarget, selectedJobID != nil {
             selectedJobID = nil
@@ -242,13 +247,20 @@ public final class QueueViewModel {
 
     public func stopPolling() { pollTask?.cancel(); pollTask = nil }
 
-    /// Explicit refresh (including Command-R) retries even a completed log.
+    /// Explicit refresh (including Command-R) retries full history and even a
+    /// completed log. Let an in-flight limited poll finish before retrying.
     public func refresh() async {
-        finalLog = nil
-        await poll()
+        if historyWindow != .full, let refreshTask {
+            let generation = settingsGeneration
+            await refreshTask.value
+            guard generation == settingsGeneration else { return }
+        }
+        historyWindow = .full
+        await poll(reloadFinalLog: true)
     }
 
-    func poll() async {
+    func poll(reloadFinalLog: Bool = false) async {
+        if reloadFinalLog { finalLog = nil }
         let generation = refreshGeneration
         await beginRefresh().value
         // Explicit callers also wait for the selected output. Automatic
@@ -287,17 +299,23 @@ public final class QueueViewModel {
     #if compiler(>=6.2)
     @concurrent
     #endif
-    private nonisolated static func readQueue(_ client: XQClient, folder: String) async throws -> (QueueStatus, String) {
-        let status = try await client.queueStatus()
+    private nonisolated static func readQueue(
+        _ client: XQClient, folder: String, history: inout XQClient.History
+    ) async throws -> (QueueStatus, String) {
+        let status = try await client.queueStatus(history: &history)
         try Task.checkCancellation()
         return (status, WorktreeScope.resolve(folder)?.root ?? folder)
     }
 
     private func loadQueue(generation: Int) async {
+        // Never share mutable request state across a settings change.
+        var history = historyWindow
         do {
             let client = try settings.makeClient(runner: runnerFactory())
-            let (status, worktree) = try await Self.readQueue(client, folder: settings.repositoryPath)
+            let (status, worktree) = try await Self.readQueue(
+                client, folder: settings.repositoryPath, history: &history)
             guard generation == refreshGeneration else { return }
+            historyWindow = history
             let fetchedAt = now()
             let previous = selectedJob
             snapshot = QueueSnapshot(status: status, fetchedAt: fetchedAt, worktreePath: worktree)
@@ -309,6 +327,7 @@ public final class QueueViewModel {
         } catch {
             guard generation == refreshGeneration else { return }
             logRead?.cancel()
+            historyWindow = history
             connectionError = (error as? XQError) ?? .launchFailed(error.localizedDescription)
             dismissConfirmation()
         }
@@ -405,7 +424,8 @@ public final class QueueViewModel {
     private func confirm(_ confirmation: PendingConfirmation, client: XQClient) async throws {
         let latest: QueueStatus
         do {
-            latest = try await client.queueStatus()
+            var history = historyWindow
+            latest = try await client.queueStatus(history: &history)
         } catch {
             guard pendingConfirmation == confirmation else { return }
             dismissConfirmation()
@@ -481,7 +501,7 @@ public final class QueueViewModel {
         } catch {
             cleanup = .failed((error as? XQError)?.errorDescription ?? error.localizedDescription)
         }
-        await refresh()
+        await poll(reloadFinalLog: true)
     }
 
     public func dismissCleanup() { cleanup = .idle }
