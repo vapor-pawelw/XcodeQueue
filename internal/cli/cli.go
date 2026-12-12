@@ -67,7 +67,7 @@ func (c *CLI) Run(ctx context.Context, cwd string, args []string, stdout, stderr
 	switch {
 	case err == nil:
 		return 0
-	case errors.Is(err, errJobUnsuccessful):
+	case errors.Is(err, errJobUnsuccessful), errors.Is(err, errIncompleteLog):
 		return 1
 	case errors.Is(context.Cause(ctx), errClientTimeout) && errors.Is(err, context.DeadlineExceeded):
 		fmt.Fprintf(stderr, "Timed out waiting for job %s after %s. Check it with xq status %s or wait again.\n",
@@ -173,6 +173,9 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		}
 		return writeStatus(stdout, snapshot, job, cmd.json, c.now())
 	case "logs":
+		if cmd.follow {
+			return c.followLogs(ctx, q, job, cmd.tail, stdout, stderr)
+		}
 		return c.tail(ctx, q, job, cmd.tail, stdout)
 	case "wait":
 		return c.wait(ctx, q, snapshot, job, stdout)

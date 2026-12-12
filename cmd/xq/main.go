@@ -24,7 +24,7 @@ const (
   xq init [--use-main-worktree | --builder-pool]
   xq run [--isolated] [--snapshot [--include PATH]...] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
   xq status [JOB] [--json]
-  xq logs JOB [--tail N]
+  xq logs JOB [--tail N] [--follow | -f]
   xq wait JOB [--timeout DURATION]
   xq cancel JOB
   xq pause [--abort [--if-active JOB]]
@@ -37,13 +37,22 @@ const (
 --builder-pool enables two dedicated builders. --isolated asserts that the
 command avoids shared outputs, daemons, simulators and devices.
 Use a job reference such as job-1. Wait defaults to five minutes.
-Log tail defaults to the last 100 lines.`
+Logs show the last 100 lines by default. --follow streams new output until
+the job finishes. Ctrl-C stops the reader and leaves the job alone.`
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx := context.Background()
+	var stop context.CancelFunc
+	// A full stdout pipe can block Write even after context cancellation.
+	// Logs are read-only, so let SIGINT/SIGTERM stop that client directly.
+	if len(os.Args) < 2 || os.Args[1] != "logs" {
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	}
 	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
-	stop()
+	if stop != nil {
+		stop()
+	}
 	os.Exit(code)
 }
 

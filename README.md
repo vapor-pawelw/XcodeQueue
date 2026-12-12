@@ -231,6 +231,14 @@ detached worker's `worker.log`, and bounded job output in
 `logs/<stored-job-id>.log` and its rotated segment. Use `xq logs JOB` to read
 output by its public reference. Build output can contain sensitive data.
 
+Use `xq logs JOB --tail 80 --follow` (or `-f`) for live output. The initial
+tail defaults to 100 lines and is capped at 1 MiB. You can attach while a
+job is queued. New bytes stream through the final output, even without a
+newline. A job cancelled before launch produces an empty stream. Ctrl-C
+stops only the reader. If rotation makes a gap possible, `xq` warns on
+stderr, continues with retained output, and exits nonzero. Use `xq wait JOB`
+to check whether the job succeeded.
+
 By default the worker checks all Git LFS paths in the submitted commit
 against the local object store. To select a subset, put one repo-relative
 path per line in the queue state's `lfs-required-paths` file. Blank lines

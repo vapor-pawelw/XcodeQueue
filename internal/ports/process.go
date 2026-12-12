@@ -3,6 +3,7 @@ package ports
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 
 	"xcodequeue/internal/model"
@@ -10,6 +11,7 @@ import (
 
 var (
 	ErrLogUnavailable = errors.New("job log is unavailable")
+	ErrLogGap         = errors.New("log rotated faster than it could be followed. Some output may be missing")
 	ErrProcessMissing = errors.New("process does not exist")
 )
 
@@ -79,4 +81,19 @@ type ProcessHandle interface {
 // returns ErrLogUnavailable if no log has been created and rejects lines < 1.
 type Logs interface {
 	Tail(ctx context.Context, log LogLocation, lines int) ([]byte, error)
+}
+
+// LogFollower is the optional streaming capability of a Logs implementation.
+type LogFollower interface {
+	Follow(log LogLocation, lines int) (LogStream, error)
+}
+
+// LogStream belongs to one reader. Its first Drain writes a bounded Tail.
+// Later calls write only new bytes, even if the first call found no log.
+// ErrLogUnavailable means the log has not been created. ErrLogGap means the
+// retained bytes were drained but continuity could not be verified. Both are
+// resumable. Call Close when finished, including after a write error.
+type LogStream interface {
+	Drain(ctx context.Context, out io.Writer) (int64, error)
+	Close() error
 }
