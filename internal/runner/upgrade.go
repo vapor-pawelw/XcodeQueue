@@ -38,7 +38,7 @@ func (r *Runner) waitForStartup(ctx context.Context, dir string) (*workerLock, e
 		return nil, fmt.Errorf("wait for worker startup in %s: %w", dir, err)
 	}
 	if !ok {
-		return nil, fmt.Errorf("worker startup is still in progress; see %s and retry xq resume", WorkerLogPath(dir))
+		return nil, fmt.Errorf("worker startup is still in progress; check xq status and %s before retrying", WorkerLogPath(dir))
 	}
 	return startup, nil
 }

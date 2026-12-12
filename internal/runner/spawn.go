@@ -122,7 +122,7 @@ func abortWorkerStartup(proc *os.Process, exited <-chan error) error {
 	case <-exited:
 		return err
 	case <-timer.C:
-		return errors.Join(err, fmt.Errorf("worker %d did not exit after startup failed; retry xq resume after it exits", proc.Pid))
+		return errors.Join(err, fmt.Errorf("worker %d did not exit after startup failed; check xq status and run xq recover after it exits", proc.Pid))
 	}
 }
 
