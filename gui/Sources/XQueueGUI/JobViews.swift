@@ -89,6 +89,9 @@ struct JobRow: View {
         .accessibilityAction(named: "Copy \(job.reference)") { Pasteboard.copy(job.reference) }
         .contextMenu {
             Button("Copy \(job.reference)") { Pasteboard.copy(job.reference) }
+            Button("Copy for Agent") { [repositoryPath = model.snapshot?.worktreePath] in
+                Pasteboard.copy(job.agentSummary(repositoryPath: repositoryPath))
+            }
             if model.canCancel(job) {
                 Divider()
                 Button("Cancel Job…") { Task { await model.cancel(job) } }
@@ -133,6 +136,7 @@ struct BranchCommit: View {
             Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
             Text(job.branchLabel).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(job.hasBranch ? foreground : metadata)
+            if let input = job.inputLabel { Text(input).fontWeight(.medium).fixedSize() }
             Text(job.shortCommit).font(.caption.monospaced()).fixedSize()
         }
         .font(.caption)
@@ -282,10 +286,17 @@ private struct JobDetails: View {
         DisclosureGroup {
             ScrollView {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                    if let input = job.inputLabel { field("Input", input) }
+                    if let directory = job.workingDir {
+                        field("Working directory", directory).help("Relative to the submitting worktree.")
+                    }
+                    if let isolation = job.isolationLabel {
+                        field("Isolated", isolation).help("Whether the submitter marked the job as safe to run in parallel.")
+                    }
                     field("Command", Display.commandLine(job.argv), monospaced: true)
                     field("Branch", job.branchLabel)
                     field("Commit", job.commit, monospaced: true)
-                    field("Source", job.sourcePath)
+                    field("Worktree", job.sourcePath)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 6)

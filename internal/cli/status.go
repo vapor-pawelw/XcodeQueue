@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -144,6 +145,7 @@ func toJobStatus(job model.Job, now time.Time) model.JobStatus {
 		Commit:           source.Commit,
 		Branch:           source.Branch,
 		SourcePath:       source.Worktree,
+		SourceMode:       job.Request.SourceMode,
 		Argv:             job.Request.Argv,
 		AdmittedAt:       job.AdmittedAt.UTC(),
 		ClaimedAt:        utc(job.ClaimedAt),
@@ -154,6 +156,9 @@ func toJobStatus(job model.Job, now time.Time) model.JobStatus {
 		ExitCode:         job.ExitCode,
 		Diagnostic:       job.Diagnostic,
 		AssetDiagnostics: job.AssetDiagnostics,
+	}
+	if source.WorkingDir != "." {
+		status.WorkingDir = source.WorkingDir
 	}
 
 	queueEnd := now
@@ -200,7 +205,11 @@ func describeJob(out *strings.Builder, job model.JobStatus) {
 	if job.Outcome != "" {
 		state = string(job.Outcome)
 	}
-	fmt.Fprintf(out, "Job %s %s (commit %s)", job.ID, state, job.Commit)
+	input := "commit"
+	if job.SourceMode == model.SourceSnapshot {
+		input = "snapshot commit"
+	}
+	fmt.Fprintf(out, "Job %s %s (%s %s)", job.ID, state, input, job.Commit)
 	if job.ExitCode != nil {
 		fmt.Fprintf(out, ", exit code %d", *job.ExitCode)
 	}
@@ -212,7 +221,11 @@ func describeJob(out *strings.Builder, job model.JobStatus) {
 	if branch == "" {
 		branch = "detached HEAD"
 	}
-	fmt.Fprintf(out, "\n  Source: %s (%s)\n  Argv: %q\n", job.SourcePath, branch, job.Argv)
+	fmt.Fprintf(out, "\n  Source: %s (%s)\n", jobPath(job.SourcePath), branch)
+	if job.WorkingDir != "" {
+		fmt.Fprintf(out, "  Working directory: %s\n", jobPath(job.WorkingDir))
+	}
+	fmt.Fprintf(out, "  Argv: %q\n", job.Argv)
 	if job.LastOutputAt != nil {
 		fmt.Fprintf(out, "  Last output: %s\n", job.LastOutputAt.Format(time.RFC3339Nano))
 	}
@@ -223,6 +236,13 @@ func describeJob(out *strings.Builder, job model.JobStatus) {
 		fmt.Fprintf(out, "  Asset %s (%s)\n", asset.Path, asset.ObjectID)
 		describeDiagnostic(out, asset.Diagnostic)
 	}
+}
+
+func jobPath(path string) string {
+	if strings.IndexFunc(path, func(r rune) bool { return !strconv.IsPrint(r) }) >= 0 {
+		return strconv.Quote(path)
+	}
+	return path
 }
 
 func describeBuilder(out *strings.Builder, builder model.BuilderStatus) {

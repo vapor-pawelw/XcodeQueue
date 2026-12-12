@@ -165,6 +165,9 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
     public var commit: String
     public var branch: String
     public var sourcePath: String
+    public var sourceMode: String?
+    public var workingDir: String?
+    public var isolated: Bool?
     public var argv: [String]
     public var admittedAt: Date
     public var claimedAt: Date?
@@ -200,6 +203,9 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
         commit = try c.decode(String.self, forKey: .commit)
         branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? ""
         sourcePath = try c.decode(String.self, forKey: .sourcePath)
+        sourceMode = try c.decodeIfPresent(String.self, forKey: .sourceMode)
+        workingDir = try c.decodeIfPresent(String.self, forKey: .workingDir)
+        isolated = try c.decodeIfPresent(Bool.self, forKey: .isolated)
         argv = try c.decode([String].self, forKey: .argv)
         admittedAt = try c.decode(Date.self, forKey: .admittedAt)
         claimedAt = try c.decodeIfPresent(Date.self, forKey: .claimedAt)
@@ -216,6 +222,7 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, sequence, phase, outcome, commit, branch, sourcePath, argv, admittedAt
+        case sourceMode, workingDir, isolated
         case claimedAt, startedAt, exitedAt, finishedAt, lastOutputAt
         case queueSeconds, runSeconds, exitCode, diagnostic, assetDiagnostics
     }

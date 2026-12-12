@@ -38,11 +38,11 @@ private struct RealQueue {
     func cleanUp() { try? FileManager.default.removeItem(at: root) }
 
     @discardableResult
-    func run(_ executable: String, _ args: [String]) throws -> String {
+    func run(_ executable: String, _ args: [String], in directory: URL? = nil) throws -> String {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = args
-        p.currentDirectoryURL = repo
+        p.currentDirectoryURL = directory ?? repo
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
@@ -83,6 +83,39 @@ private struct RealQueue {
         try await scenario(xq: oldXQ!, expectNumbered: false)
     }
 
+    @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
+    func snapshotContextSurvivesAJobFromAnotherWorktree() async throws {
+        let queue = try RealQueue(xq: realXQ!); defer { queue.cleanUp() }
+        let linked = queue.root.appendingPathComponent("task worktree", isDirectory: true)
+        try queue.run("/usr/bin/git", ["worktree", "add", "-q", "-b", "task", linked.path])
+        let app = linked.appendingPathComponent("Team App", isDirectory: true)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try "private-output\n".write(to: app.appendingPathComponent("input.txt"), atomically: true, encoding: .utf8)
+
+        try queue.xq("init", "--builder-pool")
+        let reference = try queue.run(queue.wrapper.path, [
+            "run", "--snapshot", "--include", "Team App/input.txt", "--isolated", "--request-id", "private-request",
+            "--", "/bin/cat", "input.txt",
+        ], in: app)
+        #expect(try queue.xq("wait", reference, "--timeout", "30s").contains("snapshot commit"))
+        #expect(try queue.xq("logs", reference) == "private-output")
+
+        let client = XQClient(executable: queue.wrapper, repository: queue.repo)
+        let status = try await client.queueStatus()
+        let job = try await client.jobStatus(reference)
+        #expect(status.jobs == [job])
+        #expect(job.reference == reference && job.outcome == .succeeded && job.exitCode == 0)
+        let physicalWorktree = try queue.run("/bin/pwd", ["-P"], in: linked)
+        #expect(job.sourcePath == physicalWorktree)
+        #expect(job.workingDir == "Team App" && job.sourceMode == "snapshot" && job.isolated == true)
+        let before = queue.recordedCalls()
+        let summary = job.agentSummary(repositoryPath: queue.repo.path)
+        #expect(summary.contains("Repository: \(queue.repo.path)\nWorktree: \(job.sourcePath)"))
+        #expect(summary.contains("Commit: \(job.commit)\nInput: Snapshot\nIsolated: Yes"))
+        #expect(!summary.contains("private-") && !summary.contains("input.txt"))
+        #expect(queue.recordedCalls() == before)
+    }
+
     /// Submit three jobs like an agent, then drive the GUI model with whatever
     /// ids that xq returned. Every command and copied text must be those ids.
     private func scenario(xq: String, expectNumbered: Bool) async throws {
@@ -106,6 +139,11 @@ private struct RealQueue {
         }
         #expect(model.queuedJobs.map(\.reference) == [waiting])
         #expect(model.historyJobs.map(\.reference) == [done])
+        let history = try #require(model.historyJobs.first)
+        let summary = history.agentSummary(repositoryPath: model.snapshot?.worktreePath)
+        #expect(summary.hasPrefix("XcodeQueue job: \(done)\n"))
+        #expect(history.inputLabel == nil && history.isolationLabel == nil && history.workingDir == nil)
+        #expect(!summary.contains("done-output"))
         #expect(model.queuedJobs.first?.title.headline == "bazel test //app:tests")
         #expect(model.runningJobs.first?.title.headline == "sh -c · echo live-output; sleep 60")
         #expect(model.queuedJobs.first?.branchLabel == "feature/refs")
