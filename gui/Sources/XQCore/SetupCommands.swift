@@ -14,19 +14,34 @@ public enum BuilderChoice: Hashable, Sendable {
     }
 }
 
+/// Creating a pool and upgrading a queue have distinct preconditions. There
+/// is deliberately no command for an unconditional pool request.
+public enum BuilderInitialization: Equatable, Sendable {
+    case create(BuilderChoice)
+    case upgradeToPool
+
+    var choice: BuilderChoice {
+        switch self {
+        case .create(let choice): choice
+        case .upgradeToPool: .pool
+        }
+    }
+}
+
 /// `xq init` and `xq install`: explicit user-triggered setup commands. They
 /// are separate from the queue controls in `XQCommand`.
 public enum XQSetupCommand: Equatable, Sendable {
-    case initialize(BuilderChoice)
+    case initialize(BuilderInitialization)
     case install(AgentClient)
 
     /// The argv after the executable path. One install target per call; the
     /// GUI never passes `all`, so one client's conflict cannot hide another.
     public var arguments: [String] {
         switch self {
-        case .initialize(.dedicated): ["init"]
-        case .initialize(.pool): ["init", "--builder-pool"]
-        case .initialize(.mainWorktree): ["init", "--use-main-worktree"]
+        case .initialize(.create(.dedicated)): ["init"]
+        case .initialize(.create(.pool)): ["init", "--builder-pool", "--if-unregistered"]
+        case .initialize(.create(.mainWorktree)): ["init", "--use-main-worktree"]
+        case .initialize(.upgradeToPool): ["init", "--builder-pool", "--if-paused-single"]
         case .install(let client): ["install", client.installTarget]
         }
     }
@@ -42,8 +57,8 @@ public enum XQSetupCommand: Equatable, Sendable {
 
 extension XQClient {
     /// Runs `xq init`, the registration step. Throws on a nonzero exit.
-    public func initialize(_ choice: BuilderChoice = .dedicated) async throws -> CommandResult {
-        let result = try await runSetup(.initialize(choice))
+    public func initialize(_ initialization: BuilderInitialization = .create(.dedicated)) async throws -> CommandResult {
+        let result = try await runSetup(.initialize(initialization))
         guard result.exitCode == 0 else {
             throw XQError.commandFailed(
                 command: "init", exitCode: result.exitCode,

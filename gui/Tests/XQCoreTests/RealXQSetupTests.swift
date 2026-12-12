@@ -6,6 +6,7 @@ import Testing
 /// and temporary Git worktrees. Set `XQ_BIN` to a built binary
 /// (`go build -o /tmp/xq ./cmd/xq`); without it these tests are skipped.
 private let realXQ: String? = ProcessInfo.processInfo.environment["XQ_BIN"]
+private let oldXQ: String? = ProcessInfo.processInfo.environment["XQ_OLD_BIN"]
 
 private struct RealRepo {
     let root: URL
@@ -50,10 +51,11 @@ private struct RealRepo {
 
 @MainActor
 @Suite(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary")) struct RealXQSetupTests {
-    private func model(_ repo: RealRepo, worktree: URL) -> SetupViewModel {
+    private func model(_ repo: RealRepo, worktree: URL,
+                       runner: @escaping @Sendable () -> any CommandRunning = { ProcessCommandRunner() }) -> SetupViewModel {
         SetupViewModel(
             settings: GUISettings(cliPath: repo.wrapper.path, repositoryPath: worktree.path),
-            locator: ExecutableLocator(environment: [:], home: repo.home.path) { _ in false })
+            locator: ExecutableLocator(environment: [:], home: repo.home.path) { _ in false }, runner: runner)
     }
 
     @Test func installsIdempotentlyIntoTheSelectedLinkedWorktreeOnly() async throws {
@@ -207,6 +209,67 @@ private struct RealRepo {
         #expect(pool.builders?.first?.path == before.builder.path)
         #expect(pool.jobs.map(\.id) == ["job-1", "job-2"])
         #expect(pool.jobs.map(\.state) == [.outcome(.cancelled), .phase(.queued)])
+    }
+
+    /// Delay delivery of the final read after the subprocess has exited. This
+    /// puts the competing CLI action in the exact gap only guarded init closes.
+    @Test(arguments: [false, true])
+    func competingInitOrResumeAfterPreflightCannotPromoteTheQueue(_ upgrading: Bool) async throws {
+        let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
+        let gate = DelayedSetupReply(["status", "--json"], skip: 1)
+        let setup = model(repo, worktree: repo.linked, runner: { gate })
+        let competitor = try model(repo, worktree: repo.main).settings.makeClient()
+        if upgrading {
+            _ = try await competitor.initialize()
+            try await competitor.pause()
+        }
+        setup.installTerminalCommand = false
+        setup.selectedClients = [.codex]
+        var applied = false
+        setup.onApplied = { _ in applied = true }
+        await setup.checkQueue()
+        setup.builderChoice = .pool
+        try #require(setup.canConfirm && setup.plannedActions.first?.kind == .queue)
+        let submitted = Task { await setup.confirm() }
+        await gate.waitForReply()
+        do {
+            if upgrading { try await competitor.resume() }
+            else { _ = try await competitor.initialize() }
+        } catch {
+            await gate.deliver()
+            await submitted.value
+            throw error
+        }
+        await gate.deliver()
+        await submitted.value
+        let flag = upgrading ? "--if-paused-single" : "--if-unregistered"
+        #expect(setup.queueSetupError?.contains(flag) == true && setup.queueSetupError?.contains("xq status") == true)
+        #expect(!applied && setup.registration == .registered(.dedicated))
+        #expect(!repo.exists(".codex", in: repo.linked))
+        let current = try await competitor.queueStatus()
+        #expect(current.builder.mode == .dedicated && !current.paused && current.builders == nil)
+    }
+
+    @Test(.enabled(if: oldXQ != nil, "set XQ_OLD_BIN to an xq without conditional pool setup"), arguments: [false, true])
+    func oldCLIRefusesPoolSetupWithoutFallback(_ upgrading: Bool) async throws {
+        let repo = try RealRepo(xq: oldXQ!); defer { repo.cleanUp() }
+        let setup = model(repo, worktree: repo.main)
+        let client = try setup.settings.makeClient()
+        if upgrading {
+            _ = try await client.initialize()
+            try await client.pause()
+        }
+        setup.installTerminalCommand = false
+        await setup.checkQueue()
+        setup.builderChoice = .pool
+        try #require(setup.canConfirm)
+        await setup.confirm()
+        #expect(setup.queueSetupError?.contains("bundled xq") == true)
+        #expect(setup.registration == (upgrading ? .registered(.dedicated) : .unregistered))
+        if upgrading {
+            let current = try await client.queueStatus()
+            #expect(current.paused && current.builder.mode == .dedicated)
+        }
     }
 
     // MARK: Streamlined setup with the real binary

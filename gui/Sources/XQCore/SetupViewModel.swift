@@ -331,24 +331,33 @@ public final class SetupViewModel {
         }
     }
 
-    private var builderAction: PlannedAction? {
+    private var builderInitialization: BuilderInitialization? {
         guard builderRefusal == nil else { return nil }
-        switch (registration, builderChoice) {
-        case (.unregistered, .dedicated):
-            return PlannedAction(kind: .queue, title: "Create a dedicated builder",
-                                 details: ["xq init creates one linked worktree under ~/.local/share/xcodequeue and leaves your checkout free."])
-        case (.unregistered, .mainWorktree):
-            return PlannedAction(kind: .queue, title: "Register the repository’s main worktree as the builder",
-                                 details: ["xq init --use-main-worktree", BuilderChoice.mainWorktree.explanation])
-        case (.unregistered, .pool):
-            return PlannedAction(kind: .queue, title: "Create two dedicated builders",
-                                 details: ["xq init --builder-pool creates two persistent worktrees under ~/.local/share/xcodequeue.",
-                                           BuilderChoice.pool.explanation])
-        case (.registered(.dedicated), .pool):
-            return PlannedAction(kind: .queue, title: "Add a second dedicated builder",
-                                 details: ["xq init --builder-pool keeps the first builder, history and queued jobs. The queue stays paused until you resume it.",
-                                           BuilderChoice.pool.explanation])
+        switch registration {
+        case .unregistered: return .create(builderChoice)
+        case .registered(.dedicated) where builderChoice == .pool: return .upgradeToPool
         default: return nil
+        }
+    }
+
+    private var builderAction: PlannedAction? {
+        guard let initialization = builderInitialization else { return nil }
+        let command = "xq " + XQSetupCommand.initialize(initialization).arguments.joined(separator: " ")
+        switch initialization {
+        case .create(.dedicated):
+            return PlannedAction(kind: .queue, title: "Create a dedicated builder",
+                                 details: ["\(command) creates one linked worktree under ~/.local/share/xcodequeue and leaves your checkout free."])
+        case .create(.mainWorktree):
+            return PlannedAction(kind: .queue, title: "Register the repository’s main worktree as the builder",
+                                 details: [command, BuilderChoice.mainWorktree.explanation])
+        case .create(.pool):
+            return PlannedAction(kind: .queue, title: "Create two dedicated builders",
+                                 details: ["\(command) creates two persistent worktrees under ~/.local/share/xcodequeue.",
+                                           BuilderChoice.pool.explanation])
+        case .upgradeToPool:
+            return PlannedAction(kind: .queue, title: "Add a second dedicated builder",
+                                 details: ["\(command) keeps the first builder, history and queued jobs. The queue stays paused until you resume it.",
+                                           BuilderChoice.pool.explanation])
         }
     }
 
@@ -444,19 +453,19 @@ public final class SetupViewModel {
         lastBuilder = next
     }
 
-    private func runQueueSetup(_ choice: BuilderChoice, request: UUID) async {
+    private func runQueueSetup(_ initialization: BuilderInitialization, request: UUID) async {
         guard targetIsCurrent(request) else { return }
         activity = .settingUpQueue
         queueSetupMessage = nil; queueSetupError = nil
         do {
-            let result = try await client().initialize(choice)
+            let result = try await client().initialize(initialization)
             guard targetIsCurrent(request) else { return }
             queueSetupMessage = result.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
             guard targetIsCurrent(request) else { return }
             var message = (error as? XQError)?.errorDescription ?? error.localizedDescription
-            if choice == .pool && (message.contains("unknown flag") || message.contains("flag provided but not defined")) {
-                message += " Choose the bundled xq in Advanced or update your custom xq to support --builder-pool."
+            if initialization.choice == .pool && (message.contains("unknown flag") || message.contains("flag provided but not defined")) {
+                message += " Choose the bundled xq in Advanced or update your custom xq to support conditional builder pool setup."
             }
             queueSetupError = message
         }
@@ -496,30 +505,35 @@ public final class SetupViewModel {
 
     // MARK: Confirmed setup
 
-    /// Revalidate the reviewed registration immediately before init. Once setup
-    /// starts, each selected step reports its own outcome, even on a CLI refusal.
+    /// Revalidate before init and pass the reviewed condition to the CLI.
+    /// A refused pool request stops the plan. Never retry without the guard.
     public func confirm() async {
         guard canConfirm, targetIsCurrent(operation) else { return }
         let reviewed = registration
         let reviewedPath = lastBuilder?.path
         let planned = plannedActions
-        let choice = planned.contains { $0.kind == .queue } ? builderChoice : nil
+        let initialization = builderInitialization
         let request = UUID()
         operation = request
         reviewNotice = nil
         isConfirming = true
         defer { if request == operation { isConfirming = false } }
 
-        if let choice {
+        if let initialization {
             await readQueue(request)
             guard request == operation else { return }
-            guard reviewed == registration, choice == builderChoice, builderAction != nil else {
+            guard reviewed == registration, initialization == builderInitialization else {
                 reviewNotice = "The queue changed or could not be verified. No setup steps ran. Review the queue and try again."
                 return
             }
-            await runQueueSetup(choice, request: request)
+            await runQueueSetup(initialization, request: request)
+            guard request == operation else { return }
         }
-        for action in planned {
+        let poolRefused = initialization?.choice == .pool && queueSetupError != nil
+        if poolRefused && planned.count > 1 {
+            reviewNotice = "Pool setup failed. The remaining agent and Terminal changes were skipped. Review the queue before retrying."
+        }
+        for action in planned where !poolRefused {
             guard request == operation else { return }
             switch action.kind {
             case .queue: break
@@ -538,13 +552,13 @@ public final class SetupViewModel {
         refreshTerminalStatus()
         await readQueue(request)
         guard request == operation else { return }
-        if let choice {
+        if let initialization {
             guard queueSetupError == nil else { return }
-            guard registration == .registered(choice.mode) else {
+            guard registration == .registered(initialization.choice.mode) else {
                 queueSetupError = "xq did not confirm the requested builder. Check xq status and refresh before retrying."
                 return
             }
-            if reviewed == .registered(.dedicated), choice == .pool {
+            if initialization == .upgradeToPool {
                 guard lastBuilder?.path == reviewedPath, lastBuilder?.safety == .safeToEdit else {
                     reviewNotice = "Two builders are registered, but the original checkout or pause could not be verified. Check xq status before editing or resuming."
                     return

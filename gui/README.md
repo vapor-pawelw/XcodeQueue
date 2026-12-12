@@ -96,11 +96,16 @@ can overlap. Ordinary jobs run one at a time.
 **Existing queues** keep their registration. **Use Queue Only** opens a different
 registered queue without applying pending changes. To add a second dedicated
 builder, pause the queue and wait for checkout verification and worker exit.
-Choose **Advanced → Add a second builder**, review and confirm. Setup checks
-again before `xq init --builder-pool`, preserves history and pending jobs, and
-leaves the queue paused. Resume it explicitly when ready. Setup cannot convert
-a main-worktree builder or shrink a pool. The queue header shows both slots and
-their jobs. **Details** includes copyable paths, health and full diagnostics.
+Choose **Advanced → Add a second builder**, review and confirm. Setup preserves
+history and pending jobs and leaves the queue paused. Resume it explicitly when
+ready. Setup cannot convert a main-worktree builder or shrink a pool. The queue
+header shows both slots and their jobs. **Details** includes copyable paths,
+health and full diagnostics.
+
+For a new pool, setup runs `xq init --builder-pool --if-unregistered`. An
+upgrade uses `xq init --builder-pool --if-paused-single`. If the CLI refuses
+the request, setup skips the remaining installations and never retries without
+the condition. Refresh and review the current queue before trying again.
 
 **Review**: the queue is read (`xq status --json`, read-only) and the page lists
 exactly what **Set Up** will do: register or upgrade the chosen builders, add the

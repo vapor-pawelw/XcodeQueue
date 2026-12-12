@@ -43,14 +43,14 @@ private extension FakeCLI {
         let action = try #require(setup.plannedActions.first)
         #expect(action.title == "Create two dedicated builders")
         let detail = action.details.joined(separator: " ")
-        for text in ["xq init --builder-pool", "--isolated", "extra disk space", "existing worktrees"] {
+        for text in ["xq init --builder-pool --if-unregistered", "--isolated", "extra disk space", "existing worktrees"] {
             #expect(detail.contains(text))
         }
         #expect(flow.cli.calls() == [["status", "--json"]] && flow.homeIsEmpty)
         try flow.cli.setPoolStatus(as: "after-init.json")
         await setup.confirm()
         #expect(flow.cli.calls() == [
-            ["status", "--json"], ["status", "--json"], ["init", "--builder-pool"], ["status", "--json"],
+            ["status", "--json"], ["status", "--json"], ["init", "--builder-pool", "--if-unregistered"], ["status", "--json"],
         ])
         #expect(setup.registration == .registered(.pool) && setup.queueSetupError == nil)
         #expect(setup.plannedActions.isEmpty && !setup.canConfirm && flow.homeIsEmpty)
@@ -75,6 +75,7 @@ private extension FakeCLI {
         #expect(setup.builderChoice == .pool && setup.canConfirm)
         let action = try #require(setup.plannedActions.first)
         #expect(action.title == "Add a second dedicated builder")
+        #expect(action.details.first?.contains("xq init --builder-pool --if-paused-single") == true)
         #expect(action.details.first?.contains("history and queued jobs") == true)
         #expect(action.details.first?.contains("stays paused") == true)
         setup.selectedClients = []
@@ -83,7 +84,7 @@ private extension FakeCLI {
         await setup.confirm()
         #expect(setup.registration == .registered(.pool))
         #expect(setup.reviewNotice == nil && setup.queueSetupError == nil)
-        #expect(flow.cli.calls().filter { $0.first != "status" } == [["init", "--builder-pool"]])
+        #expect(flow.cli.calls().filter { $0.first != "status" } == [["init", "--builder-pool", "--if-paused-single"]])
     }
 
     @Test func unexpectedResumeDuringUpgradeIsReportedWithoutChangingDispatch() async throws {
@@ -99,7 +100,7 @@ private extension FakeCLI {
         await setup.confirm()
         #expect(setup.reviewNotice?.contains("xq status") == true && applied == nil)
         #expect(setup.registration == .registered(.pool) && setup.existingQueueSettings != nil)
-        #expect(flow.cli.calls().filter { $0.first != "status" } == [["init", "--builder-pool"]])
+        #expect(flow.cli.calls().filter { $0.first != "status" } == [["init", "--builder-pool", "--if-paused-single"]])
     }
 
     @Test(arguments: ["slotPath", "summaryPath", "reorderedSlots", "restoringOutcome"])
@@ -243,7 +244,7 @@ private extension FakeCLI {
         #expect(setup.queueSetupError?.contains("flag provided but not defined") == true)
         #expect(setup.queueSetupError?.contains("bundled xq") == true)
         #expect(setup.builderChoice == .pool && setup.canConfirm)
-        #expect(flow.cli.calls().filter { $0.first != "status" } == [["init", "--builder-pool"]])
+        #expect(flow.cli.calls().filter { $0.first != "status" } == [["init", "--builder-pool", "--if-unregistered"]])
 
         try FileManager.default.removeItem(at: flow.cli.directory.appendingPathComponent("fail-init"))
         try flow.cli.setStatus("idle", as: "after-init.json")
@@ -272,6 +273,26 @@ private extension FakeCLI {
         await setup.confirm()
         #expect(setup.builderChoice == .dedicated && setup.reviewNotice != nil && !setup.hasRun)
         #expect(flow.cli.calls().allSatisfy { $0 == ["status", "--json"] } && flow.homeIsEmpty)
+    }
+
+    @Test(arguments: ["--if-unregistered", "--if-paused-single"])
+    func olderPoolCLIRejectingTheConditionNeverReceivesAnUnguardedRetry(_ flag: String) async throws {
+        let upgrading = flag == "--if-paused-single"
+        let flow = try SetupFixture(registered: upgrading); defer { flow.cleanUp() }
+        if upgrading { try flow.cli.setPausedDedicated() }
+        try flow.cli.write("xq init: flag provided but not defined: \(flag.dropFirst())", as: "fail-init")
+        let setup = flow.model()
+        setup.selectedClients = [.codex]
+        var applied = false
+        setup.onApplied = { _ in applied = true }
+        await setup.checkQueue()
+        setup.builderChoice = .pool
+        await setup.confirm()
+        #expect(flow.cli.calls().filter { $0.first != "status" } == [["init", "--builder-pool", flag]])
+        #expect(setup.queueSetupError?.contains("flag provided but not defined") == true)
+        #expect(setup.queueSetupError?.contains("bundled xq") == true)
+        #expect(setup.builderChoice == .pool && setup.canConfirm && !applied)
+        #expect(setup.outcomes.isEmpty && setup.terminalOutcome == nil && flow.homeIsEmpty)
     }
 
     @Test func transientReadFailureKeepsTheExplicitChoiceButInvalidatesPermission() async throws {
