@@ -63,7 +63,7 @@ struct SetupFixture {
         await setup.checkQueue()
         #expect(setup.registration == .unregistered)
         #expect(setup.plannedActions.map(\.kind) == [.queue, .agent(.claude), .agent(.codex), .terminal])
-        #expect(setup.plannedActions.last?.details == ["Copy xq to ~/.local/bin/xq", "Put ~/.local/bin first on PATH in ~/.zshenv and ~/.zprofile (new Terminal windows and agent hooks)"])
+        #expect(setup.plannedActions.last?.details == ["Copy xq to ~/.local/bin/xq", "Put ~/.local/bin first on PATH in ~/.zshenv and ~/.zprofile for new Terminal windows"])
         #expect(flow.cli.calls() == [["status", "--json"]], "planning only reads")
         #expect(flow.homeIsEmpty)
 
@@ -71,7 +71,7 @@ struct SetupFixture {
         await setup.confirm()
 
         #expect(flow.cli.calls() == [
-            ["status", "--json"], ["status", "--json"], ["init"], ["install", "claude"], ["install", "codex"], ["status", "--json"],
+            ["status", "--json"], ["status", "--json"], ["init"], ["install", "claude", "--global"], ["install", "codex", "--global"], ["status", "--json"],
         ], "dedicated builder by default, one install per client, queue read again")
         #expect(setup.hasRun && setup.registration == .registered(.dedicated))
         #expect(setup.outcomes[.claude]?.isSuccess == true && setup.outcomes[.codex]?.isSuccess == true)
@@ -97,7 +97,7 @@ struct SetupFixture {
         setup.onApplied = { applied = $0 }
         await setup.confirm()
         #expect(applied?.cliSource == .bundled && applied?.cliPath == flow.cli.executable.path)
-        #expect(flow.cli.calls() == [["status", "--json"], ["install", "opencode"], ["status", "--json"]])
+        #expect(flow.cli.calls() == [["status", "--json"], ["install", "opencode", "--global"], ["status", "--json"]])
         #expect(flow.homeIsEmpty, "the Terminal command was not chosen")
     }
 
@@ -157,7 +157,7 @@ struct SetupFixture {
         try FileManager.default.removeItem(at: flow.cli.directory.appendingPathComponent("install-claude.code"))
         await setup.confirm()
         #expect(setup.outcomes[.claude]?.isSuccess == true)
-        #expect(flow.cli.calls().filter { $0 == ["install", "opencode"] }.count == 1)
+        #expect(flow.cli.calls().filter { $0 == ["install", "opencode", "--global"] }.count == 1)
         #expect(setup.plannedActions.isEmpty)
     }
 

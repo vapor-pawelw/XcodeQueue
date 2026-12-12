@@ -93,13 +93,13 @@ private struct Sandbox {
         setup.selectedClients.insert(.claude)   // manual choice, not detected
         setup.selectedClients.remove(.codex)
         await setup.installSelected()
-        #expect(cli.calls() == [["install", "claude"]])
+        #expect(cli.calls() == [["install", "claude", "--global"]])
 
         let empty = SetupViewModel(settings: cli.settings, locator: try Sandbox().locator(path: nil))
         #expect(empty.detected.isEmpty && empty.selectedClients.isEmpty)
         empty.selectedClients = [.opencode]
         await empty.installSelected()
-        #expect(cli.calls().last == ["install", "opencode"])
+        #expect(cli.calls().last == ["install", "opencode", "--global"])
     }
 
     // MARK: Install through the CLI client
@@ -107,6 +107,7 @@ private struct Sandbox {
     @Test func installsEachSelectedClientAsOneArgvInTheWorktree() async throws {
         let cli = try worktreeCLI(); defer { cli.cleanUp() }
         let setup = SetupViewModel(settings: cli.settings, locator: try Sandbox().locator(path: nil))
+        setup.agentScope = .worktree
         setup.selectedClients = [.opencode, .claude, .codex]
         await setup.installSelected()
         #expect(cli.calls() == [["install", "claude"], ["install", "codex"], ["install", "opencode"]])

@@ -47,6 +47,9 @@ struct SetupSheet: View {
         .background(SwipeCatcher(setup: setup))
         .animation(.easeInOut(duration: 0.2), value: setup.page)
         .interactiveDismissDisabled(setup.isConfirming)
+        .task(id: setup.settings) {
+            await setup.inspectAgents(debounce: true)
+        }
         // Reading the queue is safe, so the review always knows whether a builder is still needed.
         .task(id: setup.settings) {
             guard setup.scope != nil, setup.canRunCLI else { return }
@@ -109,8 +112,8 @@ struct SetupSheet: View {
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("setup-done")
             } else {
-                Button(setup.hasRun ? "Try Again" : "Set Up") { [reviewed = setup.terminalStatus] in
-                    Task { await setup.confirm(reviewedTerminal: reviewed) }
+                Button(setup.hasRun ? "Try Again" : "Set Up") { [reviewed = setup.terminalStatus, agents = setup.agentSelection] in
+                    Task { await setup.confirm(reviewedTerminal: reviewed, reviewedAgents: agents) }
                 }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
@@ -153,36 +156,12 @@ private struct ChoosePage: View {
                     }
                     .padding(4)
                 }
-                GroupBox("Agent integrations") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(AgentClient.allCases) { client in
-                            Toggle(isOn: Binding(
-                                get: { setup.selectedClients.contains(client) },
-                                set: { if $0 { setup.selectedClients.insert(client) } else { setup.selectedClients.remove(client) } }
-                            )) {
-                                HStack(spacing: 6) {
-                                    Text(client.displayName)
-                                    if let detection = setup.detection(for: client) {
-                                        Text("Detected").font(.caption).foregroundStyle(.secondary)
-                                            .help("Found at \(detection.path)")
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .accessibilityIdentifier("setup-client-\(client.rawValue)")
-                        }
-                        Text(setup.detected.isEmpty
-                             ? "Installs into the selected worktree."
-                             : "Installs into this worktree. Detected agents may still require trust approval.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .padding(4)
-                }
+                AgentChoices(setup: setup)
                 GroupBox("Terminal command") {
                     if setup.terminalStatus.isChoice {
                         Toggle(isOn: $setup.installTerminalCommand) { terminalLabel }
                             .accessibilityIdentifier("setup-terminal")
-                            .help("Lets you and your agents run xq from new Terminal windows.")
+                            .help("Makes xq available in new Terminal windows. Account integrations include their own copy.")
                     } else {
                         terminalLabel
                             .accessibilityElement(children: .combine)
@@ -309,6 +288,81 @@ struct TerminalStatusLine: View {
     }
 }
 
+private struct AgentChoices: View {
+    @Bindable var setup: SetupViewModel
+
+    var body: some View {
+        // A GroupBox label is exposed as one heading on macOS, swallowing
+        // the picker from keyboard and assistive-technology navigation.
+        VStack(spacing: 4) {
+            HStack {
+                Text("Agent integrations")
+                    .font(.callout.weight(.medium))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Picker("Install for", selection: $setup.agentScope) {
+                    ForEach(AgentInstallScope.allCases, id: \.self) { scope in
+                        Text(scope.title).tag(scope)
+                            .accessibilityIdentifier("setup-scope-\(scope.rawValue)")
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityIdentifier("setup-agent-scope")
+            }
+            .padding(.leading, 10)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(AgentClient.allCases) { client in
+                            choice(client)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    Text(setup.agentScope.explanation)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("setup-agent-explanation")
+                }
+                .padding(4)
+            }
+        }
+    }
+
+    @ViewBuilder private func choice(_ client: AgentClient) -> some View {
+        if setup.installedForAccount(client) {
+            Label {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(client.displayName)
+                    Text(setup.integrationHint(for: client) ?? "Installed")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("setup-installed-\(client.rawValue)")
+            .help("Integration files match this copy of xq. Check hook trust in \(client.displayName).")
+        } else {
+            Toggle(isOn: Binding(
+                get: { setup.selectedClients.contains(client) },
+                set: { setup.selectClient(client, selected: $0) }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(client.displayName)
+                    if let hint = setup.integrationHint(for: client) {
+                        Text(hint).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .toggleStyle(.checkbox)
+            .accessibilityIdentifier("setup-client-\(client.rawValue)")
+            .help(setup.accountFiles(for: client)?.detail ?? setup.detection(for: client)?.path ?? client.displayName)
+        }
+    }
+}
+
 private struct ScopeSummary: View {
     let scope: WorktreeScope?
     let path: String
@@ -334,7 +388,7 @@ private struct ScopeSummary: View {
             Label("No Git worktree found at this folder. xq will refuse to set it up.", systemImage: "exclamationmark.triangle")
                 .font(.caption).foregroundStyle(.orange)
         } else if !compact {
-            Text("Choose the repository, or the task worktree you want agents to use.")
+            Text("Choose a Git repository or linked worktree for the queue.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -361,7 +415,7 @@ private struct ReviewPage: View {
                 } else if let notice = setup.reviewNotice {
                     SetupWarning(reason: notice)
                 }
-                let actions = setup.plannedActions
+                let actions = setup.reviewActions
                 if !actions.isEmpty {
                     GroupBox(setup.hasRun ? "Still to do" : "Planned changes") {
                         VStack(alignment: .leading, spacing: 10) {
@@ -371,6 +425,17 @@ private struct ReviewPage: View {
                                     ForEach(action.details, id: \.self) { detail in
                                         Text(detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                                             .padding(.leading, 26)
+                                    }
+                                    if !action.files.isEmpty {
+                                        DisclosureGroup("Integration files (\(action.files.count))") {
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                ForEach(action.files, id: \.self) { path in
+                                                    Text(verbatim: path).font(.caption.monospaced()).textSelection(.enabled)
+                                                }
+                                            }.frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                        .font(.caption).padding(.leading, 26)
+                                        .accessibilityIdentifier("setup-agent-files")
                                     }
                                 }
                             }
@@ -529,12 +594,15 @@ private struct OutcomeView: View {
             case .conflict:
                 Label("Conflict. Existing files were preserved.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             case .failed:
-                Label("xq install failed (exit \(outcome.exitCode.map(String.init) ?? "?")).", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+                if outcome.exitCode == 2, outcome.arguments.contains("--global") {
+                    Label("This xq could not install for your account. Choose the bundled xq in Advanced or update your custom xq.",
+                          systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                } else {
+                    Label("xq install failed (exit \(outcome.exitCode.map(String.init) ?? "?")).", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+                }
             case .notRun(let message):
                 Label(message, systemImage: "xmark.octagon.fill").foregroundStyle(.red).textSelection(.enabled)
             }
-            ForEach(outcome.changed, id: \.self) { Text("＋ \($0)").font(.caption.monospaced()).textSelection(.enabled) }
-            ForEach(outcome.unchanged, id: \.self) { Text("＝ \($0) (unchanged)").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
             ForEach(outcome.conflicts, id: \.path) { conflict in
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(conflict.path): \(conflict.reason)").font(.caption.monospaced()).textSelection(.enabled)

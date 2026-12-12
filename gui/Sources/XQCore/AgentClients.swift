@@ -3,7 +3,7 @@ import Foundation
 
 /// An agent client the shared skill and hooks can be installed for. The raw
 /// value is the `xq install` target.
-public enum AgentClient: String, CaseIterable, Identifiable, Sendable {
+public enum AgentClient: String, CaseIterable, Decodable, Identifiable, Sendable {
     case claude, codex, opencode
 
     public var id: String { rawValue }
@@ -20,6 +20,18 @@ public enum AgentClient: String, CaseIterable, Identifiable, Sendable {
     /// Executable file names looked up on disk. Never run.
     var executableNames: [String] { [rawValue] }
 
+    static func localIntegrations(at worktree: String?) -> Set<AgentClient> {
+        guard let worktree else { return [] }
+        let files: [AgentClient: [String]] = [
+            .codex: [".agents/skills/xcodequeue/SKILL.md", ".codex/hooks/xcodequeue-pre-command.py"],
+            .claude: [".claude/skills/xcodequeue/SKILL.md", ".claude/hooks/xcodequeue-pre-command.sh"],
+            .opencode: [".opencode/skills/xcodequeue/SKILL.md", ".opencode/plugins/xcodequeue.js"],
+        ]
+        return Set(files.compactMap { client, names in
+            names.contains { FileManager.default.fileExists(atPath: worktree + "/" + $0) } ? client : nil
+        })
+    }
+
     /// Locations beyond PATH where each client's installer or package manager
     /// commonly places it, relative to the home folder.
     var conventionalHomeDirectories: [String] {
@@ -28,6 +40,61 @@ public enum AgentClient: String, CaseIterable, Identifiable, Sendable {
         case .codex: [".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin"]
         case .opencode: [".opencode/bin", ".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin"]
         }
+    }
+}
+
+public enum AgentInstallScope: String, CaseIterable, Sendable {
+    case account, worktree
+
+    public var title: String {
+        switch self {
+        case .account: "My account"
+        case .worktree: "This worktree"
+        }
+    }
+
+    public var explanation: String {
+        switch self {
+        case .account: "One install for all worktrees. Only repositories with a queue use it."
+        case .worktree: "Adds files to this checkout. Other worktrees may need a separate install."
+        }
+    }
+}
+
+public struct AgentSelection: Equatable, Sendable {
+    public let scope: AgentInstallScope
+    public let clients: Set<AgentClient>
+}
+
+/// File presence is separate from the client's runtime trust decision.
+public struct AgentFiles: Decodable, Equatable, Sendable {
+    public enum State: String, Decodable, Sendable { case installed, missing, update, conflict, unavailable }
+    public let target: AgentClient
+    public let state: State
+    public let paths: [String]?
+    public let detail: String?
+}
+
+struct AgentFileReport: Decodable, Sendable {
+    let schemaVersion: Int
+    let helper: String
+    private(set) var clients: [AgentFiles]
+
+    mutating func markInstalled(_ client: AgentClient) {
+        guard let index = clients.firstIndex(where: { $0.target == client }) else { return }
+        clients[index] = AgentFiles(target: client, state: .installed, paths: clients[index].paths, detail: nil)
+    }
+
+    static func decode(_ result: CommandResult) throws -> Self {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard result.exitCode == 0, !result.timedOut, !result.truncated,
+              let report = try? decoder.decode(Self.self, from: result.stdout),
+              report.schemaVersion == 1, report.clients.count == AgentClient.allCases.count,
+              Set(report.clients.map(\.target)) == Set(AgentClient.allCases) else {
+            throw XQError.malformedOutput(command: "agents", detail: "Could not check account integrations.")
+        }
+        return report
     }
 }
 

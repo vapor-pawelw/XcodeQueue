@@ -372,7 +372,7 @@ extension BuilderSetupTests {
         #expect(!setup.isBusy && setup.existingQueueSettings == setup.settings)
     }
 
-    @Test(arguments: [["init"], ["install", "claude"], ["install", "codex"]])
+    @Test(arguments: [["init"], ["install", "claude", "--global"], ["install", "codex", "--global"]])
     func changingTargetDuringConfirmationDiscardsOldResultsAndStopsFollowingSteps(_ delayed: [String]) async throws {
         let flow = try SetupFixture(); defer { flow.cleanUp() }
         let other = try SetupFixture(registered: true); defer { other.cleanUp() }
@@ -383,7 +383,7 @@ extension BuilderSetupTests {
         setup.goForward()
         setup.selectedClients = [.claude, .codex]
         // Exercise both an intermediate response and the last await in the plan.
-        let lastInstall = delayed == ["install", "codex"]
+        let lastInstall = delayed == ["install", "codex", "--global"]
         setup.installTerminalCommand = !lastInstall
         try flow.cli.setStatus("idle", as: "after-init.json")
         await setup.checkQueue()
@@ -399,7 +399,7 @@ extension BuilderSetupTests {
         await gate.deliver()
         await submitted.value
         #expect(other.cli.calls() == [["status", "--json"]])
-        #expect(flow.cli.calls().contains(["install", "codex"]) == lastInstall)
+        #expect(flow.cli.calls().contains(["install", "codex", "--global"]) == lastInstall)
         #expect(setup.queueSetupMessage == nil && setup.queueSetupError == nil && setup.outcomes.isEmpty)
         #expect(applied.isEmpty && !setup.hasRun && !setup.isBusy && flow.homeIsEmpty)
         #expect(setup.registration == .registered(.dedicated))

@@ -52,6 +52,7 @@ private struct LinkedSelection {
     @Test func previewCommandsAndAdoptionUseTheSamePhysicalWorktree() async throws {
         let selection = try LinkedSelection(); defer { selection.cleanUp() }
         let setup = selection.source.model()
+        setup.agentScope = .worktree
         setup.repositoryPath = selection.link.path
         setup.installTerminalCommand = false
         setup.selectedClients = [.codex]
@@ -76,6 +77,7 @@ private struct LinkedSelection {
     func aRedirectAfterReviewStopsEveryWrite(_ plan: String) async throws {
         let selection = try LinkedSelection(registered: plan != "newQueue"); defer { selection.cleanUp() }
         let setup = selection.source.model()
+        setup.agentScope = .worktree
         setup.repositoryPath = selection.link.path
         setup.installTerminalCommand = plan == "terminalOnly"
         setup.selectedClients = plan == "agentOnly" ? [.claude] : []
@@ -97,7 +99,7 @@ private struct LinkedSelection {
         #expect(setup.canConfirm && setup.scope?.root == selection.source.cli.repository.resolvingSymlinksInPath().path)
     }
 
-    @Test(arguments: [["status", "--json"], ["init"], ["install", "claude"], ["install", "codex"]])
+    @Test(arguments: [["status", "--json"], ["init"], ["install", "claude", "--global"], ["install", "codex", "--global"]])
     func aRedirectWhileACommandIsRunningStopsTheRemainingPlan(_ delayed: [String]) async throws {
         let selection = try LinkedSelection(); defer { selection.cleanUp() }
         let gate = DelayedSetupReply(delayed, skip: delayed.first == "status" ? 1 : 0)
@@ -136,6 +138,7 @@ private struct LinkedSelection {
     @Test func adoptionRechecksThePhysicalWorktreeWhenClicked() async throws {
         let selection = try LinkedSelection(registered: true); defer { selection.cleanUp() }
         let setup = selection.source.model()
+        setup.agentScope = .worktree
         setup.repositoryPath = selection.link.path
         await setup.checkQueue()
         #expect(setup.existingQueueSettings?.repositoryPath == selection.root)

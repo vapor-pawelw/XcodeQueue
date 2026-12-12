@@ -36,14 +36,14 @@ public struct InstallOutcome: Equatable, Sendable {
     public var isSuccess: Bool { state == .succeeded }
     public var changedNothing: Bool { isSuccess && changed.isEmpty }
 
-    public static func notRun(_ client: AgentClient, message: String) -> InstallOutcome {
+    public static func notRun(_ client: AgentClient, scope: AgentInstallScope = .worktree, message: String) -> InstallOutcome {
         InstallOutcome(
-            client: client, arguments: ["install", client.installTarget], exitCode: nil, stdout: "",
+            client: client, arguments: XQSetupCommand.install(client, scope: scope).arguments, exitCode: nil, stdout: "",
             stderr: message, state: .notRun(message), changed: [], unchanged: [], conflicts: [],
             trustSteps: [], trustDeferred: false, repositoryInstructions: nil)
     }
 
-    public static func parse(client: AgentClient, exitCode: Int32, stdout: String, stderr: String) -> InstallOutcome {
+    public static func parse(client: AgentClient, scope: AgentInstallScope = .worktree, exitCode: Int32, stdout: String, stderr: String) -> InstallOutcome {
         var changed: [String] = [], unchanged: [String] = [], trust: [String] = []
         var deferred = false
         var template: [Substring] = []
@@ -60,7 +60,7 @@ public struct InstallOutcome: Equatable, Sendable {
         let instructions = template.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         let state: State = exitCode == 0 ? .succeeded : (conflicts.isEmpty ? .failed : .conflict)
         return InstallOutcome(
-            client: client, arguments: ["install", client.installTarget], exitCode: exitCode,
+            client: client, arguments: XQSetupCommand.install(client, scope: scope).arguments, exitCode: exitCode,
             stdout: stdout, stderr: stderr, state: state, changed: changed, unchanged: unchanged,
             conflicts: conflicts, trustSteps: trust, trustDeferred: deferred,
             repositoryInstructions: instructions.isEmpty ? nil : instructions)

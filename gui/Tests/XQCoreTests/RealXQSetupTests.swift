@@ -22,7 +22,7 @@ private struct RealRepo {
         try fm.createDirectory(at: main, withIntermediateDirectories: true)
         // The GUI launches the executable directly, so HOME is set by a wrapper
         // that keeps every registration, state and builder path inside the sandbox.
-        try "#!/bin/sh\nHOME='\(home.path)' XDG_STATE_HOME= XDG_DATA_HOME= GIT_CONFIG_NOSYSTEM=1 exec '\(xq)' \"$@\"\n"
+        try "#!/bin/sh\nHOME='\(home.path)' CODEX_HOME= CLAUDE_CONFIG_DIR= XDG_CONFIG_HOME= OPENCODE_CONFIG_DIR= XDG_STATE_HOME= XDG_DATA_HOME= GIT_CONFIG_NOSYSTEM=1 exec '\(xq)' \"$@\"\n"
             .write(to: wrapper, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
         try git(main, "init", "-q", "-b", "main")
@@ -58,10 +58,80 @@ private struct RealRepo {
             locator: ExecutableLocator(environment: [:], home: repo.home.path) { _ in false }, runner: runner)
     }
 
+    @Test func accountInstallWorksAcrossWorktreesWithoutTerminalOrPerProjectFiles() async throws {
+        let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
+        let locator = ExecutableLocator(environment: [:], home: repo.home.path) { $0 == "/usr/bin/codex" }
+        func launch(_ source: URL) -> SetupViewModel {
+            SetupViewModel(
+                settings: GUISettings(cliPath: repo.wrapper.path, repositoryPath: source.path),
+                locator: locator, bundled: nil)
+        }
+        let setup = launch(repo.linked)
+        setup.installTerminalCommand = false
+        await setup.inspectAgents()
+        await setup.checkQueue()
+        #expect(setup.agentScope == .account)
+        #expect(setup.accountFiles(for: .codex)?.state == .missing)
+        #expect(setup.selectedClients == [.codex])
+        setup.selectClient(.claude, selected: true)
+        setup.goForward()
+        #expect(setup.reviewActions.count == 2, "one builder action and one grouped integration action")
+        #expect(setup.reviewActions.last?.files.contains("~/.codex/hooks.json") == true)
+        #expect(setup.reviewActions.last?.files.contains("~/.claude/settings.json") == true)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: repo.home.path).isEmpty)
+        await setup.confirm(reviewedAgents: setup.agentSelection)
+        #expect(setup.finishedOutcomes.count == 2 && setup.finishedOutcomes.allSatisfy(\.isSuccess))
+        #expect(setup.outcomes[.codex]?.arguments == ["install", "codex", "--global"])
+        #expect(setup.outcomes[.codex]?.repositoryInstructions == nil)
+        #expect(setup.outcomes[.codex]?.trustSteps.first?.contains("/hooks") == true)
+        for path in [".agents/skills/xcodequeue/SKILL.md", ".codex/hooks.json", ".claude/settings.json"] {
+            #expect(repo.exists(path, in: repo.home))
+            #expect(!repo.exists(path, in: repo.main) && !repo.exists(path, in: repo.linked))
+        }
+        #expect(!repo.exists(".config/opencode", in: repo.home))
+        #expect(!repo.exists(".local/bin/xq", in: repo.home) && !repo.exists(".zshenv", in: repo.home))
+        let helper = "\"$HOME/.local/share/xcodequeue/agents/xq\""
+        #expect(try shell(repo, in: repo.main, "\(helper) route") == "queue")
+        #expect(try shell(repo, in: repo.linked, "\(helper) route") == "queue")
+        #expect(try shell(repo, in: repo.home, "\(helper) route") == "direct")
+
+        setup.goBack()
+        #expect(setup.installedForAccount(.codex))
+        setup.agentScope = .worktree
+        #expect(setup.selectedClients.isEmpty && setup.plannedActions.isEmpty)
+        setup.selectClient(.codex, selected: true)
+        #expect(setup.plannedNotes.contains { $0.contains("twice") })
+        setup.agentScope = .account
+        #expect(setup.selectedClients.isEmpty && setup.plannedActions.isEmpty && !setup.canConfirm)
+        setup.selectClient(.codex, selected: true)
+        #expect(setup.selectedClients.isEmpty)
+
+        let reopened = launch(repo.main)
+        await reopened.inspectAgents()
+        await reopened.checkQueue()
+        #expect(reopened.accountFiles(for: .codex)?.state == .installed)
+        #expect(reopened.selectedClients.isEmpty && reopened.plannedActions.isEmpty)
+        reopened.agentScope = .worktree
+        reopened.selectClient(.codex, selected: true)
+        #expect(reopened.plannedNotes.contains { $0.contains("twice") })
+    }
+
+    @Test func refusesUnsupportedGlobalInstallWithoutFallingBackToWorktree() async throws {
+        let repo = try RealRepo(xq: oldXQ ?? realXQ!); defer { repo.cleanUp() }
+        guard oldXQ != nil else { return }
+        let setup = model(repo, worktree: repo.linked)
+        setup.selectedClients = [.codex]
+        await setup.installSelected()
+        #expect(setup.outcomes[.codex]?.isSuccess == false)
+        #expect(!repo.exists(".codex", in: repo.home) && !repo.exists(".codex", in: repo.linked))
+        #expect(!repo.exists(".agents", in: repo.home) && !repo.exists(".agents", in: repo.linked))
+    }
+
     @Test func installsIdempotentlyIntoTheSelectedLinkedWorktreeOnly() async throws {
         let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
         let setup = model(repo, worktree: repo.linked)
         #expect(setup.scope?.kind == .linkedWorktree)
+        setup.agentScope = .worktree
         setup.selectedClients = [.claude, .codex, .opencode]
         await setup.installSelected()
 
@@ -85,6 +155,7 @@ private struct RealRepo {
         try FileManager.default.createDirectory(at: skill.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "my own skill\n".write(to: skill, atomically: true, encoding: .utf8)
         let setup = model(repo, worktree: repo.main)
+        setup.agentScope = .worktree
         setup.selectedClients = [.claude, .opencode]
         await setup.installSelected()
 
@@ -121,6 +192,7 @@ private struct RealRepo {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
         let setup = model(source, worktree: link)
         setup.installTerminalCommand = false
+        setup.agentScope = .worktree
         setup.selectedClients = [.codex]
         var applied: GUISettings?
         setup.onApplied = { applied = $0 }
@@ -298,6 +370,7 @@ private struct RealRepo {
             settings: GUISettings(cliPath: repo.wrapper.path, repositoryPath: repo.linked.path, cliSource: .bundled),
             locator: ExecutableLocator(environment: [:], home: repo.home.path) { _ in false },
             terminal: terminal, bundled: repo.wrapper)
+        setup.agentScope = .worktree
         setup.selectedClients = [.claude, .opencode]
         #expect(try shell(repo, in: repo.linked, "command -v xq").isEmpty, "no xq on PATH before setup")
 

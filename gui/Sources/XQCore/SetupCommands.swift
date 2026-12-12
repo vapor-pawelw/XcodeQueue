@@ -32,7 +32,7 @@ public enum BuilderInitialization: Equatable, Sendable {
 /// are separate from the queue controls in `XQCommand`.
 public enum XQSetupCommand: Equatable, Sendable {
     case initialize(BuilderInitialization)
-    case install(AgentClient)
+    case install(AgentClient, scope: AgentInstallScope = .worktree)
 
     /// The argv after the executable path. One install target per call; the
     /// GUI never passes `all`, so one client's conflict cannot hide another.
@@ -42,7 +42,8 @@ public enum XQSetupCommand: Equatable, Sendable {
         case .initialize(.create(.pool)): ["init", "--builder-pool", "--if-unregistered"]
         case .initialize(.create(.mainWorktree)): ["init", "--use-main-worktree"]
         case .initialize(.upgradeToPool): ["init", "--builder-pool", "--if-paused-single"]
-        case .install(let client): ["install", client.installTarget]
+        case .install(let client, .worktree): ["install", client.installTarget]
+        case .install(let client, .account): ["install", client.installTarget, "--global"]
         }
     }
 
@@ -70,10 +71,10 @@ extension XQClient {
     /// Runs `xq install <client>`. A conflict exits nonzero but still returns
     /// the partial report (the files that were installed); only an inability
     /// to run `xq` at all throws.
-    public func install(_ client: AgentClient) async throws -> InstallOutcome {
-        let result = try await runSetup(.install(client))
+    public func install(_ client: AgentClient, scope: AgentInstallScope = .worktree) async throws -> InstallOutcome {
+        let result = try await runSetup(.install(client, scope: scope))
         return InstallOutcome.parse(
-            client: client, exitCode: result.exitCode,
+            client: client, scope: scope, exitCode: result.exitCode,
             stdout: result.stdoutString, stderr: result.stderrString)
     }
 

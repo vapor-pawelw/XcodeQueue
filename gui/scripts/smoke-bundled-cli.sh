@@ -7,12 +7,12 @@
 # toggles, Continue, Set Up) without ever choosing an executable, then checks:
 #   - nothing is written before the confirmation,
 #   - the Terminal copy, one PATH block in each of .zshenv and .zprofile, the
-#     builder and only the chosen integrations (only in the fixture worktree) exist
+#     builder and only the chosen account integrations exist
 #     afterwards, and the user's own .zprofile lines are kept,
 #   - a newly started zsh (login, login interactive, interactive, plain) resolves
 #     the same xq and it runs, even though /etc/zprofile's path_helper and a
 #     Homebrew-style .zprofile line put a disposable prefix with an older xq first,
-#   - repeating setup changes nothing,
+#   - repeating setup changes nothing, and a separate local install stays local,
 #   - deleting the Terminal copy leaves the GUI working, and the explicit restore
 #     action brings it back,
 #   - a stale saved custom path falls back to the bundled xq, and so does a
@@ -162,6 +162,7 @@ wait_for "the review page to read the queue" setup-confirm enabled true 80
 [ ! -e "$home/.zshenv" ] || fail "startup file written before confirmation"
 [ "$(cat "$home/.zprofile")" = "$user_zprofile" ] || fail ".zprofile changed before confirmation"
 [ ! -e "$task/.claude" ] && [ ! -e "$task/.opencode" ] || fail "integrations installed before confirmation"
+[ ! -e "$home/.claude" ] && [ ! -e "$home/.config/opencode" ] && [ ! -e "$home/.local/share/xcodequeue/agents" ] || fail "account integrations installed before confirmation"
 [ ! -d "$home/.local/state/xcodequeue" ] || fail "queue registered before confirmation"
 echo "ok: opening, choosing and paging wrote nothing"
 
@@ -175,12 +176,18 @@ for f in .zshenv .zprofile; do
   [ "$(grep -c 'XcodeQueue: put the xq command on PATH' "$home/$f")" = 1 ] || fail "PATH block missing or duplicated in $f"
 done
 [ "$(head -n 1 "$home/.zprofile")" = "$user_zprofile" ] || fail "the user's .zprofile line was not kept first"
-[ -e "$task/.claude/skills/xcodequeue/SKILL.md" ] || fail "Claude integration missing in the worktree"
-[ -e "$task/.opencode/plugins/xcodequeue.js" ] || fail "OpenCode integration missing in the worktree"
-[ ! -e "$task/.codex" ] || fail "unselected Codex was installed"
+[ -e "$home/.claude/skills/xcodequeue/SKILL.md" ] || fail "Claude account skill missing"
+[ -e "$home/.config/opencode/plugins/xcodequeue.js" ] || fail "OpenCode account plugin missing"
+[ ! -e "$home/.codex" ] && [ ! -e "$home/.agents" ] || fail "unselected Codex was installed"
+[ ! -e "$task/.claude" ] && [ ! -e "$task/.opencode" ] && [ ! -e "$task/.codex" ] || fail "task worktree was touched"
 [ ! -e "$main/.claude" ] && [ ! -e "$main/.opencode" ] && [ ! -e "$main/.codex" ] || fail "main worktree was touched"
-[ ! -e "$home/.claude" ] && [ ! -e "$home/.codex" ] || fail "global agent configuration was written"
-echo "ok: confirmation set up the Terminal copy, one PATH block per startup file, the builder and only the chosen integrations (task worktree only)"
+agent_xq="$home/.local/share/xcodequeue/agents/xq"
+cmp -s "$agent_xq" "$helper" || fail "agent helper differs from the packaged one"
+for dir in "$main" "$task"; do
+  [ "$(cleanenv "$agent_xq" -C "$dir" route)" = queue ] || fail "agent missed the registered queue"
+done
+[ "$(cleanenv "$agent_xq" -C "$fixture" route)" = direct ] || fail "agent routed an unrelated folder"
+echo "ok: selected account integrations cover both worktrees without adding project files"
 
 # A new supported shell resolves the same xq.
 for flags in "-l" "-l -i" "-i" ""; do
@@ -204,25 +211,43 @@ echo "ok: the GUI refreshed the new queue through the packaged xq"
 before_env=$(shasum "$home/.zshenv" "$home/.zprofile")
 before_tree=$(hash_tree "$task")
 before_stat=$(stat -f '%i %m' "$installed")
+before_agents=$(shasum "$home/.claude/settings.json" "$home/.config/opencode/plugins/xcodequeue.js" "$agent_xq")
 ax more-menu "menu:Set Up Queue and Agents…" >/dev/null
 wait_for "setup to reopen" setup-repository exists yes 40
 # Foundation may display /private/tmp as /tmp or normalize a trailing slash
 # in TMPDIR. Compare the worktrees themselves, including the directory inode.
 reopened=$(ax setup-repository value)
 [ "$reopened" -ef "$task" ] || fail "reopened setup showed '$reopened', expected the worktree at '$task'"
-set_toggle setup-client-claude 1
+wait_for "Claude already installed" setup-installed-claude exists yes 40
+wait_for "OpenCode already installed" setup-installed-opencode exists yes 40
 set_toggle setup-client-codex 0
-set_toggle setup-client-opencode 1
 ax setup-continue click >/dev/null
-wait_for "the review page" setup-confirm enabled true 80
-ax setup-confirm click >/dev/null
-wait_for "second run results" setup-done exists yes 120
+wait_for "no changes needed" setup-done exists yes 80
+[ "$(ax setup-confirm exists)" = notfound ] || fail "setup prompted to reinstall current account integrations"
 [ "$(shasum "$home/.zshenv" "$home/.zprofile")" = "$before_env" ] || fail "repeating setup edited a startup file again"
 [ "$(hash_tree "$task")" = "$before_tree" ] || fail "repeating setup changed the worktree"
 [ "$(stat -f '%i %m' "$installed")" = "$before_stat" ] || fail "repeating setup replaced the installed xq"
+[ "$(shasum "$home/.claude/settings.json" "$home/.config/opencode/plugins/xcodequeue.js" "$agent_xq")" = "$before_agents" ] || fail "repeating setup changed an account integration"
 echo "ok: repeating setup changed nothing"
 ax setup-done click >/dev/null
 wait_for "the sheet to close" setup-repository exists notfound 40
+
+# Install a different client only in the selected linked checkout.
+ax more-menu "menu:Set Up Queue and Agents…" >/dev/null
+wait_for "agent scope" setup-scope-worktree exists yes 40
+ax setup-scope-worktree click >/dev/null
+set_toggle setup-client-claude 0
+set_toggle setup-client-codex 1
+set_toggle setup-client-opencode 0
+ax setup-continue click >/dev/null
+wait_for "worktree-only review" setup-confirm enabled true 80
+ax setup-confirm click >/dev/null
+wait_for "worktree-only results" setup-done exists yes 120
+[ -f "$task/.codex/hooks.json" ] && [ -f "$task/.agents/skills/xcodequeue/SKILL.md" ] || fail "worktree installation missing"
+[ ! -e "$home/.codex" ] && [ ! -e "$home/.agents" ] && [ ! -e "$main/.codex" ] || fail "worktree installation escaped its scope"
+ax setup-done click >/dev/null
+wait_for "the sheet to close" setup-repository exists notfound 40
+echo "ok: explicit worktree setup is limited to the chosen checkout"
 
 # --- the Terminal copy disappears: GUI keeps working, restore is explicit ---------------
 rm -f "$installed"
@@ -264,6 +289,7 @@ stop_gui
 rm -rf "$app"
 [ "$(cleanenv /bin/zsh -l -c 'command -v xq')" = "$installed" ] || fail "xq vanished with the app"
 (cd "$task" && cleanenv /bin/zsh -l -c 'xq status --json' | grep -q '"schema_version"') || fail "installed xq needs the app"
+[ "$(cleanenv "$agent_xq" -C "$task" route)" = queue ] || fail "account helper needs the app"
 echo "ok: the installed xq works with the app deleted"
 [ "$(real_state)" = "$real_before" ] || fail "the real home folder (PATH files, ~/.local) changed"
 echo "ok: the real home folder, PATH files and preferences were not touched"

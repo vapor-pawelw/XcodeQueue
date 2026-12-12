@@ -254,7 +254,7 @@ public struct TerminalCommandInstaller: Sendable {
             switch status.path {
             case .notConfigured(let files):
                 plan.actions.append(
-                    "Put ~/.local/bin first on PATH in \(Self.list(files.map(display))) (new Terminal windows and agent hooks)")
+                    "Put ~/.local/bin first on PATH in \(Self.list(files.map(display))) for new Terminal windows")
             case .blocked(_, let reason):
                 plan.notes.append("\(reason) It will be left as it is. Add ~/.local/bin to PATH yourself.")
             case .unsupportedShell(let name):

@@ -94,7 +94,7 @@ private struct Home {
         #expect(installer.inspect().command == .notInstalled)
         let plan = installer.plan()
         #expect(plan.actions == ["Copy xq to ~/.local/bin/xq",
-                                 "Put ~/.local/bin first on PATH in ~/.zshenv and ~/.zprofile (new Terminal windows and agent hooks)"])
+                                 "Put ~/.local/bin first on PATH in ~/.zshenv and ~/.zprofile for new Terminal windows"])
 
         let outcome = await installer.apply()
         #expect(outcome.isSuccess && outcome.errors.isEmpty, "\(outcome)")
