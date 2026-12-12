@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,7 +64,13 @@ func (g gatedStore) Claim(ctx context.Context, token string, now time.Time) (por
 
 func newHarness(t *testing.T, mutate ...func(*Options)) *harness {
 	t.Helper()
-	dir, builder := t.TempDir(), t.TempDir()
+	// Match repository discovery. macOS commonly exposes TMPDIR via /var,
+	// while output registration requires the physical state directory.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	builder := t.TempDir()
 	reg := model.Registration{
 		Repository: model.Repository{ID: "repo", GitCommonDir: builder + "/.git", MainWorktree: builder, StateDir: dir},
 		Builder:    model.Builder{Mode: model.BuilderDedicated, Path: builder},
