@@ -224,7 +224,11 @@ private actor StatusScript: CommandRunning {
             try report(cli, "paused", omitted: -1),
             try report(cli, "paused") { $0["schema_version"] = 3 },
             try report(cli, "paused") { $0["schema_version"] = 2 },
-            try report(cli, "paused") { $0["active_job_id"] = "missing" }
+            try report(cli, "paused") { $0["active_job_id"] = "missing" },
+            try report(cli, "paused") { status in
+                status["active_job_id"] = "job-777"
+                status["active_job_ids"] = [String]()
+            }
         ]
         for failure in failures {
             let runner = StatusScript([complete, cut, failure, complete])

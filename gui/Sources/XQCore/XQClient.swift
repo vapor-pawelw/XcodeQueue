@@ -135,6 +135,11 @@ public struct XQClient: Sendable {
     private func decodeQueue(_ result: CommandResult, limited: Bool) throws -> QueueStatus {
         let response: StatusResponse<QueueStatus> = try decode(result, command: "status")
         let status = response.value
+        // A compatibility field must never hide an active job just because
+        // a second, empty list is present in the same response.
+        if let one = status.activeJobId, let many = status.activeJobIds, many != [one] {
+            throw XQError.malformedOutput(command: "status", detail: "conflicting active job references")
+        }
         if status.schemaVersion == 2 || status.builder.mode == .pool || status.builders?.isEmpty == false,
            !status.hasConsistentPoolRegistration {
             throw XQError.malformedOutput(
@@ -146,7 +151,9 @@ public struct XQClient: Sendable {
             let ids = status.activeJobIds ?? [status.activeJobId].compactMap { $0 }
             let running = status.jobs.filter { !$0.isTerminal && $0.phase != .queued }
             let slots = status.builders?.compactMap(\.activeJobId) ?? ids
-            guard running.count == ids.count, Set(running.map(\.id)) == Set(ids), Set(slots) == Set(ids) else {
+            let unique = Set(ids)
+            guard ids.count == unique.count, slots.count == ids.count, running.count == ids.count,
+                  Set(running.map(\.id)) == unique, Set(slots) == unique else {
                 throw XQError.malformedOutput(command: "status", detail: "inconsistent active jobs in limited status")
             }
         }
