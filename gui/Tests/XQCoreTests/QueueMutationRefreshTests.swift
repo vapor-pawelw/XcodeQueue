@@ -10,7 +10,7 @@ private actor MutationRunner: CommandRunning {
 
     private let repository: URL
     private let before: Data
-    private let after: Data
+    private var after: Data
     private let refuse: Bool
     private let disconnect: Bool
     private let heldLogs: Int
@@ -84,6 +84,8 @@ private actor MutationRunner: CommandRunning {
         released.insert(stop)
         stopped.removeValue(forKey: stop)?.resume()
     }
+
+    func setPostCommandStatus(_ status: Data) { after = status }
 
     func waitForNextStatus() async throws {
         let previous = freshReads
@@ -312,6 +314,53 @@ private actor MutationRunner: CommandRunning {
         #expect(await runner.cancelledLogs == 5)
         #expect(await runner.logIDs.prefix(6) == ["job-1", "job-2", "job-1", "job-2", "job-1", "job-2"])
         #expect(model.logText == "live" && model.logError == nil)
+    }
+
+    @Test func explicitRefreshFetchesFinalOutputAfterPauseAndCompletionInterruptTwoReads() async throws {
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
+        let runner = try MutationRunner(cli, paused: false, heldLogs: 3)
+        let model = QueueViewModel(settings: cli.settings, runner: { runner })
+        await runner.release(.log(1))
+        await model.poll()
+        try #require(model.logText == "obsolete")
+        let poll = Task { await model.poll() }
+        try await runner.waitFor(.log(2))
+        await runner.release(.command)
+        await runner.release(.freshRead)
+        await model.pause()
+        await runner.release(.log(2))
+        try await runner.waitFor(.log(3))
+        try await runner.setPostCommandStatus(cli.fixture("idle"))
+        let refresh = Task { await model.refresh() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.selectedJob?.isTerminal != true, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await runner.release(.log(3))
+        await refresh.value
+        await poll.value
+        #expect(model.selectedJob?.isTerminal == true)
+        #expect(await runner.cancelledLogs == 2)
+        #expect(model.selectedJobOutput == .captured("live", refreshIssue: nil))
+        #expect(await runner.logIDs.count == 4)
+    }
+
+    @Test func switchingDuringTheFinalReadReleasesControlsForTheNewQueue() async throws {
+        let cli = try FakeCLI.controlQueue(); defer { cli.cleanUp() }
+        let other = try FakeCLI.controlQueue(); defer { other.cleanUp() }
+        let runner = try MutationRunner(cli)
+        let model = QueueViewModel(settings: cli.settings, runner: { runner })
+        await model.poll()
+        await runner.release(.command)
+        let resume = Task { await model.resume() }
+        try await runner.waitFor(.freshRead)
+        model.updateSettings(other.settings)
+        await model.poll()
+        #expect(model.snapshot?.worktreePath == other.repository.path)
+        #expect(!model.actionInFlight && model.editSafety == .safeToEdit)
+        await runner.release(.freshRead)
+        await resume.value
+        #expect(model.status?.paused == true && !model.actionInFlight)
     }
 
     @Test func supersededAutomaticPollCannotHoldTheSchedulerAfterResume() async throws {

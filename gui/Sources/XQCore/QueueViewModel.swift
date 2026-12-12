@@ -96,7 +96,7 @@ public final class QueueViewModel {
     private let now: @Sendable () -> Date
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
-    private var mutation: (generation: Int, task: Task<Void, Never>)?
+    private var mutation: (generation: Int, task: Task<Void, Never>, readingResult: Bool)?
     private var needsFreshStatus = false
     @ObservationIgnored private var settingsGeneration = 0
     private var historyWindow = XQClient.History.full
@@ -105,6 +105,7 @@ public final class QueueViewModel {
     // needs cancelling when the selected job or tail changes.
     @ObservationIgnored private var logRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var logRead: Task<String, Error>?
+    @ObservationIgnored private var logReadInterrupted = false
     @ObservationIgnored private var finalLog: FinalLog?
 
     // Keep only the identity of the selected job's last successful final
@@ -248,6 +249,9 @@ public final class QueueViewModel {
         // A -> B -> A must invalidate both of the previous reads. Don't make
         // the new repository wait for a slow or unreachable old one.
         settingsGeneration += 1
+        // A post-command status lookup can outlive its worktree. Only an
+        // actual command still in progress must gate the newly opened queue.
+        if mutation?.readingResult == true { mutation = nil }
         invalidateRefresh()
         logRefreshTask?.cancel()
         logRefreshTask = nil
@@ -306,9 +310,10 @@ public final class QueueViewModel {
     private func reloadSelectedOutput() async {
         let generation = refreshGeneration
         await poll(reloadFinalLog: true)
-        // A joined log refresh may have exhausted both attempts on obsolete
-        // selections. Give Command-R one read of the current selection.
-        guard generation == refreshGeneration, selectedJobOutput == .loading,
+        // Both attempts may have been cancelled by a selection change or
+        // a running job finishing. Cached text may still be pre-completion.
+        guard generation == refreshGeneration, connectionError == nil,
+              logReadInterrupted || selectedJobOutput == .loading,
               let client = try? settings.makeClient(runner: runnerFactory()) else { return }
         beginLogRefresh(client: client, attempts: 1)
         await logRefreshTask?.value
@@ -423,6 +428,7 @@ public final class QueueViewModel {
 
     private func resetLogs() {
         logRead?.cancel()
+        logReadInterrupted = false
         finalLog = nil
         logText = nil
         logError = nil
@@ -444,7 +450,8 @@ public final class QueueViewModel {
             let result = await read.result
             guard !Task.isCancelled else { return }
             logRead = nil
-            guard !read.isCancelled else { continue }
+            logReadInterrupted = read.isCancelled
+            guard !logReadInterrupted else { continue }
             switch result {
             case .success(let text):
                 logText = text
@@ -635,9 +642,10 @@ public final class QueueViewModel {
                 if case XQError.commandFailed = error { failedQueuedCancel = queuedCancel }
             }
         }
-        mutation = (generation, task)
+        mutation = (generation, task, false)
         let reserved = beginRefresh()
         await task.value
+        mutation?.readingResult = true
         if generation == settingsGeneration {
             await reserved.value
         } else {
@@ -646,7 +654,9 @@ public final class QueueViewModel {
             invalidateRefresh()
             await beginRefresh().value
         }
-        mutation = nil
+        // A settings change may have replaced this final read with a new
+        // queue and an independent command. Leave that command in charge.
+        if mutation?.task == task { mutation = nil }
     }
 
     public func clearActionError() { actionError = nil; failedQueuedCancel = nil }
