@@ -2,22 +2,63 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
+	"syscall"
 
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
 
+// A process-lifetime guard keeps a conditional upgrade paused across Git
+// operations without holding state.lock or changing the durable lease format.
+// If the setup process dies, ordinary interrupted-setup recovery still works.
+func (s *Store) tryPoolPauseLock(ctx context.Context) (*fileLock, error) {
+	lock, err := s.acquireFileLock(ctx, filepath.Join(s.dir, "pool-pause.lock"), lockExclusive|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, fmt.Errorf("%w: builder pool setup requires the queue to stay paused. Wait for setup to finish, then check xq status and retry", ports.ErrMaintenanceDenied)
+	}
+	return lock, err
+}
+
+func (s *Store) AcquirePoolSetup(ctx context.Context, reg model.Registration, lease model.MaintenanceLease, condition ports.PoolCondition) (func(), error) {
+	release := func() {}
+	switch condition {
+	case "", ports.PoolIfUnregistered:
+	case ports.PoolIfPausedSingle:
+		lock, err := s.tryPoolPauseLock(ctx)
+		if err != nil {
+			return nil, err
+		}
+		release = lock.release
+	default:
+		return nil, fmt.Errorf("%w: unknown pool condition %q", ports.ErrInvalidTransition, condition)
+	}
+	if err := s.acquireMaintenance(ctx, lease, &reg, condition); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
 // EnablePool preserves the queue and switches its state to the pool format in
 // one transaction. The caller has provisioned and verified both worktrees.
-func (s *Store) EnablePool(ctx context.Context, reg model.Registration, token string, identities [model.PoolSize]model.WorktreeIdentity) error {
+func (s *Store) EnablePool(ctx context.Context, reg model.Registration, token string, identities [model.PoolSize]model.WorktreeIdentity, condition ports.PoolCondition) error {
 	return s.mutate(ctx, "enable builder pool", false, func(st *state) (*state, bool, error) {
 		snap := &st.snap
 		if snap.Registration != reg || reg.Builder.Mode != model.BuilderDedicated {
 			return nil, false, fmt.Errorf("%w: a builder pool requires a dedicated registration", ports.ErrRegistrationConflict)
 		}
 		if st.pool {
+			if condition != "" {
+				return nil, false, fmt.Errorf("%w: the builder pool is already enabled", ports.ErrRegistrationConflict)
+			}
 			return st, false, nil
+		}
+		// Older clients can still clear pause without checking our guard.
+		if condition == ports.PoolIfPausedSingle && !snap.Paused {
+			return nil, false, fmt.Errorf("%w: the queue was resumed during setup. Run xq pause before retrying", ports.ErrMaintenanceDenied)
 		}
 		if snap.Maintenance == nil || snap.Maintenance.Token != token ||
 			snap.Maintenance.PoolSetupLock != identities[1].Lock {

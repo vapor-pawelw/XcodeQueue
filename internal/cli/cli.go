@@ -140,7 +140,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		return err
 	}
 	if cmd.name == "init" {
-		return c.init(ctx, loc, cmd.main, cmd.pool, stdout)
+		return c.init(ctx, loc, cmd, stdout)
 	}
 
 	q, err := c.registeredQueue(ctx, loc)
@@ -225,36 +225,55 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 	}
 }
 
-func (c *CLI) init(ctx context.Context, loc model.Location, main, pool bool, out io.Writer) error {
-	mode := model.BuilderDedicated
-	if main {
-		mode = model.BuilderMain
-	}
-	reg, err := c.repository.Setup(ctx, loc.Repository, mode)
+func (c *CLI) init(ctx context.Context, loc model.Location, cmd *command, out io.Writer) error {
+	state, err := c.openStore(loc.Repository.StateDir)
 	if err != nil {
 		return err
 	}
-	state, err := c.openStore(reg.Repository.StateDir)
-	if err != nil {
-		return err
-	}
-	if err := state.Initialize(ctx, reg); err != nil {
-		return err
-	}
-	if pool {
+	var enable func(model.Registration) error
+	if cmd.pool {
 		setup, ok := c.worker.(interface {
-			EnablePool(context.Context, model.Registration) error
+			EnablePool(context.Context, model.Registration, ports.PoolCondition) error
 		})
 		if !ok {
 			return errors.New("this worker does not support a builder pool")
 		}
-		if err := setup.EnablePool(ctx, reg); err != nil {
+		enable = func(reg model.Registration) error { return setup.EnablePool(ctx, reg, cmd.poolIf) }
+	}
+	var reg model.Registration
+	if cmd.poolIf != "" {
+		repo, ok := c.repository.(ports.PoolRepository)
+		if !ok {
+			return errors.New("this repository does not support conditional builder pool setup")
+		}
+		reg, err = repo.SetupPoolIf(ctx, loc.Repository, cmd.poolIf, state, enable)
+		if err != nil {
+			return fmt.Errorf("--%s: %w. Check xq doctor and xq status before retrying setup", cmd.poolIf, err)
+		}
+	} else {
+		mode := model.BuilderDedicated
+		if cmd.main {
+			mode = model.BuilderMain
+		}
+		reg, err = c.repository.Setup(ctx, loc.Repository, mode)
+		if err != nil {
 			return err
+		}
+		if err := state.Initialize(ctx, reg); err != nil {
+			return err
+		}
+		if cmd.pool {
+			if err := enable(reg); err != nil {
+				return err
+			}
 		}
 	}
 	snapshot, err := state.Snapshot(ctx)
 	if err != nil {
 		return err
+	}
+	if cmd.pool && (snapshot.Registration != reg || len(snapshot.Slots) != model.PoolSize) {
+		return errors.New("could not confirm the requested builder pool. Run xq doctor and check xq status")
 	}
 	if len(snapshot.Slots) != 0 {
 		_, err = fmt.Fprintf(out, "Registered dedicated builder pool\n  %s\n  %s\nQueue state at %s\n",

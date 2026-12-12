@@ -39,7 +39,10 @@ type fileLock struct {
 // requested flock mode, polling so that a context can bound the wait. A missing
 // state directory reports ErrStateMissing.
 func (s *Store) acquireLock(ctx context.Context, how int) (*fileLock, error) {
-	path := s.LockPath()
+	return s.acquireFileLock(ctx, s.LockPath(), how)
+}
+
+func (s *Store) acquireFileLock(ctx context.Context, path string, how int) (*fileLock, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -70,7 +73,7 @@ func (s *Store) acquireLock(ctx context.Context, how int) (*fileLock, error) {
 		if errors.Is(err, syscall.EINTR) {
 			continue
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
+		if !errors.Is(err, syscall.EWOULDBLOCK) || how&syscall.LOCK_NB != 0 {
 			f.Close()
 			return nil, fmt.Errorf("lock queue state %s: %w", path, err)
 		}

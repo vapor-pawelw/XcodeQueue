@@ -37,10 +37,12 @@ func heldPreflightSlot(t *testing.T, h *harness) (*worker, func()) {
 		release()
 	}
 	lease := model.MaintenanceLease{Token: "setup", PoolSetupLock: w.identities[1].Lock}
-	if err := h.store.AcquirePoolSetup(t.Context(), lease); err != nil {
+	releaseSetup, err := h.store.AcquirePoolSetup(t.Context(), h.reg, lease, "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.store.EnablePool(t.Context(), h.reg, lease.Token, w.identities); err != nil {
+	defer releaseSetup()
+	if err := h.store.EnablePool(t.Context(), h.reg, lease.Token, w.identities, ""); err != nil {
 		t.Fatal(err)
 	}
 	_, release, err := checkoutlock.Acquire(t.Context(), w.builder())

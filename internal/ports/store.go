@@ -85,6 +85,7 @@ type Store interface {
 	PauseIfActive(ctx context.Context, jobID string, now time.Time) (abortedJobID string, err error)
 
 	// Resume clears pause without clearing any builder block or lease.
+	// A live conditional pool upgrade that requires pause refuses resume.
 	Resume(ctx context.Context) error
 
 	// AcquireMaintenance checks dedicated mode, pause, verified checkout,
@@ -102,10 +103,21 @@ type Store interface {
 	ClearBlock(ctx context.Context, blockToken string) error
 }
 
+// PoolCondition distinguishes an explicit precondition from ordinary,
+// idempotent pool setup. It is never persisted in queue state.
+type PoolCondition string
+
+const (
+	PoolIfUnregistered PoolCondition = "if-unregistered"
+	PoolIfPausedSingle PoolCondition = "if-paused-single"
+)
+
 // PoolStore contains the state transitions specific to a two-slot registration.
 type PoolStore interface {
-	AcquirePoolSetup(context.Context, model.MaintenanceLease) error
-	EnablePool(context.Context, model.Registration, string, [model.PoolSize]model.WorktreeIdentity) error
+	// AcquirePoolSetup checks the requested condition and records maintenance
+	// in one transaction. On success, defer release until promotion or cleanup.
+	AcquirePoolSetup(context.Context, model.Registration, model.MaintenanceLease, PoolCondition) (release func(), err error)
+	EnablePool(context.Context, model.Registration, string, [model.PoolSize]model.WorktreeIdentity, PoolCondition) error
 	ClaimSlot(context.Context, int, string, time.Time) (ClaimResult, error)
 	QuarantineSlot(context.Context, string, SafetyResult, time.Time) (model.Job, error)
 	// LocalizeCheckoutBlock retains the slot's recovery evidence after the

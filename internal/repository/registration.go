@@ -97,13 +97,7 @@ func (r *Repository) Setup(ctx context.Context, repo model.Repository, mode mode
 	if err != nil {
 		return model.Registration{}, err
 	}
-	if err := ensureOutsideCheckout(ctx, repo.StateDir); err != nil {
-		return model.Registration{}, setupError(reg, err)
-	}
-	if err := os.MkdirAll(repo.StateDir, 0700); err != nil {
-		return model.Registration{}, setupError(reg, err)
-	}
-	lock, err := acquireSetupLock(ctx, repo.StateDir)
+	lock, err := lockSetup(ctx, repo, true)
 	if err != nil {
 		return model.Registration{}, setupError(reg, err)
 	}
@@ -111,6 +105,75 @@ func (r *Repository) Setup(ctx context.Context, repo model.Repository, mode mode
 
 	if err := r.setupLocked(ctx, reg); err != nil {
 		return model.Registration{}, setupError(reg, err)
+	}
+	return reg, nil
+}
+
+func lockSetup(ctx context.Context, repo model.Repository, create bool) (*os.File, error) {
+	if err := ensureOutsideCheckout(ctx, repo.StateDir); err != nil {
+		return nil, err
+	}
+	if create {
+		if err := os.MkdirAll(repo.StateDir, 0700); err != nil {
+			return nil, err
+		}
+	}
+	lock, err := acquireSetupLock(ctx, repo.StateDir)
+	if !create && errors.Is(err, os.ErrNotExist) {
+		return nil, ports.ErrUnregistered
+	}
+	return lock, err
+}
+
+// SetupPoolIf serializes conditional setup with all registrations, including
+// ordinary init from another worktree. Keep setup.lock through creation so
+// another init cannot initialize a fresh queue as a single.
+func (r *Repository) SetupPoolIf(ctx context.Context, repo model.Repository, condition ports.PoolCondition, state ports.Store, enable func(model.Registration) error) (model.Registration, error) {
+	reg, err := r.expectedRegistration(repo, model.BuilderDedicated)
+	if err != nil {
+		return model.Registration{}, err
+	}
+	lock, err := lockSetup(ctx, repo, condition == ports.PoolIfUnregistered)
+	if err != nil {
+		return model.Registration{}, setupError(reg, err)
+	}
+	switch condition {
+	case ports.PoolIfUnregistered:
+		defer lock.Close()
+		// Even an incomplete registration belongs to a previous setup.
+		if _, err := os.Lstat(filepath.Join(repo.StateDir, registrationName)); err == nil {
+			return model.Registration{}, fmt.Errorf("%w: a builder is already registered or setup is incomplete", ports.ErrRegistrationConflict)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return model.Registration{}, err
+		}
+		// Protect an orphaned queue before touching Git. Pool reservation
+		// checks absence again when creating the queue under the state lock.
+		if _, err := state.Snapshot(ctx); err == nil {
+			return model.Registration{}, fmt.Errorf("%w: queue state already exists at %q", ports.ErrRegistrationConflict, repo.StateDir)
+		} else if !errors.Is(err, ports.ErrStateMissing) {
+			return model.Registration{}, err
+		}
+		if err := r.setupLocked(ctx, reg); err != nil {
+			return model.Registration{}, setupError(reg, err)
+		}
+	case ports.PoolIfPausedSingle:
+		current, err := r.Registration(ctx, repo)
+		// Existing registrations can require migration under worker then
+		// setup ownership. Release before taking the worker lock. The
+		// runner rechecks registration before reserving maintenance.
+		lock.Close()
+		if err != nil {
+			return model.Registration{}, err
+		}
+		if current != reg {
+			return model.Registration{}, fmt.Errorf("%w: a pool requires a single dedicated builder", ports.ErrRegistrationConflict)
+		}
+	default:
+		lock.Close()
+		return model.Registration{}, fmt.Errorf("unknown builder pool condition %q", condition)
+	}
+	if err := enable(reg); err != nil {
+		return model.Registration{}, err
 	}
 	return reg, nil
 }
