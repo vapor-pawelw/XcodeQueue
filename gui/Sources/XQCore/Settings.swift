@@ -79,6 +79,15 @@ public struct GUISettings: Equatable, Sendable {
         ["\(home)/.local/bin/xq", "/opt/homebrew/bin/xq", "/usr/local/bin/xq"]
     }
 
+    private static func argument(_ name: String, in arguments: [String]) -> String? {
+        guard let i = arguments.firstIndex(of: name), i + 1 < arguments.count else { return nil }
+        return arguments[i + 1]
+    }
+
+    private static func launchRepository(_ arguments: [String], _ environment: [String: String]) -> String? {
+        argument("--repo", in: arguments) ?? environment[repositoryEnvironmentKey]
+    }
+
     /// Precedence for the executable: launch argument (`--xq-path P`), environment
     /// (fixtures and tests inject the CLI this way), a saved custom path that
     /// still exists, the copy bundled in the app, then the first conventional
@@ -97,13 +106,11 @@ public struct GUISettings: Equatable, Sendable {
         fileManager: FileManager = .default,
         bundled: URL? = BundledCLI.locate()
     ) -> GUISettings {
-        func argument(_ name: String) -> String? {
-            guard let i = arguments.firstIndex(of: name), i + 1 < arguments.count else { return nil }
-            return arguments[i + 1]
-        }
-        let repo = argument("--repo") ?? environment[repositoryEnvironmentKey]
+        let path = launchRepository(arguments, environment)
             ?? defaults.string(forKey: repoDefaultsKey) ?? ""
-        if let override = argument("--xq-path") ?? environment[cliEnvironmentKey], !override.isEmpty {
+        // Resolve Finder aliases saved by earlier versions without rewriting preferences.
+        let repo = repositoryDirectory(path) ?? path
+        if let override = argument("--xq-path", in: arguments) ?? environment[cliEnvironmentKey], !override.isEmpty {
             return GUISettings(cliPath: override, repositoryPath: repo, cliSource: .launchOverride)
         }
         var settings = defaultCLI(repositoryPath: repo, bundled: bundled, fileManager: fileManager)
@@ -159,8 +166,28 @@ public struct GUISettings: Equatable, Sendable {
     /// follows the app. An earlier version's automatic choice that was set aside
     /// is kept, unmarked, until the user picks an executable, so the switch back
     /// stays offered.
-    public func save(to defaults: UserDefaults = .standard) {
-        defaults.set(repositoryPath, forKey: Self.repoDefaultsKey)
+    /// Opening a folder only changes the repository. In particular it must not
+    /// accept a fallback for a temporarily unavailable custom executable.
+    /// Apply the returned settings so xq runs in the same folder shown in Open Recent.
+    @discardableResult
+    public func save(
+        to defaults: UserDefaults = .standard, repositoryOnly: Bool = false,
+        replacing current: GUISettings? = nil,
+        arguments: [String] = CommandLine.arguments,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> GUISettings {
+        let directory = repositoryDirectory(repositoryPath)
+        var effective = self
+        effective.repositoryPath = directory ?? repositoryPath
+        let previous = defaults.string(forKey: Self.repoDefaultsKey)
+        // Compare a draft with the queue it replaces. The launch override is
+        // only the starting point and can be explicitly selected again later.
+        let original = current?.repositoryPath ?? Self.launchRepository(arguments, environment) ?? previous ?? ""
+        if repositoryOnly || effective.repositoryPath != (repositoryDirectory(original) ?? original) {
+            if let directory { RecentRepository.remember(directory, previous: previous, in: defaults) }
+            if effective.repositoryPath != previous { defaults.set(effective.repositoryPath, forKey: Self.repoDefaultsKey) }
+        }
+        guard !repositoryOnly else { return effective }
         switch cliSource {
         case .custom:
             defaults.set(cliPath, forKey: Self.cliDefaultsKey)
@@ -175,6 +202,7 @@ public struct GUISettings: Equatable, Sendable {
                 defaults.removeObject(forKey: Self.cliChosenDefaultsKey)
             }
         }
+        return effective
     }
 
     public func makeClient(runner: any CommandRunning = ProcessCommandRunner()) throws -> XQClient {

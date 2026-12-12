@@ -22,8 +22,7 @@ struct SettingsView: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
-                    draft.save()
-                    model.updateSettings(draft)
+                    model.updateSettings(draft.save(replacing: model.settings))
                     dismiss()
                 }.keyboardShortcut(.defaultAction)
             }

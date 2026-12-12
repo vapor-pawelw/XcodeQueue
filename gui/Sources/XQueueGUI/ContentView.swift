@@ -4,7 +4,11 @@ import XQCore
 struct ContentView: View {
     @Bindable var model: QueueViewModel
     let terminal: TerminalCommandModel
-    @State private var setupPresentation: SetupPresentation?
+    @Binding var setupPresentation: SetupPresentation?
+    @Binding var settingsPresented: Bool
+    @State private var recentRepositories: [RecentRepository] = []
+    @State private var choosingRepository = false
+    @State private var openError: String?
 
     var body: some View {
         let diagnostic = model.diagnosticError.map(QueueDiagnostic.init(error:))
@@ -18,6 +22,7 @@ struct ContentView: View {
                     ProgressView("Reading queue…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .needsSetup(let reason):
                     SetupEmptyState(reason: reason, repository: model.settings.repositoryPath, openSetup: openSetup)
+                        .disabled(!canChooseRepository)
                 case .unavailable, .queue:
                     Spacer(minLength: 0)
                 }
@@ -30,9 +35,17 @@ struct ContentView: View {
                 .accessibilityHidden(true)
         }
         .toolbar {
-            ControlsToolbar(model: model, recovery: diagnostic?.repair, openSetup: openSetup)
+            ControlsToolbar(model: model, recovery: diagnostic?.repair, openSetup: openSetup,
+                            repositories: repositoryActions)
         }
         .focusedSceneValue(\.queueForRefresh, refreshTarget(diagnostic: diagnostic))
+        .focusedSceneValue(\.repositoryActions, repositoryActions)
+        .onChange(of: model.settings.repositoryPath, initial: true) { _, path in
+            recentRepositories = RecentRepository.load(current: path)
+        }
+        .alert("Can’t open repository", isPresented: Binding(
+            get: { openError != nil }, set: { if !$0 { openError = nil } })
+        ) {} message: { Text(openError ?? "") }
         .task {
             terminal.refresh()
             // Only an unconfigured launch is offered setup. Launches that inject
@@ -97,7 +110,7 @@ struct ContentView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(model.settings.cliSource == .bundled && diagnostic == nil
                                      ? "queue-using-bundled-xq" : "queue-builder-status")
-            .navigationTitle(URL(fileURLWithPath: snapshot.worktreePath).lastPathComponent)
+            .navigationTitle(URL(fileURLWithPath: snapshot.worktreePath, isDirectory: true).lastPathComponent)
             .navigationSubtitle(model.isMainWorktree ? "Main worktree builder" : (model.isPool ? "Dedicated builder pool" : ""))
         }
     }
@@ -115,7 +128,8 @@ struct ContentView: View {
                 if let diagnostic {
                     DiagnosticBanner(
                         diagnostic: diagnostic, hasStale: model.snapshot != nil,
-                        isRefreshing: model.isRefreshing, chooseRepository: chooseRepository,
+                        isRefreshing: model.isRefreshing, canChooseRepository: canChooseRepository,
+                        chooseRepository: chooseRepository,
                         openSetup: openSetup, refresh: { Task { await model.refresh() } })
                 }
                 if terminal.needsRestore { TerminalBanner(terminal: terminal) }
@@ -133,19 +147,44 @@ struct ContentView: View {
     }
 
     private func openSetup() {
+        guard canChooseRepository else { return }
         setupPresentation = SetupPresentation(isFirstRun: false)
     }
 
+    private var canChooseRepository: Bool {
+        !settingsPresented && setupPresentation == nil && !choosingRepository && openError == nil
+            && !terminal.isWorking && model.canSwitchRepository
+    }
+
+    private var repositoryActions: RepositoryActions? {
+        guard canChooseRepository else { return nil }
+        return RepositoryActions(recent: recentRepositories, choose: chooseRepository,
+                                 open: openRepository, clear: clearRecentRepositories)
+    }
+
     private func chooseRepository() {
-        guard let path = RepositoryField.pickDirectory() else { return }
-        var chosen = model.settings
-        chosen.repositoryPath = path
-        applySettings(chosen)
+        guard canChooseRepository else { return }
+        choosingRepository = true
+        let path = RepositoryField.pickDirectory()
+        choosingRepository = false
+        if let path { openRepository(path) }
+    }
+
+    private func openRepository(_ path: String) {
+        // The native panel runs a nested event loop. Check the live guard again.
+        guard canChooseRepository else { return }
+        do { try model.openRepository(at: path) }
+        catch { openError = error.localizedDescription }
+    }
+
+    private func clearRecentRepositories() {
+        guard canChooseRepository else { return }
+        RecentRepository.clear()
+        recentRepositories.removeAll()
     }
 
     private func applySettings(_ chosen: GUISettings) {
-        chosen.save()
-        model.updateSettings(chosen)
+        model.updateSettings(chosen.save(replacing: model.settings))
     }
 
     private var cleanupSheetBinding: Binding<Bool> {
@@ -203,19 +242,21 @@ struct ControlsToolbar: ToolbarContent {
     let model: QueueViewModel
     let recovery: QueueDiagnostic.Repair?
     let openSetup: () -> Void
+    let repositories: RepositoryActions?
 
     var body: some ToolbarContent {
         ToolbarItemGroup {
             if let snapshot = model.snapshot {
+                let dispatch = QueueDispatchControls(model)
                 if recovery == nil {
                     if model.canResume {
-                        Button { Task { await model.resume() } } label: {
+                        Button { Task { await dispatch.resume() } } label: {
                             Label("Resume", systemImage: "play.fill").labelStyle(.titleAndIcon)
                         }
                             .accessibilityIdentifier("queue-resume")
                             .help("Resume dispatching queued jobs")
                     } else {
-                        Button { Task { await model.pause() } } label: {
+                        Button { Task { await dispatch.pause() } } label: {
                             Label("Pause", systemImage: "pause.fill").labelStyle(.titleAndIcon)
                         }
                             .accessibilityIdentifier("queue-pause")
@@ -223,7 +264,7 @@ struct ControlsToolbar: ToolbarContent {
                             .help("Pause dispatch. Active jobs finish normally")
                     }
                     if model.isMainWorktree && model.canAbortAndPause {
-                        Button(role: .destructive) { model.requestAbortAndPause() } label: {
+                        Button(role: .destructive, action: dispatch.requestAbortAndPause) {
                             Label("Cancel and Pause…", systemImage: "stop.circle").labelStyle(.titleAndIcon)
                         }
                         .accessibilityIdentifier("queue-cancel-and-pause")
@@ -231,10 +272,16 @@ struct ControlsToolbar: ToolbarContent {
                     }
                 }
                 Menu {
-                    if recovery != .setup { Button("Set Up Queue and Agents…", action: openSetup) }
+                    RepositoryMenuItems(actions: repositories)
+                    if recovery != .setup {
+                        Divider()
+                        Button("Set Up Queue and Agents…") {
+                            if dispatch.isCurrent { openSetup() }
+                        }.disabled(repositories == nil)
+                    }
                     if recovery == nil {
                         if !model.isMainWorktree && model.canAbortAndPause {
-                            Button("Cancel and Pause…") { model.requestAbortAndPause() }
+                            Button("Cancel and Pause…", action: dispatch.requestAbortAndPause)
                         }
                         if model.isDedicated {
                             Button(model.isPool ? "Clean Builders…" : "Clean Builder…") { Task { await model.previewCleanup() } }
@@ -288,6 +335,7 @@ struct DiagnosticBanner: View {
     let diagnostic: QueueDiagnostic
     let hasStale: Bool
     let isRefreshing: Bool
+    let canChooseRepository: Bool
     let chooseRepository: () -> Void
     let openSetup: () -> Void
     let refresh: () -> Void
@@ -298,8 +346,8 @@ struct DiagnosticBanner: View {
         Notice(.warning, title: diagnostic.title, message: explanation.isEmpty ? nil : explanation,
                details: diagnostic.details) {
             switch diagnostic.repair {
-            case .chooseRepository: Button("Choose Repository…", action: chooseRepository)
-            case .setup: Button("Set Up…", action: openSetup)
+            case .chooseRepository: Button("Choose Repository…", action: chooseRepository).disabled(!canChooseRepository)
+            case .setup: Button("Set Up…", action: openSetup).disabled(!canChooseRepository)
             case .settings: SettingsLink { Text("Open Settings") }
             case .retry: Button("Retry", action: refresh).disabled(isRefreshing)
             }
