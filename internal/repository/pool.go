@@ -84,13 +84,17 @@ func prepareSecondSlot(ctx context.Context, reg model.Registration, builder mode
 		}
 		return actual, err
 	}
-	if err := createBuilderAt(ctx, reg.Repository, builder.Path, false, func() error {
+	created, err := createBuilderAt(ctx, reg.Repository, builder.Path, false, func() error {
 		return writeSetupRecord(stateDir, poolSetupRecord, record)
-	}); err != nil {
+	})
+	if err != nil {
 		return model.WorktreeIdentity{}, fmt.Errorf("prepare builder slot %q: %w", builder.Path, err)
 	}
 	identity, err := captureBuilder(ctx, reg, builder)
 	if err != nil {
+		return model.WorktreeIdentity{}, err
+	}
+	if err := verifyBoundRoot(builder.Path, created, identity); err != nil {
 		return model.WorktreeIdentity{}, err
 	}
 	record.Identity = &identity
@@ -121,6 +125,15 @@ func captureBuilder(ctx context.Context, reg model.Registration, builder model.B
 	if err != nil {
 		return model.WorktreeIdentity{}, setupError(reg, err)
 	}
+	// The inherited descriptor can remain locked while its directory entry
+	// is replaced. Check the entry after Git discovery, including on the
+	// last probe before populating the new slot.
+	if builder.Identity.Lock.Inode == 0 {
+		builder.Identity.Lock = checkoutlock.Identity(ctx, builder)
+	}
+	if err := checkoutlock.CheckIdentity(builder); err != nil {
+		return model.WorktreeIdentity{}, err
+	}
 	if builder.Identity.Root.Inode != 0 {
 		if err := worktreeid.Verify(builder.Path, gitDir, builder.GitCommonDir, builder.Identity); err != nil {
 			return model.WorktreeIdentity{}, err
@@ -131,5 +144,5 @@ func captureBuilder(ctx context.Context, reg model.Registration, builder model.B
 		id.Common = model.FileIdentity{}
 		return id, nil
 	}
-	return worktreeid.Capture(builder.Path, gitDir, "", checkoutlock.Identity(ctx, builder))
+	return worktreeid.Capture(builder.Path, gitDir, "", builder.Identity.Lock)
 }

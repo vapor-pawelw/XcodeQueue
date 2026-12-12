@@ -205,9 +205,6 @@ func recheckBinding(ctx context.Context, builder model.Builder) error {
 	if builder.GitCommonDir == "" {
 		return nil
 	}
-	if err := checkoutlock.CheckIdentity(builder); err != nil {
-		return err
-	}
 	_, err := openWorktree(ctx, builder)
 	return err
 }

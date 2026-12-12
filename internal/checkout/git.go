@@ -37,6 +37,17 @@ func openWorktree(ctx context.Context, builder model.Builder) (worktree, error) 
 	if path != root || (builder.GitCommonDir != "" && path != builder.Path) {
 		return worktree{}, fmt.Errorf("builder path does not identify the expected worktree root (found %q)", root)
 	}
+	sparse, err := tree.run(ctx, "config", "--type=bool", "--get", "core.sparseCheckout")
+	if err != nil && !exitedWith(err, 1) {
+		return worktree{}, err
+	}
+	if trimLine(sparse) == "true" {
+		return worktree{}, fmt.Errorf("sparse checkout cannot be verified for staging and restoration")
+	}
+	links, err := readGitLinks(builder)
+	if err != nil {
+		return worktree{}, err
+	}
 	gitDir, err := tree.gitPath(ctx, "--absolute-git-dir")
 	if err != nil {
 		return worktree{}, err
@@ -44,19 +55,6 @@ func openWorktree(ctx context.Context, builder model.Builder) (worktree, error) 
 	commonDir, err := tree.gitPath(ctx, "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return worktree{}, err
-	}
-	if builder.GitCommonDir != "" {
-		if commonDir != builder.GitCommonDir {
-			return worktree{}, fmt.Errorf("worktree %q no longer belongs to %q", path, builder.GitCommonDir)
-		}
-		if err := worktreeid.Verify(path, gitDir, commonDir, builder.Identity); err != nil {
-			return worktree{}, err
-		}
-		if builder.Mode == model.BuilderDedicated {
-			if err := worktreeid.VerifyBacklink(path, gitDir); err != nil {
-				return worktree{}, err
-			}
-		}
 	}
 	switch {
 	case builder.Mode == model.BuilderMain && gitDir == commonDir:
@@ -76,14 +74,73 @@ func openWorktree(ctx context.Context, builder model.Builder) (worktree, error) 
 			return worktree{}, err
 		}
 	}
-	sparse, err := tree.run(ctx, "config", "--type=bool", "--get", "core.sparseCheckout")
-	if err != nil && !exitedWith(err, 1) {
-		return worktree{}, err
+	// A Git probe may finish in a worktree that was moved while it ran.
+	// Verify the live directory entries after the last Git subprocess.
+	if builder.GitCommonDir != "" {
+		if commonDir != builder.GitCommonDir {
+			return worktree{}, fmt.Errorf("worktree %q no longer belongs to %q", path, builder.GitCommonDir)
+		}
+		if err := worktreeid.Verify(path, gitDir, commonDir, builder.Identity); err != nil {
+			return worktree{}, err
+		}
+		if builder.Mode == model.BuilderDedicated {
+			if err := worktreeid.VerifyBacklink(path, gitDir); err != nil {
+				return worktree{}, err
+			}
+		}
+		current, err := readGitLinks(builder)
+		if err != nil {
+			return worktree{}, err
+		}
+		if current != links {
+			return worktree{}, fmt.Errorf("worktree identity changed at %q during Git discovery", path)
+		}
 	}
-	if trimLine(sparse) == "true" {
-		return worktree{}, fmt.Errorf("sparse checkout cannot be verified for staging and restoration")
+	if builder.MutationLock != "" {
+		if err := checkoutlock.CheckIdentity(builder); err != nil {
+			return worktree{}, err
+		}
 	}
 	return tree, nil
+}
+
+// A .git file can redirect Git without replacing either directory inode.
+// Compare the links on both sides of Git's own path resolution, so a change
+// between queries cannot combine one checkout's admin directory with another's.
+type gitLinks struct{ admin, common string }
+
+func readGitLinks(b model.Builder) (gitLinks, error) {
+	var links gitLinks
+	if b.GitCommonDir == "" || b.Identity.GitDir == "" {
+		return links, nil
+	}
+	var err error
+	dotGit := filepath.Join(b.Path, ".git")
+	if dotGit != b.Identity.GitDir {
+		links.admin, err = readGitLink(dotGit)
+		if err != nil {
+			return links, err
+		}
+	}
+	if b.Mode == model.BuilderDedicated {
+		links.common, err = readGitLink(filepath.Join(b.Identity.GitDir, "commondir"))
+	}
+	return links, err
+}
+
+func readGitLink(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return os.Readlink(path)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("unexpected Git metadata at %q", path)
+	}
+	data, err := os.ReadFile(path)
+	return string(data), err
 }
 
 func (tree worktree) gitPath(ctx context.Context, args ...string) (string, error) {
