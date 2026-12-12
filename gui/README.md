@@ -1,21 +1,51 @@
-# XcodeQueue GUI (XQ-16)
+# XcodeQueue for macOS
 
-A small native macOS client for `xq`. It shows queued, running and recent jobs
-with commit, durations, last-output age, captured output and builder health, and
-exposes status, cancel, pause, resume, abort-and-pause (main-worktree mode) and
-cleanup preview/apply (dedicated mode).
+The app is a window onto your local `xq` queue. Start with **Set Up…**,
+choose a Git worktree and review the plan. Closing the window leaves
+running jobs alone. On reopening, the app reads fresh status through the
+CLI and opens the active job if you have no selection.
 
-The GUI holds no queue state and never reads the state directory, locks or
-logs itself. Every value comes from `xq status --json` and `xq logs`, and every
-control is an `xq` command. Closing the window cannot affect a job, and
-reopening it reattaches by polling again.
+## Everyday controls
+
+| To… | Use |
+| --- | --- |
+| Open a repository | **File → Open Repository…** (⌘O) or **File → Open Recent** |
+| Return to setup | **More → Set Up Queue and Agents…** |
+| Find a job | Type a job reference, command, branch or commit in the sidebar. Return opens the first match. |
+| Isolate failures | Use the filter beside the search field. Active jobs stay visible. |
+| Find text in output | ⌘F opens Find. Use Return or ⌘G for the next match and add Shift for the previous one. |
+| Find compiler messages | Choose **Find Errors** or **Find Warnings** under the magnifying glass in Find. |
+| Follow the log again | Choose **Jump to Latest** after scrolling back. |
+| Copy a job reference | With a job selected in the sidebar, press ⌘C or use the copy button in the detail. |
+| Share build context | Right-click the row and choose **Copy for Agent**. |
+| Refresh status now | **View → Refresh Queue** (⌘R). |
+| Open settings | ⌘, |
+
+**Open Recent** keeps up to eight folders on this Mac, including distinct
+linked worktrees. **Clear Menu** clears this list without changing a queue.
+The app keeps the chosen CLI when switching projects. Finish a confirmation
+or dismiss its sheet before switching.
+
+### Reading a long build
+
+Find examines the lines currently loaded. In the Find bar, choose **200**,
+**2,000** or **10,000** lines. Each read is limited to 1 MiB. The depth
+returns to 200 when you select another job. Find keeps its query when the
+depth changes, and scrollback stays in place as new output arrives. For a
+continuous stream in Terminal use `xq logs JOB --follow`.
+
+A very large queue can exceed the app's 16 MiB response limit. The bundled
+CLI can retry with the most recent 100 completed jobs and, if necessary,
+just the active and queued jobs. The sidebar reports how many older jobs
+were omitted. Searches cover the loaded jobs. Press ⌘R to retry full
+history or run `xq status JOB --json` in the same repository.
 
 ## Build and test
 
 Requires Xcode (Swift 6 toolchain) and macOS 14+.
 
 ```sh
-export DEVELOPER_DIR=/Applications/Xcode-27.3.0-Beta.2.app/Contents/Developer  # if not the default
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer  # adjust for your Xcode
 cd gui
 swift build
 swift test                 # fake-CLI tests, no real xq needed
@@ -26,6 +56,10 @@ scripts/build-app.sh       # gui/build/XcodeQueue.app, ad-hoc signed, with xq pa
 `Contents/Helpers/xq`, signing it with the app. `XQ_BIN=/path/to/xq` packages a
 prebuilt binary instead, `CODESIGN_IDENTITY` signs with a real identity (hardened
 runtime) and `BUNDLE_ID` sets a throwaway bundle identifier for tests.
+
+Use `xq --version` in a new terminal to compare the installed CLI with
+**About XcodeQueue**. A build from a source archive without revision
+metadata reports `dev`. See [packaging and signing](../docs/work-items/39-packaging.md).
 
 Live smoke with the real `xq` and a temporary repository, driven through macOS
 Accessibility (needs Accessibility permission for the terminal). It checks that
@@ -76,7 +110,7 @@ output and an unsupported `schema_version` each show a diagnostic banner.
 **Details** includes the original diagnostic for inspection or copying. During
 a failed read the last good queue stays visible, with edit safety unverified.
 
-## Setup (XQ-23)
+## Setup
 
 Setup opens on first launch and can be reopened from the queue's More menu or
 the empty state when a repository or its builder has yet to be set up. It has two pages, **Choose**
@@ -164,6 +198,10 @@ PATH for new terminal sessions. No `sudo`, nothing outside your home folder.
   puts Homebrew first) still wins, the setup reports it as a conflict naming the
   other `xq`, and Settings keeps saying so until a startup file or the command
   changes. XcodeQueue does not edit that setting for you.
+  An early exit, an empty reply or a timeout leaves PATH unverified.
+  **Retry PATH Check** only verifies the reviewed installation. If the
+  command or a managed startup block disappeared, review the repair first.
+  Opening Settings or viewing a setup preview runs no shell.
 - **Another xq** elsewhere on PATH (for example Homebrew) is left alone and named in
   the plan; new shells find `~/.local/bin/xq` first.
 - **Failures**: the new copy is written next to the command and started once
@@ -215,7 +253,7 @@ a stale saved path and a conventional path saved by an earlier version both give
 way to the bundled copy and that the installed copy works with the app deleted. It
 also verifies the real home folder was not touched.
 
-## Job titles, references and history (XQ-22)
+## Job titles, references and history
 
 - Each job is titled from its argv, for example `xcodebuild test Team App`
   (configuration and simulator name on a second line), `bazel test //app:tests`
@@ -232,8 +270,11 @@ also verifies the real home folder was not touched.
   admission number shown beside it (`#7`, "queue #7" in the detail), never
   used as a command argument.
 - **Job Details** opens a bounded, scrollable area with the complete command,
-  branch, commit and source path. Captured output keeps its own scrollback,
-  and **Jump to Latest** returns to the tail.
+  branch, commit and source path. When present, it also shows the working
+  directory, snapshot input and isolation flag. **Copy for Agent** includes
+  the job reference and source context, omitting raw arguments, logs,
+  diagnostics and request IDs. Review the local paths before sharing it.
+  Copying sends nothing outside your Mac.
 - Branch and short commit are on one line (`Detached HEAD` when there is no
   branch). Completed jobs stay under History with their outcome, exit code,
   diagnostics and captured output.
@@ -243,10 +284,16 @@ also verifies the real home folder was not touched.
 - The queue polls automatically. Use **View > Refresh Queue** or Command-R
   for an immediate read.
 - "Safe to edit" appears only when `ready_to_edit` is true. Stopping, restoring,
-  a blocked builder and "paused but not yet verified" are shown separately, and a
-  blocked builder always wins.
+  a blocked builder and "paused but not yet verified" are shown separately.
+  Commands withdraw clearance until the app has a fresh response, including
+  after switching between linked worktrees. A disconnected queue keeps
+  its last snapshot for context and cannot grant clearance.
 - Output age is informational. The output pane shows when 60 seconds pass
   without a new line from a running job.
+- Cancelling a waiting job with the bundled CLI uses `--if-queued` and the
+  job's `control_token`. If it has started in the meantime, the app refreshes
+  and lets you decide whether to stop it. A CLI without this support requires
+  explicit confirmation and may still start the job before the command runs.
 - **Cancel and Pause…** is a toolbar button in main-worktree mode and a menu
   item in dedicated mode. Both it and cancelling the active job ask for confirmation.
   The GUI expires the confirmation if it sees a different active job, a
@@ -257,23 +304,23 @@ also verifies the real home folder was not touched.
   targets the build active when the command runs.
 - Cleanup is offered only for a dedicated builder. The sheet shows the preview
   (`xq clean --json`) and estimated bytes. `--apply` runs only after an explicit
-  confirmation of that preview. The CLI stays authoritative for refusals.
+  confirmation of that preview. The CLI checks the preview token again under
+  a maintenance lease. If the plan changed, preview it again. A client
+  without preview tokens can show the inventory but cannot apply it
+  through this app.
 
 ## CLI compatibility
 
 The [shared CLI contract](../docs/work-items/contract.md) defines status,
-logs, control commands and the cleanup report. The live-binary smoke test
-after XQ-17 verifies these interfaces together.
+logs, controls and cleanup reports. The app asks the CLI for every queue
+read and mutation. It never writes queue state or reads worker log files
+directly. The selected folder becomes the CLI working directory.
+`--repo` is an app launch option.
 
-- `xq logs JOB --tail N` writes plain text to stdout.
-- `xq clean [--apply] --json` writes
-  `{"schema_version":1,"applied":bool,"estimated_bytes":N,"entries":[{"path","bytes","kind"}],"failures":[{"path","message"}]}`.
-  Only `estimated_bytes`, `entries[].path` are required in practice; the decoder
-  is lenient.
-- A refusal (not registered, main-worktree clean, busy builder, ...) is a non-zero
-  exit with a human-readable message on stderr.
-- `xq pause` / `resume` / `cancel` print nothing the GUI needs; success is exit 0.
-- Repository selection is the working directory; there is no `--repo` flag.
+Use [the full check script](../scripts/check.sh) to build the app's tests with
+the current CLI, a numbered-reference CLI from before guarded cancellation
+and a legacy CLI with opaque IDs. When running `swift test` manually, those
+three optional paths are `XQ_BIN`, `XQ_PRE_GUARD_BIN` and `XQ_OLD_BIN`.
 
 `gui/Tests/XQCoreTests/Fixtures` are copies of `testdata/contracts`; a test fails if
 they drift.
