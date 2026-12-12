@@ -153,6 +153,11 @@ func (r *run) execute() (bool, error) {
 		}
 	}
 	r.checkoutTime = time.Since(started)
+	if w.slot == 0 && errors.Is(err, checkoutlock.ErrUnverified) {
+		// Keep the failed preflight as evidence even if cancellation won
+		// and the lock has since become available.
+		return false, r.blockSingleCheckout(err)
+	}
 	if r.cancelled() {
 		return false, r.requeue(r.cancelDiag())
 	}
@@ -482,7 +487,19 @@ func (w *worker) snapshotCheckout(job model.Job) (ports.SnapshotCheckout, error)
 	return checkout, nil
 }
 
+func (r *run) blockSingleCheckout(err error) error {
+	return r.finish(end{outcome: model.OutcomeFailed, retainCheckout: true,
+		diag: checkoutFailure(r.builder(), nil, err).BlockReason})
+}
+
 func (r *run) requeue(diag model.Diagnostic) error {
+	// Cancellation can also precede preflight entirely. Never publish a
+	// verified single builder while Git may still be mutating it.
+	if b := r.builder(); r.w.slot == 0 && b.MutationLock != "" {
+		if err := checkoutlock.VerifyIdle(context.WithoutCancel(r.ctx), b); err != nil {
+			return r.blockSingleCheckout(err)
+		}
+	}
 	if _, err := r.w.requeue(r.ctx, r.token, r.job.ID, diag); err != nil {
 		return fmt.Errorf("requeue job %s: %w", r.job.ID, err)
 	}

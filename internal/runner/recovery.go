@@ -13,6 +13,19 @@ import (
 	"xcodequeue/internal/ports"
 )
 
+// Recovery may have nothing to reconcile or defer to a live worker. In
+// either case, don't report success for a displaced single builder.
+func (r *Runner) checkSingleRegistration(ctx context.Context, reg model.Registration) error {
+	current, err := r.deps.Repository.Registration(ctx, reg.Repository)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ports.ErrRecoveryUnsafe, err)
+	}
+	if current != reg {
+		return ports.ErrRegistrationConflict
+	}
+	return nil
+}
+
 // recoverStale handles a lease left by a dead owner. The caller holds the
 // worker lock, which proves that no other worker owns an active lease. A
 // lease that cannot be verified becomes a builder block, which is not an
@@ -56,7 +69,7 @@ func (w *worker) recoverActive(ctx context.Context, snap model.QueueSnapshot, le
 	j := lease.Journal
 	w.logf("recovering job %s left by a stopped worker", job.ID)
 	if !j.StageStarted && !j.LaunchPending && j.Process == nil && job.StartedAt == nil &&
-		checkoutlock.VerifyIdle(ctx, w.builder()) == nil {
+		checkoutlock.VerifyIdle(ctx, w.builder()) == nil && (w.slot != 0 || w.verifySlotBinding(ctx) == nil) {
 		// Nothing touched the builder; keep the job's queue position.
 		_, err := w.requeue(ctx, lease.Token, job.ID, model.Diagnostic{
 			Code:    "worker_interrupted",
@@ -131,7 +144,7 @@ func (w *worker) verifyLease(ctx context.Context, job model.Job, j model.Recover
 		if err := w.restore(ctx, job, *j.SavedCheckout); err != nil {
 			return checkoutFailure(w.builder(), j.SavedCheckout, err), activity
 		}
-	} else if w.slot != 0 {
+	} else if w.builder().MutationLock != "" {
 		if err := w.verifyIdleCheckout(ctx); err != nil {
 			return checkoutFailure(w.builder(), nil, err), activity
 		}

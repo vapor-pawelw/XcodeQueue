@@ -26,6 +26,11 @@ type Repository interface {
 	// Registration reads the existing registration or returns ErrUnregistered.
 	Registration(ctx context.Context, repo model.Repository) (model.Registration, error)
 
+	// SingleBuilder loads the checkout binding for the worker lock owner.
+	// Only an idle queue can acquire a missing legacy binding. The worker
+	// must verify it against the live checkout before each operation.
+	SingleBuilder(ctx context.Context, snapshot model.QueueSnapshot) (model.Builder, error)
+
 	// Setup creates or reads an identical registration under a setup lock.
 	// ErrRegistrationConflict preserves any existing incompatible registration.
 	// A partial setup returns an error identifying the worktree and state paths.
@@ -55,7 +60,7 @@ type PoolRepository interface {
 	PreparePool(context.Context, model.Registration) ([model.PoolSize]model.WorktreeIdentity, error)
 }
 
-// CheckoutIdentityVerifier verifies the identity bound to a dedicated pool slot.
+// CheckoutIdentityVerifier verifies the identity bound to a registered builder.
 type CheckoutIdentityVerifier interface {
 	VerifyIdentity(context.Context, model.Builder) error
 }

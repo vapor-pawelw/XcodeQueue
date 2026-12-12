@@ -250,6 +250,9 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) error {
 		blocked = blocked || slot.Block != nil
 	}
 	if !active && snap.Maintenance == nil && !blocked {
+		if len(snap.Slots) == 0 {
+			return r.checkSingleRegistration(ctx, reg)
+		}
 		for i := range snap.Slots {
 			if err := r.VerifyPoolSlot(ctx, reg, i); err != nil {
 				return fmt.Errorf("%w: %s: %v", ports.ErrRecoveryUnsafe, model.SlotID(i), err)
@@ -276,6 +279,9 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) error {
 		if lock, ok, err = tryLock(dir); err == nil && !ok {
 			if snap.Maintenance != nil && snap.Maintenance.PoolSetupLock.Inode != 0 {
 				return fmt.Errorf("%w: the queue is held for builder pool setup", ports.ErrRecoveryUnsafe)
+			}
+			if len(snap.Slots) == 0 {
+				return r.checkSingleRegistration(ctx, reg)
 			}
 			return nil
 		}

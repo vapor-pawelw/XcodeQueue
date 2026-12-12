@@ -49,6 +49,14 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration) (err er
 	if err != nil || len(snap.Slots) != 0 {
 		return err
 	}
+	if snap.Registration != reg {
+		return ports.ErrRegistrationConflict
+	}
+	// Upgrade an idle legacy registration before taking the setup lease.
+	// PreparePool must use that binding, even if the primary path changes.
+	if _, err := r.deps.Repository.SingleBuilder(ctx, snap); err != nil {
+		return err
+	}
 
 	// An older binary cannot become the queue owner during promotion.
 	// Establish the checkout lock before recording durable setup intent.
@@ -141,7 +149,7 @@ func (w *worker) builder() model.Builder {
 		builder.Identity = w.identities[w.slot-1]
 		return builder
 	}
-	return w.reg.Builder
+	return w.single
 }
 
 func slotIdentities(snap model.QueueSnapshot) (identities [model.PoolSize]model.WorktreeIdentity) {
@@ -152,14 +160,14 @@ func slotIdentities(snap model.QueueSnapshot) (identities [model.PoolSize]model.
 }
 
 func (w *worker) verifySlotBinding(ctx context.Context) error {
-	if w.slot == 0 {
+	builder := w.builder()
+	if builder.MutationLock == "" {
 		return nil
 	}
 	verify, ok := w.deps().Checkout.(ports.CheckoutIdentityVerifier)
 	if !ok {
 		return errors.New("the checkout port does not verify registered worktree identity")
 	}
-	builder := w.builder()
 	ctx, release, err := checkoutlock.Acquire(ctx, builder)
 	if err != nil {
 		return err

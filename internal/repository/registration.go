@@ -12,14 +12,16 @@ import (
 
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
+	"xcodequeue/internal/worktreeid"
 )
 
 const registrationName = "registration.json"
 
 type registrationRecord struct {
-	Version      int                `json:"version"`
-	Registration model.Registration `json:"registration"`
-	Pending      bool               `json:"pending,omitempty"`
+	Version      int                     `json:"version"`
+	Registration model.Registration      `json:"registration"`
+	Pending      bool                    `json:"pending,omitempty"`
+	Identity     *model.WorktreeIdentity `json:"builder_identity,omitempty"`
 }
 
 func (r *Repository) expectedRegistration(repo model.Repository, mode model.BuilderMode) (model.Registration, error) {
@@ -67,29 +69,33 @@ func (r *Repository) readRegistration(repo model.Repository) (registrationRecord
 }
 
 func (r *Repository) Registration(ctx context.Context, repo model.Repository) (model.Registration, error) {
-	reg, err := r.ReadRegistration(ctx, repo)
+	record, err := r.readyRegistration(ctx, repo)
 	if err != nil {
 		return model.Registration{}, err
 	}
-	if err := verifyBuilder(ctx, reg); err != nil {
-		return model.Registration{}, setupError(reg, err)
+	if err := record.verify(ctx); err != nil {
+		return model.Registration{}, setupError(record.Registration, err)
 	}
-	return reg, nil
+	return record.Registration, nil
 }
 
 func (r *Repository) ReadRegistration(ctx context.Context, repo model.Repository) (model.Registration, error) {
+	record, err := r.readyRegistration(ctx, repo)
+	return record.Registration, err
+}
+
+func (r *Repository) readyRegistration(ctx context.Context, repo model.Repository) (registrationRecord, error) {
 	if err := ctx.Err(); err != nil {
-		return model.Registration{}, err
+		return registrationRecord{}, err
 	}
 	record, err := r.readRegistration(repo)
 	if err != nil {
-		return model.Registration{}, err
+		return registrationRecord{}, err
 	}
-	reg := record.Registration
 	if record.Pending {
-		return model.Registration{}, setupError(reg, errors.New("dedicated builder setup is incomplete; rerun init to check the worktree"))
+		return registrationRecord{}, setupError(record.Registration, errors.New("dedicated builder setup is incomplete; rerun init to check the worktree"))
 	}
-	return reg, nil
+	return record, nil
 }
 
 func (r *Repository) Setup(ctx context.Context, repo model.Repository, mode model.BuilderMode) (model.Registration, error) {
@@ -125,22 +131,21 @@ func (r *Repository) setupLocked(ctx context.Context, reg model.Registration) er
 				ports.ErrRegistrationConflict, record.Registration.Builder.Mode, record.Registration.Builder.Path)
 		}
 		if !record.Pending {
-			return verifyBuilder(ctx, reg)
+			return record.verify(ctx)
 		}
 	case !errors.Is(err, ports.ErrUnregistered):
 		return err
 	}
 
-	record = registrationRecord{Version: 1, Registration: reg}
-	if reg.Builder.Mode == model.BuilderDedicated {
-		if err := createBuilder(ctx, record); err != nil {
-			return err
-		}
-	}
-	if err := verifyBuilder(ctx, reg); err != nil {
+	// A missing registration alongside existing queue state is evidence
+	// loss. Reinitializing must not authorize a new checkout for old jobs.
+	if _, err := os.Lstat(filepath.Join(repo.StateDir, "state.json")); err == nil {
+		return fmt.Errorf("%w: existing queue state has no complete registration", ports.ErrRegistrationConflict)
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return writeRegistration(record)
+	_, err = (registrationRecord{Version: 1, Registration: reg}).bind(ctx, true)
+	return err
 }
 
 func createBuilder(ctx context.Context, record registrationRecord) error {
@@ -188,6 +193,10 @@ func createBuilderAt(ctx context.Context, repo model.Repository, path string, ch
 	if err := os.Mkdir(path, 0700); err != nil {
 		return err
 	}
+	created, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
 	args := []string{"worktree", "add", "--detach"}
 	if !checkout {
 		args = append(args, "--no-checkout")
@@ -196,6 +205,13 @@ func createBuilderAt(ctx context.Context, repo model.Repository, path string, ch
 	_, err = git(context.WithoutCancel(ctx), repo.GitCommonDir, repo.GitCommonDir, builderGitArgs(args...)...)
 	if err != nil {
 		return fmt.Errorf("create dedicated worktree: %w", err)
+	}
+	current, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !current.IsDir() || !os.SameFile(created, current) {
+		return fmt.Errorf("worktree identity changed at %q during creation", path)
 	}
 	return nil
 }
@@ -207,47 +223,29 @@ func builderGitArgs(args ...string) []string {
 		"-c", "filter.lfs.required=false", "-c", "core.hooksPath=/dev/null"}, args...)
 }
 
-func verifyBuilder(ctx context.Context, reg model.Registration) error {
+func builderGitDir(ctx context.Context, reg model.Registration) (string, error) {
 	path := reg.Builder.Path
 	root, common, err := gitLocation(ctx, path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if root != path || common != reg.Repository.GitCommonDir {
-		return fmt.Errorf("registered builder %q is no longer a worktree of %q", path, reg.Repository.GitCommonDir)
+		return "", fmt.Errorf("registered builder %q is no longer a worktree of %q", path, reg.Repository.GitCommonDir)
 	}
 	gitDir, err := worktreeGitDir(ctx, path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if reg.Builder.Mode == model.BuilderMain {
 		if gitDir != common {
-			return fmt.Errorf("registered main builder %q now points to a linked worktree", path)
+			return "", fmt.Errorf("registered main builder %q now points to a linked worktree", path)
 		}
-		return nil
+		return gitDir, nil
 	}
 	if gitDir == common {
-		return fmt.Errorf("dedicated builder %q points to the main Git directory", path)
+		return "", fmt.Errorf("dedicated builder %q points to the main Git directory", path)
 	}
-
-	// A copied .git file can direct Git to another worktree's branch and
-	// index. Require the linked metadata to point back to this checkout.
-	backlink, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
-	if err != nil {
-		return err
-	}
-	dotGit := gitLine(backlink)
-	if !filepath.IsAbs(dotGit) {
-		dotGit = filepath.Join(gitDir, dotGit)
-	}
-	dotGit, err = filepath.EvalSymlinks(dotGit)
-	if err != nil {
-		return err
-	}
-	if dotGit != filepath.Join(path, ".git") {
-		return fmt.Errorf("dedicated builder %q points to Git metadata for %q", path, dotGit)
-	}
-	return nil
+	return gitDir, worktreeid.VerifyBacklink(path, gitDir)
 }
 
 func ensureOutsideCheckout(ctx context.Context, path string) error {

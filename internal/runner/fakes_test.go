@@ -248,6 +248,10 @@ func (r *fakeRepo) Registration(context.Context, model.Repository) (model.Regist
 	return r.h.reg, nil
 }
 
+func (r *fakeRepo) SingleBuilder(_ context.Context, snapshot model.QueueSnapshot) (model.Builder, error) {
+	return snapshot.Registration.Builder, nil
+}
+
 func (r *fakeRepo) Setup(context.Context, model.Repository, model.BuilderMode) (model.Registration, error) {
 	return model.Registration{}, fmt.Errorf("unused")
 }
