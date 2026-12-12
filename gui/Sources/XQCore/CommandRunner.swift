@@ -24,6 +24,7 @@ public protocol CommandRunning: Sendable {
 /// Logs, other commands and stderr retain the smaller per-stream bound.
 public struct ProcessCommandRunner: CommandRunning {
     private let environment: [String: String]
+    private var extendPath = true
     private var limitOverride: Int?
     public var captureLimit: Int {
         get { limitOverride ?? 4 * 1024 * 1024 }
@@ -35,6 +36,13 @@ public struct ProcessCommandRunner: CommandRunning {
     public init(captureLimit: Int? = nil, environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.limitOverride = captureLimit
         self.environment = environment
+    }
+
+    /// Shell verification must start with the supplied PATH. Adding the
+    /// install directory here would hide a missing startup setting.
+    init(captureLimit: Int, exactEnvironment: [String: String]) {
+        self.init(captureLimit: captureLimit, environment: exactEnvironment)
+        extendPath = false
     }
 
     /// Finder's PATH can omit git-lfs, even for read-only Git checks in xq.
@@ -107,7 +115,8 @@ public struct ProcessCommandRunner: CommandRunning {
         }
 
         let command = [executable.path] + arguments
-        let entries = Self.childEnvironment(environment).map { "\($0.key)=\($0.value)" }
+        let child = extendPath ? Self.childEnvironment(environment) : environment
+        let entries = child.map { "\($0.key)=\($0.value)" }
         guard !command.contains(where: { $0.utf8.contains(0) }), !directory.path.utf8.contains(0),
               !entries.contains(where: { $0.utf8.contains(0) }) else {
             throw POSIXError(.EINVAL)

@@ -75,11 +75,11 @@ public struct TerminalCommandStatus: Equatable, Sendable {
     /// Another `xq` elsewhere on the search path. XcodeQueue's PATH block puts
     /// its own copy ahead of it in new shells.
     public var otherCommand: String?
-    /// Found by the last install or restore, which starts real shells to check:
-    /// a new shell still finds another `xq` or none, because something that runs
-    /// after XcodeQueue's block changes PATH again. Kept in XcodeQueue's record
-    /// and shown until a startup file or the command changes.
+    /// What went wrong during the last explicit check of these startup files.
     public var startupIssue: String?
+    /// An incomplete check is retryable. A confirmed PATH conflict requires a
+    /// change to the user's settings and must not offer to rewrite them.
+    var needsPathCheck = false
 
     public init(
         command: Command, path: PathSetup, wasInstalled: Bool,
@@ -90,24 +90,29 @@ public struct TerminalCommandStatus: Equatable, Sendable {
     }
 
     public var isCurrent: Bool {
-        guard command == .current, startupIssue == nil else { return false }
+        guard command == .current, startupIssue == nil, !needsPathCheck else { return false }
         switch path {
         case .configured, .unsupportedShell: return true
         case .notConfigured, .blocked: return false
         }
     }
 
-    /// Something XcodeQueue can fix with the restore action.
+    /// An install, restore or explicit retry is available.
     public var canRepair: Bool {
         switch command {
         case .conflict, .sourceUnavailable: false
         case .notInstalled, .missing, .outdated: true
-        case .current: if case .notConfigured = path { true } else { false }
+        case .current:
+            switch path {
+            case .configured: needsPathCheck
+            case .notConfigured: true
+            case .blocked, .unsupportedShell: false
+            }
         }
     }
 
     /// XcodeQueue set the command up before and it no longer works as it did.
-    public var needsRestore: Bool { wasInstalled && !isCurrent && canRepair }
+    public var needsRestore: Bool { wasInstalled && !needsPathCheck && !isCurrent && canRepair }
 }
 
 public struct TerminalCommandPlan: Equatable, Sendable {
@@ -128,7 +133,7 @@ public struct TerminalCommandOutcome: Equatable, Sendable {
     public var conflict: String?
     public var status: TerminalCommandStatus
 
-    public var isSuccess: Bool { errors.isEmpty && conflict == nil }
+    public var isSuccess: Bool { errors.isEmpty && conflict == nil && status.isCurrent }
 }
 
 /// Installs a standalone copy of the packaged `xq` into `~/.local/bin` and puts
@@ -164,6 +169,9 @@ public struct TerminalCommandInstaller: Sendable {
     public var runner: any CommandRunning
     /// Places other than PATH searched for an `xq` this one could be confused with.
     public var extraSearchDirectories: [String]
+    /// Leave a second of the ten-second budget for timer scheduling and
+    /// the shared runner's termination grace.
+    var shellTimeout: TimeInterval = 9
 
     public static let startMarker = "# >>> XcodeQueue: put the xq command on PATH >>>"
     public static let endMarker = "# <<< XcodeQueue: xq command <<<"
@@ -206,10 +214,18 @@ public struct TerminalCommandInstaller: Sendable {
 
     public func inspect() -> TerminalCommandStatus {
         let record = readRecord()
-        let check = record?.check.flatMap { $0.fingerprint == startupFingerprint() ? $0 : nil }
-        return TerminalCommandStatus(
+        var status = TerminalCommandStatus(
             command: classifyCommand(record: record), path: pathSetup(),
-            wasInstalled: record != nil, otherCommand: otherCommand(), startupIssue: check?.issue)
+            wasInstalled: record != nil, otherCommand: otherCommand())
+        guard status.command == .current else { return status }
+        if let check = record?.check, let unverified = check.unverified, check.fingerprint == startupFingerprint() {
+            status.startupIssue = check.issue
+            status.needsPathCheck = unverified
+        } else if case .configured = status.path {
+            // Blocks on disk cannot prove what a new shell will run.
+            status.needsPathCheck = true
+        }
+        return status
     }
 
     public func plan() -> TerminalCommandPlan { plan(for: inspect()) }
@@ -236,11 +252,14 @@ public struct TerminalCommandInstaller: Sendable {
                 plan.notes.append("\(reason) It will be left as it is. Add ~/.local/bin to PATH yourself.")
             case .unsupportedShell(let name):
                 plan.notes.append("\(name) is not configured automatically. Add ~/.local/bin to its PATH yourself.")
-            case .configured: break
+            case .configured:
+                if status.needsPathCheck {
+                    plan.actions.append("Check which xq new \(shell.name) shells find on PATH")
+                }
             }
         }
         if let other = status.otherCommand, !plan.actions.isEmpty {
-            plan.notes.append("Another xq at \(display(other)) is left alone. New shells will find \(command) first.")
+            plan.notes.append("Another xq at \(display(other)) will be left alone.")
         }
         return plan
     }
@@ -288,24 +307,43 @@ public struct TerminalCommandInstaller: Sendable {
                 return outcome
             }
         }
-        // Only here, in the explicit action, is the user's .zshenv run to learn
-        // where it moves ZDOTDIR. The answer is kept in the record so later
-        // read-only inspections can use it without starting a shell.
-        let profileDirectory = await resolveProfileDirectory()
-        applyPath(&outcome, profileDirectory: profileDirectory)
-        rememberProfileDirectory(profileDirectory)
-        outcome.status = inspect()
-        if outcome.errors.isEmpty, outcome.status.command == .current {
-            let issue = await checkNewShells()
-            if var record = readRecord() {
-                record.check = Record.Check(fingerprint: startupFingerprint(), issue: issue)
-                try? writeRecord(record)
+        let check: Record.Check
+        do throws(ShellFailure) {
+            // A verification-only retry leaves the command and dotfiles alone.
+            if case .configured = outcome.status.path, outcome.status.needsPathCheck {
+                outcome.unchanged.append("PATH settings are already present")
+            } else {
+                let profileDirectory = try await resolveProfileDirectory()
+                applyPath(&outcome, profileDirectory: profileDirectory)
+                rememberProfileDirectory(profileDirectory)
             }
-            outcome.status.startupIssue = issue
-            if let issue { outcome.conflict = outcome.conflict ?? issue }
+            outcome.status = inspect()
+            guard outcome.errors.isEmpty, outcome.conflict == nil else { return outcome }
+            if case .unsupportedShell = outcome.status.path { return outcome }
+            guard outcome.status.command == .current, case .configured = outcome.status.path else { throw .changed }
+            let fingerprint = startupFingerprint()
+            let issue = try await checkNewShells()
+            guard fingerprint == startupFingerprint() else { throw .changed }
+            check = Record.Check(fingerprint: fingerprint, issue: issue, unverified: false)
+            outcome.conflict = issue
+            if let other = outcome.status.otherCommand, issue == nil {
+                outcome.unchanged.append("Another xq at \(display(other)) was left alone. New shells find \(commandName) first.")
+            }
+        } catch {
+            outcome.status = inspect()
+            let issue = "Could not verify PATH. \(error.message(for: shell))"
+            guard outcome.status.command == .current else {
+                outcome.errors.append(issue)
+                return outcome
+            }
+            check = Record.Check(fingerprint: startupFingerprint(), issue: issue, unverified: true)
+            outcome.warnings.append("xq is installed. \(issue) Check your startup files and try again.")
         }
-        if let other = outcome.status.otherCommand, outcome.status.startupIssue == nil {
-            outcome.unchanged.append("Another xq at \(display(other)) was left alone. New shells find \(commandName) first.")
+        outcome.status.startupIssue = check.issue
+        outcome.status.needsPathCheck = check.unverified == true
+        if var record = readRecord(), record.check != check {
+            record.check = check
+            try? writeRecord(record)
         }
         return outcome
     }
@@ -350,11 +388,15 @@ public struct TerminalCommandInstaller: Sendable {
     // MARK: Command file
 
     private struct Record: Codable {
-        struct Check: Codable { var fingerprint: String; var issue: String? }
+        struct Check: Codable, Equatable {
+            var fingerprint: String
+            var issue: String?
+            var unverified: Bool? // Older ownership records do not have this field.
+        }
         /// Where zsh looked for `.zprofile` after running a `.zshenv` that
         /// mentions ZDOTDIR, valid only for the same `.zshenv`, shell and
         /// starting ZDOTDIR (`key`).
-        struct ProfileDirectory: Codable { var key: String; var path: String }
+        struct ProfileDirectory: Codable, Equatable { var key: String; var path: String }
         var path: String
         var sha256: String
         /// What new shells found after the last install or restore.
@@ -381,24 +423,32 @@ public struct TerminalCommandInstaller: Sendable {
         try encoder.encode(record).write(to: manifestURL, options: .atomic)
     }
 
-    /// Changes whenever the command or any startup file the shell may read
-    /// changes, so a stored check result is never shown for a different setup.
+    /// Include the shell and the check version. Older checks could succeed
+    /// without an answer. Stat the files here so inspection never tries to
+    /// read an arbitrary startup path (for example a FIFO) just for the cache.
     private func startupFingerprint() -> String {
         var hasher = SHA256()
+        hasher.update(data: Data("2\0\(shell.name)\0\(environment["ZDOTDIR"] ?? "")\0".utf8))
         var urls = [commandURL]
+        if let shellExecutable { urls.append(shellExecutable) }
         switch shell {
         case .zsh:
             let directories = Set((startupLocations()?.files ?? []).map { $0.deletingLastPathComponent() } + [home])
             for directory in directories.sorted(by: { $0.path < $1.path }) {
-                urls += [".zshenv", ".zprofile", ".zshrc", ".zlogin"].map { directory.appendingPathComponent($0) }
+                urls += [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"].map { directory.appendingPathComponent($0) }
             }
         case .bash:
-            urls += [".bash_profile", ".bash_login", ".profile", ".bashrc"].map { home.appendingPathComponent($0) }
+            urls += [".bash_profile", ".bash_login", ".profile", ".bashrc", ".bash_logout"].map { home.appendingPathComponent($0) }
         case .unsupported: break
         }
         for url in urls {
-            hasher.update(data: Data(url.path.utf8))
-            hasher.update(data: (try? Data(contentsOf: url)).map { Data([1]) + $0 } ?? Data([0]))
+            hasher.update(data: Data("\(url.path)\0".utf8))
+            var info = stat()
+            guard stat(url.path, &info) == 0 else { continue }
+            let modified = info.st_mtimespec, changed = info.st_ctimespec
+            let stamp = "\(info.st_dev) \(info.st_ino) \(info.st_size) \(info.st_mode) "
+                + "\(modified.tv_sec).\(modified.tv_nsec) \(changed.tv_sec).\(changed.tv_nsec)\0"
+            hasher.update(data: Data(stamp.utf8))
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
@@ -664,16 +714,13 @@ public struct TerminalCommandInstaller: Sendable {
         return env
     }
 
-    /// Where zsh looks for `.zprofile` once `.zshenv` has run, asked of zsh
-    /// itself. Runs the user's `.zshenv`, so it is called only from `apply`,
-    /// only when `.zshenv` mentions ZDOTDIR, off the main thread and with a
-    /// time limit. `nil` when not needed or zsh gives no usable answer.
-    private func resolveProfileDirectory() async -> URL? {
-        guard shell == .zsh, let shellExecutable, profileDirectoryKey() != nil else { return nil }
-        guard let output = await Self.runShell(
-            shellExecutable, ["-c", #"print -r -- "__XQ__${ZDOTDIR:-$HOME}""#],
-            environment: shellEnvironment, directory: home, timeout: 5),
-            let value = Self.marked(output), value.hasPrefix("/") else { return nil }
+    /// Never guess a profile directory or reuse a previous answer when the
+    /// explicit lookup fails. It runs only if .zshenv mentions ZDOTDIR.
+    private func resolveProfileDirectory() async throws(ShellFailure) -> URL? {
+        guard shell == .zsh, let key = profileDirectoryKey() else { return nil }
+        let value = try await probe([], value: "${ZDOTDIR:-$HOME}", timeout: min(5, shellTimeout))
+        guard profileDirectoryKey() == key else { throw .changed }
+        guard value.hasPrefix("/") else { throw .noAnswer }
         return URL(fileURLWithPath: value, isDirectory: true)
     }
 
@@ -681,16 +728,17 @@ public struct TerminalCommandInstaller: Sendable {
     /// is now (its XcodeQueue block does not touch ZDOTDIR).
     private func rememberProfileDirectory(_ directory: URL?) {
         guard var record = readRecord() else { return }
-        record.profileDirectory = profileDirectoryKey().flatMap { key in
-            directory.map { Record.ProfileDirectory(key: key, path: $0.path) }
+        let resolved = directory.flatMap { directory in
+            profileDirectoryKey().map { Record.ProfileDirectory(key: $0, path: directory.path) }
         }
+        guard record.profileDirectory != resolved else { return }
+        record.profileDirectory = resolved
         try? writeRecord(record)
     }
 
-    /// Starts the kinds of shell a user or agent gets and returns a sentence
-    /// about the first one that does not find the installed command.
-    func checkNewShells() async -> String? {
-        guard let shellExecutable else { return nil }
+    /// A reported mismatch is a PATH conflict. A shell that did not answer
+    /// cannot establish either success or a conflict, so offer a retry.
+    private func checkNewShells() async throws(ShellFailure) -> String? {
         let modes: [([String], String)] = switch shell {
         case .zsh: [(["-l", "-i"], "New Terminal windows (zsh)"), (["-l"], "New zsh login shells"),
                     ([], "zsh scripts and agent hooks")]
@@ -700,12 +748,13 @@ public struct TerminalCommandInstaller: Sendable {
         }
         let expected = commandURL.resolvingSymlinksInPath().path
         for (flags, who) in modes {
-            guard let output = await Self.runShell(
-                shellExecutable, flags + ["-c", #"printf '\n__XQ__%s\n' "$(command -v xq)""#],
-                environment: shellEnvironment, directory: home, timeout: 10),
-                let found = Self.marked(output) else { continue }   // could not check: not a conflict
+            let found = try await probe(flags, value: "$(command -v xq)", timeout: shellTimeout)
             if found.isEmpty {
                 return "\(who) would not find xq: a startup setting that runs after XcodeQueue's replaces PATH."
+            }
+            guard found.hasPrefix("/") else {
+                // A shell may print an alias definition, including private arguments.
+                return "\(who) would not run \(display(commandURL)). Check aliases, functions and PATH in your startup files."
             }
             if URL(fileURLWithPath: found).resolvingSymlinksInPath().path != expected {
                 return "\(who) would run \(display(found)) instead of \(display(commandURL)), because a startup setting that runs after XcodeQueue's puts it first. Move that setting above the XcodeQueue block or remove the other xq."
@@ -714,56 +763,44 @@ public struct TerminalCommandInstaller: Sendable {
         return nil
     }
 
-    private static func marked(_ output: String) -> String? {
-        output.components(separatedBy: "\n").last { $0.hasPrefix("__XQ__") }.map { String($0.dropFirst(6)) }
-    }
+    private enum ShellFailure: Error {
+        case couldNotStart, timedOut, tooMuchOutput, noAnswer, exited(Int32), changed
 
-    private final class Box: @unchecked Sendable { var data = Data() }
-
-    /// Like `runShellBlocking`, waiting on a dispatch thread so the Swift
-    /// concurrency pool is never blocked.
-    static func runShell(
-        _ executable: URL, _ arguments: [String], environment: [String: String], directory: URL,
-        timeout: TimeInterval
-    ) async -> String? {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
-                continuation.resume(returning: runShellBlocking(
-                    executable, arguments, environment: environment, directory: directory, timeout: timeout))
+        func message(for shell: ShellKind) -> String {
+            switch self {
+            case .couldNotStart: "Could not start \(shell.name)."
+            case .timedOut: "The \(shell.name) check timed out."
+            case .tooMuchOutput: "\(shell.name) printed too much during startup."
+            case .noAnswer: "\(shell.name) did not return a result."
+            case .exited(let code): "\(shell.name) exited with status \(code)."
+            case .changed: "The command or shell settings changed during the check."
             }
         }
     }
 
-    /// Runs a shell with no terminal and returns its output, or `nil` if it
-    /// could not start or did not finish in time.
-    static func runShellBlocking(
-        _ executable: URL, _ arguments: [String], environment: [String: String], directory: URL,
-        timeout: TimeInterval
-    ) -> String? {
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.environment = environment
-        process.currentDirectoryURL = directory
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        try? out.fileHandleForWriting.close()
-        let box = Box(), done = DispatchSemaphore(value: 0)
-        let reader = out.fileHandleForReading
-        DispatchQueue.global().async {
-            box.data = reader.readDataToEndOfFile()
-            done.signal()
-        }
-        if done.wait(timeout: .now() + timeout) == .timedOut {
-            process.terminate()
-            _ = done.wait(timeout: .now() + 2)
-            return nil
-        }
-        process.waitUntilExit()
-        return String(decoding: box.data, as: UTF8.self)
+    /// Only our two fixed shell expressions are used here. A fresh marker
+    /// distinguishes the reply from output produced by the startup files.
+    private func probe(_ flags: [String], value: String, timeout: TimeInterval) async throws(ShellFailure) -> String {
+        guard let shellExecutable else { throw .couldNotStart }
+        guard timeout.isFinite, timeout > 0 else { throw .timedOut }
+        let marker = "__XQ_\(UUID().uuidString)__"
+        let script = #"builtin printf '\n\#(marker)%s\#(marker)\n' "\#(value)""#
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        let result: CommandResult
+        do {
+            result = try await ProcessCommandRunner(captureLimit: 64 * 1024, exactEnvironment: shellEnvironment)
+                .run(executable: shellExecutable, arguments: flags + ["-c", script],
+                     workingDirectory: home, timeout: timeout)
+        } catch { throw .couldNotStart }
+        // A coalesced dispatch timer can fire after an already-late reply.
+        guard !result.timedOut, ContinuousClock.now < deadline else { throw .timedOut }
+        guard !result.truncated else { throw .tooMuchOutput }
+        guard result.exitCode == 0 else { throw .exited(result.exitCode) }
+        let output = result.stdoutString
+        guard let start = output.range(of: "\n" + marker)?.upperBound,
+              let end = output[start...].range(of: marker + "\n")?.lowerBound,
+              !output[start..<end].contains("\n") else { throw .noAnswer }
+        return String(output[start..<end])
     }
 
     /// First `xq` on the usual search directories other than the installed one.

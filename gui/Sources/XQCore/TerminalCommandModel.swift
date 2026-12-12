@@ -21,6 +21,7 @@ public final class TerminalCommandModel {
     public func refresh() {
         guard !isWorking else { return }
         status = installer.inspect()
+        if lastOutcome?.status != status { lastOutcome = nil }
     }
 
     /// Shown in the main window only when XcodeQueue set the command up earlier
@@ -32,7 +33,11 @@ public final class TerminalCommandModel {
         case .notInstalled: "Install Terminal Command"
         case .outdated: "Update Terminal Command"
         case .current:
-            if case .notConfigured = status.path { "Restore Terminal Command" } else { "Reinstall Terminal Command" }
+            if case .notConfigured = status.path {
+                status.needsPathCheck ? "Retry Terminal Setup" : "Restore Terminal Command"
+            } else {
+                status.needsPathCheck ? "Retry PATH Check" : "Reinstall Terminal Command"
+            }
         case .missing: "Restore Terminal Command"
         case .conflict, .sourceUnavailable: "Install Terminal Command"
         }
@@ -61,7 +66,8 @@ extension TerminalCommandStatus {
         case .outdated: return "The Terminal command is older than the xq in this app."
         case .conflict(let reason): return reason
         case .current:
-            if let startupIssue { return "Installed, but not used everywhere. \(startupIssue)" }
+            if let startupIssue { return "Installed. \(startupIssue)" }
+            if needsPathCheck { return "Installed. PATH has not been verified for these shell settings." }
             switch path {
             case .configured: return "Set up. New Terminal windows can run xq."
             case .notConfigured: return "Installed, but new Terminal windows do not have it first on PATH yet."
@@ -95,6 +101,9 @@ extension TerminalCommandStatus {
                 ? "Older than the xq in this app. It will be updated \(next)."
                 : "Older than the xq in this app. \(skipped)"
         case .current:
+            if needsPathCheck {
+                return summary + (selected ? " Setup will try again." : " You can retry in Settings.")
+            }
             if startupIssue != nil { return summary }
             switch path {
             case .configured, .unsupportedShell, .blocked: return summary

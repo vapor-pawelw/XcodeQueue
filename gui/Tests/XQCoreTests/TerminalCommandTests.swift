@@ -194,10 +194,213 @@ private struct Home {
         let status = h.installer().inspect()
         #expect(status.startupIssue == issue && !status.summary.hasPrefix("Set up"))
         #expect(!status.canRepair && !status.needsRestore, "XcodeQueue cannot fix the user's setting itself")
-        // ... until the startup files change.
+        // An edit invalidates the conflict. Only an explicit check can
+        // establish that the edited shell now resolves xq.
         try h.write("# moved\n", ".zshrc")
-        #expect(h.installer().inspect().startupIssue == nil && h.installer().inspect().isCurrent)
+        let changed = h.installer().inspect()
+        #expect(changed.startupIssue == nil && !changed.isCurrent)
+        #expect(changed.canRepair && !changed.needsRestore)
         #expect(await h.installer().apply().isSuccess)
+    }
+
+    // MARK: Explicit shell verification
+
+    @MainActor @Test func failedStartupIsRememberedAndRetryOnlyChecksPath() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        try h.write("echo ran >> \"$HOME/probes\"\n[[ -f \"$HOME/ready\" ]] || exit 12\n", ".zshrc")
+        let other = try h.stalePrefix()
+        let installer = h.installer(environment: ["PATH": other.path])
+        let outcome = await installer.apply()
+        let issue = try #require(outcome.status.startupIssue)
+        #expect(!outcome.isSuccess && outcome.conflict == nil && outcome.errors.isEmpty)
+        #expect(issue.contains("verify PATH") && issue.contains("status 12"))
+        #expect(outcome.warnings.contains { $0.contains(issue) })
+        #expect(!outcome.unchanged.contains { $0.contains("first") })
+        #expect(outcome.status.command == .current && !outcome.status.isCurrent)
+
+        let settings = TerminalCommandModel(installer: installer)
+        settings.refresh()
+        #expect(settings.status == outcome.status && settings.summary.contains(issue))
+        #expect(settings.status.canRepair && !settings.needsRestore && settings.actionTitle == "Retry PATH Check")
+        #expect(settings.status.isChoice && settings.status.choiceDetail(selected: false).contains("retry"))
+        #expect(installer.plan().actions == ["Check which xq new zsh shells find on PATH"])
+        #expect(h.read("probes") == "ran\n", "a failed mode stops the check, and inspection runs no shells")
+
+        let files = [".local/bin/xq", ".zshenv", ".zprofile", ".zshrc"]
+        func modificationDates() throws -> [Date] {
+            try files.map { file in
+                let path = h.home.appendingPathComponent(file).path
+                return try #require(FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)
+            }
+        }
+        let dates = try modificationDates()
+        try h.write("", "ready") // The startup file itself hasn't changed.
+        await settings.install()
+        #expect(settings.lastOutcome?.isSuccess == true && settings.lastOutcome?.changed.isEmpty == true)
+        #expect(settings.status.isCurrent && settings.status.startupIssue == nil)
+        #expect(installer.inspect() == settings.status && installer.plan().isEmpty)
+        #expect(h.read("probes") == "ran\nran\n")
+        #expect(try modificationDates() == dates)
+    }
+
+    @MainActor @Test func onboardingCanRetryAnUnverifiedShellWithoutReinstalling() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try FileManager.default.createDirectory(at: cli.repository.appendingPathComponent(".git"),
+                                                withIntermediateDirectories: true)
+        try cli.setStatus("idle")
+        try h.write("exit 12\n", ".zshrc")
+        let setup = SetupViewModel(
+            settings: cli.settings, locator: ExecutableLocator(environment: [:], home: h.home.path) { _ in false },
+            terminal: h.installer(), bundled: h.source)
+        await setup.checkQueue()
+        await setup.confirm()
+        #expect(setup.terminalOutcome?.isSuccess == false && setup.terminalStatus.summary.contains("verify PATH"))
+        #expect(setup.terminalStatus.choiceDetail(selected: true).contains("try again"))
+        #expect(setup.canConfirm && setup.plannedActions.map(\.kind) == [.terminal])
+        #expect(setup.plannedActions.first?.details == ["Check which xq new zsh shells find on PATH"])
+        try h.write("# fixed\n", ".zshrc")
+        await setup.confirm()
+        #expect(setup.terminalOutcome?.isSuccess == true && setup.terminalOutcome?.changed.isEmpty == true)
+        #expect(setup.terminalStatus.isCurrent && setup.plannedActions.isEmpty)
+    }
+
+    @Test(arguments: [
+        "exit 0\n", "echo \"__XQ__$HOME/.local/bin/xq\"\nexit 0\n",
+        "exec 1>&-\n", "echo startup-noise\nexit 12\n"
+    ])
+    func startupOutputCannotSubstituteForASuccessfulProbe(startup: String) async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        try h.write(startup, ".zshrc")
+        let outcome = await h.installer().apply()
+        #expect(!outcome.isSuccess && !outcome.status.isCurrent && !outcome.status.needsRestore)
+        #expect(outcome.status.startupIssue?.contains("verify PATH") == true)
+        #expect(!outcome.status.summary.contains("startup-noise") && !outcome.status.summary.hasPrefix("Set up"))
+        #expect(h.read(".zshrc") == startup)
+    }
+
+    @Test(arguments: [false, true])
+    func aSlowShellIsBoundedEvenAfterClosingItsPipes(closePipes: Bool) async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        var installer = h.installer()
+        installer.shellTimeout = 0.4
+        let close = closePipes ? "exec 1>&- 2>&-\n" : ""
+        try h.write("trap '' TERM\n\(close)exec /bin/sleep 6\n", ".zshrc")
+        let start = ContinuousClock.now
+        let outcome = await installer.apply()
+        #expect(start.duration(to: .now) < .seconds(3))
+        #expect(!outcome.isSuccess && outcome.status.startupIssue?.contains("timed out") == true)
+        #expect(installer.inspect() == outcome.status && !outcome.status.needsRestore)
+        #expect(outcome.status.canRepair && !installer.plan().isEmpty)
+    }
+
+    @Test func truncatedStartupOutputNeverVerifiesOrLeaksIntoTheRecord() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        try h.write(String(repeating: "private-message", count: 10_000), "noise")
+        try h.write("cat \"$HOME/noise\"\n", ".zshrc")
+        let outcome = await h.installer().apply()
+        #expect(!outcome.isSuccess && outcome.status.startupIssue?.contains("too much") == true)
+        let record = try #require(h.read(".local/share/xcodequeue/terminal-command.json"))
+        #expect(!record.contains("private-message") && record.count < 1024)
+    }
+
+    @Test func launchFailureAndFailedExitAfterAnAnswerAreUnverified() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        var installer = h.installer()
+        let wrapper = h.home.appendingPathComponent("shell")
+        installer.shellExecutable = wrapper
+        let missing = await installer.apply()
+        #expect(!missing.isSuccess && missing.status.startupIssue?.contains("start zsh") == true)
+        try h.write("#!/bin/sh\n/bin/zsh \"$@\"\nexit 17\n", "shell")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+        let failed = await installer.apply()
+        #expect(!failed.isSuccess && failed.status.startupIssue?.contains("status 17") == true)
+        let changed = h.installer().inspect()
+        #expect(changed.startupIssue == nil && !changed.isCurrent && changed.canRepair && !changed.needsRestore)
+        #expect(await h.installer().apply().isSuccess)
+    }
+
+    @Test func aLaterBashModeCannotBeSkippedAfterLoginSucceeds() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        try h.write("exit 12\n", ".bashrc")
+        let installer = h.installer(shell: .bash)
+        let outcome = await installer.apply()
+        #expect(!outcome.isSuccess && outcome.status.startupIssue?.contains("status 12") == true)
+        #expect(outcome.status == installer.inspect() && !outcome.status.needsRestore)
+    }
+
+    @Test func aShellAliasIsAConflictWithoutSavingItsArguments() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        try h.write("alias xq='echo private-argument'\n", ".zshrc")
+        let outcome = await h.installer().apply()
+        #expect(!outcome.isSuccess && outcome.conflict?.contains("aliases") == true)
+        #expect(!outcome.status.canRepair && !outcome.status.needsRestore)
+        let record = try #require(h.read(".local/share/xcodequeue/terminal-command.json"))
+        #expect(!record.contains("private-argument"))
+    }
+
+    @MainActor @Test func changingAStartupFileDuringTheCheckCannotCacheSuccess() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        try h.write("echo '# changed' >> \"$HOME/.zshrc\"\n", ".zshrc")
+        let model = TerminalCommandModel(installer: h.installer())
+        await model.install()
+        #expect(model.lastOutcome?.isSuccess == false && model.summary.contains("changed during the check"))
+        #expect(h.installer().inspect() == model.status)
+        try h.write("# fixed\n", ".zshrc")
+        model.refresh()
+        #expect(model.status.startupIssue == nil && model.lastOutcome == nil)
+        #expect(!model.status.isCurrent && !model.needsRestore && model.status.isChoice)
+        await model.install()
+        #expect(model.lastOutcome?.isSuccess == true && h.installer().inspect().isCurrent)
+    }
+
+    @Test func anOldUncheckedResultDoesNotLoseOwnershipOrCountAsVerification() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        let installer = h.installer()
+        #expect(await installer.apply().isSuccess)
+        let data = try Data(contentsOf: installer.manifestURL)
+        var record = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var check = try #require(record["check"] as? [String: Any])
+        check["unverified"] = nil
+        record["check"] = check
+        let legacy = try JSONSerialization.data(withJSONObject: record)
+        try legacy.write(to: installer.manifestURL)
+        let status = installer.inspect()
+        #expect(status.wasInstalled && !status.isCurrent && status.canRepair && !status.needsRestore)
+        #expect(status.summary.contains("has not been verified"))
+        #expect(try Data(contentsOf: installer.manifestURL) == legacy)
+        #expect(await installer.apply().isSuccess && installer.inspect().isCurrent)
+    }
+
+    @Test func probesDoNotInheritTheAppRunnersFallbackPath() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        // Login modes still get the .zprofile block. A plain zsh must see
+        // neither the .zshenv block after return nor an app-added ~/.local/bin.
+        try h.write("echo \"$PATH\" > \"$HOME/initial-path\"\nreturn 0\n", ".zshenv")
+        let outcome = await h.installer().apply()
+        #expect(h.read("initial-path") == "/usr/bin:/bin:/usr/sbin:/sbin\n")
+        #expect(!outcome.isSuccess && outcome.conflict?.contains("zsh scripts and agent hooks") == true)
+        #expect(!outcome.status.canRepair && !outcome.status.needsRestore)
+    }
+
+    @Test func failedProfileLookupDoesNotGuessOrEditAProfileOrPromptOnEveryLaunch() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        let startup = "export ZDOTDIR=\"$HOME/other\"\necho run >> \"$HOME/count\"\nexit 12\n"
+        try h.write(startup, ".zshenv")
+        let outcome = await h.installer().apply()
+        #expect(!outcome.isSuccess && outcome.status.startupIssue?.contains("status 12") == true)
+        #expect(h.read(".zshenv") == startup && h.read(".zprofile") == nil && h.read("other/.zprofile") == nil)
+        let status = h.installer().inspect()
+        #expect(status == outcome.status && !status.needsRestore && status.canRepair)
+        #expect(!h.installer().plan().isEmpty && h.read("count") == "run\n")
+    }
+
+    @Test func aChangingZshenvCannotDirectAWritingStepToAnOldProfile() async throws {
+        let h = try Home(); defer { h.cleanUp() }
+        try h.write("export ZDOTDIR=\"$HOME/old\"\necho '# changed' >> \"$HOME/.zshenv\"\n", ".zshenv")
+        let outcome = await h.installer().apply()
+        #expect(!outcome.isSuccess && outcome.status.startupIssue?.contains("changed during the check") == true)
+        #expect(h.blocks(".zshenv") == 0 && h.read("old/.zprofile") == nil)
     }
 
     @Test func bashWithAPathLineOnlyInBashrcIsSetUpForLoginAndInteractiveShells() async throws {
@@ -236,8 +439,10 @@ private struct Home {
         let b = try Home(); defer { b.cleanUp() }
         let broken = "\(TerminalCommandInstaller.startMarker)\nsomething\n"
         try b.write(broken, ".zshenv")
+        try b.write("touch \"$HOME/probe-ran\"\n", ".zshrc")
         let outcome = await b.installer().apply()
         #expect(outcome.conflict?.contains("incomplete") == true && b.read(".zshenv") == broken)
+        #expect(b.read("probe-ran") == nil && !outcome.status.canRepair && !outcome.status.needsRestore)
         guard case .blocked = b.installer().inspect().path else { Issue.record("expected blocked"); return }
     }
 
@@ -357,6 +562,7 @@ private struct Home {
         let outcome = await installer.apply()
         #expect(outcome.isSuccess && outcome.status.command == .current)
         #expect(outcome.status.path == .unsupportedShell("fish"))
+        #expect(!installer.inspect().needsRestore && !installer.inspect().canRepair && installer.plan().isEmpty)
         #expect(outcome.warnings.contains { $0.contains("fish") && $0.contains("PATH") })
         #expect(!h.tree().contains { $0.hasPrefix(".config") || $0.hasPrefix(".zsh") || $0.contains("profile") || $0 == ".bashrc" })
     }
