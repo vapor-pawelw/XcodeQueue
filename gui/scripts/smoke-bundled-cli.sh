@@ -206,7 +206,10 @@ before_tree=$(hash_tree "$task")
 before_stat=$(stat -f '%i %m' "$installed")
 ax more-menu "menu:Set Up Queue and Agents…" >/dev/null
 wait_for "setup to reopen" setup-repository exists yes 40
-[ "$(ax setup-repository value)" = "$task" ] || fail "reopened setup lost the repository"
+# Foundation may display /private/tmp as /tmp or normalize a trailing slash
+# in TMPDIR. Compare the worktrees themselves, including the directory inode.
+reopened=$(ax setup-repository value)
+[ "$reopened" -ef "$task" ] || fail "reopened setup showed '$reopened', expected the worktree at '$task'"
 set_toggle setup-client-claude 1
 set_toggle setup-client-codex 0
 set_toggle setup-client-opencode 1
