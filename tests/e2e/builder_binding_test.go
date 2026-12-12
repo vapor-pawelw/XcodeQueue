@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,7 +12,7 @@ import (
 
 func TestBuilderSetupPreservesTaskIndex(t *testing.T) {
 	for _, slot := range []string{"primary", "second"} {
-		for _, when := range []string{"after discovery", "at reset"} {
+		for _, when := range []string{"after discovery", "at checkout", "admin at index creation", "root at checkout"} {
 			t.Run(slot+"/"+when, func(t *testing.T) {
 				f := newFixture(t)
 				args := []string{"init"}
@@ -28,8 +29,11 @@ func TestBuilderSetupPreservesTaskIndex(t *testing.T) {
 				f.git(f.task, "add", "README.md")
 				writeFile(t, readme, "working copy\n")
 				probe, nth := "rev-parse --absolute-git-dir", 2
-				if when == "at reset" {
-					probe, nth = "reset --hard", 1
+				switch when {
+				case "at checkout", "root at checkout":
+					probe, nth = "checkout-index --all", 1
+				case "admin at index creation":
+					probe, nth = "read-tree HEAD", 1
 				}
 				hit, release := f.gateBuilderProbe(path, probe, nth, when == "after discovery")
 				_, finish := f.startPoolCommand(f.task, nil, args...)
@@ -38,12 +42,10 @@ func TestBuilderSetupPreservesTaskIndex(t *testing.T) {
 				if !strings.HasPrefix(root, f.home+"/") {
 					t.Fatalf("unexpected builder %q", root)
 				}
-				dot := filepath.Join(root, ".git")
-				original := readFile(t, dot)
-				writeFile(t, dot, readFile(t, filepath.Join(f.task, ".git")))
+				restore := f.redirectNewBuilder(root, when)
 				f.release(release)
 				result := finish()
-				writeFile(t, dot, original)
+				restore()
 				if result.code == 0 || f.git(f.task, "show", ":README.md") != "staged only" ||
 					readFile(t, readme) != "working copy\n" {
 					t.Fatalf("setup accepted a redirected builder or modified the task: %s", result)
@@ -53,6 +55,40 @@ func TestBuilderSetupPreservesTaskIndex(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func (f *fixture) redirectNewBuilder(root, when string) func() {
+	f.t.Helper()
+	saved := filepath.Join(f.root, "saved")
+	switch when {
+	case "root at checkout":
+		f.git(f.repo, "worktree", "move", root, saved)
+		f.git(f.repo, "worktree", "move", f.task, root)
+		return func() {
+			f.git(f.repo, "worktree", "move", root, f.task)
+			f.git(f.repo, "worktree", "move", saved, root)
+		}
+	case "admin at index creation":
+		admin := f.git(root, "rev-parse", "--absolute-git-dir")
+		task := f.git(f.task, "rev-parse", "--absolute-git-dir")
+		rename := func(from, to string) {
+			f.t.Helper()
+			if err := os.Rename(from, to); err != nil {
+				f.t.Fatal(err)
+			}
+		}
+		rename(admin, saved)
+		rename(task, admin)
+		return func() {
+			rename(admin, task)
+			rename(saved, admin)
+		}
+	default:
+		dot := filepath.Join(root, ".git")
+		original := readFile(f.t, dot)
+		writeFile(f.t, dot, readFile(f.t, filepath.Join(f.task, ".git")))
+		return func() { writeFile(f.t, dot, original) }
 	}
 }
 
