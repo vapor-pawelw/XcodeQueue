@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,7 +63,6 @@ func TestConcurrentFirstSnapshotAdmission(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), commandTimeout)
 			defer cancel()
-			releaseOther := f.releasePath("other")
 			var clients [3]struct {
 				cmd         *exec.Cmd
 				out, stderr bytes.Buffer
@@ -73,9 +73,6 @@ func TestConcurrentFirstSnapshotAdmission(t *testing.T) {
 					args = append(args, "--isolated")
 				}
 				args = append(args, "--", fixtureBinary, "say="+request)
-				if test.pool && request == "other" {
-					args = append(args, "await="+releaseOther)
-				}
 				c := &clients[i]
 				c.cmd, err = f.startXQ(ctx, f.task, &c.out, &c.stderr, args...)
 				if err != nil {
@@ -124,28 +121,47 @@ func TestConcurrentFirstSnapshotAdmission(t *testing.T) {
 				f.ok(f.task, "resume")
 			}
 			if test.pool {
-				f.eventually("both slots claimed", func() (bool, string) {
-					active := f.poolStatus().ActiveJobIDs
-					return len(active) == 2, strings.Join(active, " ")
-				})
+				releaseSnapshotClaims(f)
 			} else {
 				f.reached("claimed")
+				f.unhold("claimed")
 			}
-			f.unhold("claimed")
 			for _, id := range ids[:2] {
 				if job, wait := f.waitDone(id); job.Outcome != "succeeded" {
 					t.Fatalf("snapshot: %+v\n%s", job, wait)
 				}
 				f.waitRefReleased(id)
-				if test.pool && id == ids[0] {
-					// Exercise concurrent claims but verify each restore and
-					// its pin release independently.
-					f.release(releaseOther)
-				}
 			}
 			if pins := refs(); len(pins) != 0 {
 				t.Fatalf("leaked candidate refs: %v", pins)
 			}
 		})
 	}
+}
+
+// Both jobs must be claimed together. Sequence only their subsequent Git
+// operations to keep this admission test independent of concurrent checkout
+// and restore, which TestBuilderPoolSnapshotIntegration exercises directly.
+func releaseSnapshotClaims(f *fixture) {
+	f.t.Helper()
+	var q model.QueueStatus
+	f.eventually("both slots claimed", func() (bool, string) {
+		q = f.poolStatus()
+		return len(q.ActiveJobIDs) == 2, strings.Join(q.ActiveJobIDs, " ")
+	})
+	reached, release := f.path("second-checkout"), f.releasePath("second-checkout")
+	defer f.release(release)
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$PWD" = '%s' ]; then
+    touch '%s'
+    while [ ! -e '%s' ]; do sleep 0.02; done
+fi
+exec /usr/bin/git "$@"
+`, q.Builders[1].Path, reached, release)
+	if err := os.WriteFile(filepath.Join(f.bin, "git"), []byte(script), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	f.unhold("claimed")
+	f.awaitFile(reached)
+	f.waitRefReleased(q.Builders[0].ActiveJobID)
 }
