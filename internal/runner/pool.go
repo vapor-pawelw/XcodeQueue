@@ -154,6 +154,9 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration, conditi
 		}
 	}()
 
+	// SingleBuilder may run slow Git checks while this setup holds the
+	// worker lock. Cover that interval as well as worktree creation.
+	defer w.pollWaiting(ctx)()
 	// Fresh setup already bound its primary worktree. Only an existing
 	// registration can need migration. Use the snapshot under worker.lock
 	// before the lease, but bind only after the store accepts the condition.
@@ -162,7 +165,6 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration, conditi
 			return err
 		}
 	}
-	defer w.pollWaiting(ctx)()
 	w.identities, err = repo.PreparePool(setupCtx, reg)
 	if err != nil {
 		return err

@@ -235,19 +235,7 @@ func TestPausedDeadlineAfterWorkerDeathWithDirtyPoolSlot(t *testing.T) {
 func TestUnpausedDeadlineAfterFailedStartupWithDirtyPoolSlot(t *testing.T) {
 	f := newFixture(t)
 	f.initPool()
-	log := filepath.Join(f.stateDir, "worker.log")
-	if err := os.Mkdir(log, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	ran := f.path("ran")
-	failed := f.refuse(f.task, "run", "--wait-timeout=1ms", "--", fixtureBinary, "touch="+ran)
-	if !strings.Contains(failed.stderr, "activation failed") {
-		t.Fatal(failed)
-	}
-	if err := os.Remove(log); err != nil {
-		t.Fatal(err)
-	}
-	due := strings.TrimSpace(failed.stdout)
+	due, ran := overdueJobWithoutWorker(t, f)
 	edit := filepath.Join(f.builder+"-2", "README.md")
 	writeFile(t, edit, "user edits\n")
 	if j := f.job(due); j.Phase != "queued" || f.jobRef(due) == "" || time.Since(j.AdmittedAt) < time.Millisecond {
@@ -286,24 +274,9 @@ func TestPausedDeadlineAdmittedDuringRecovery(t *testing.T) {
 				f.initQueue(f.repo)
 			}
 			f.ok(f.repo, "pause")
-			entered, release := f.path("verifying"), f.releasePath("verify")
-			const shim = `#!/bin/sh
-if [ "$PWD" = "$GATED_BUILDER" ]; then
-    case " $* " in
-    *" rev-parse --absolute-git-dir "*)
-        : > "$ENTERED"
-        while [ ! -f "$RELEASE" ]; do /bin/sleep .02; done
-        ;;
-    esac
-fi
-exec /usr/bin/git "$@"
-`
-			if err := os.WriteFile(filepath.Join(f.bin, "git"), []byte(shim), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			entered, release, env := gatePrimaryVerification(t, f, "")
 			ctx, cancel := context.WithTimeout(t.Context(), commandTimeout)
 			defer cancel()
-			env := []string{"GATED_BUILDER=" + f.builder, "ENTERED=" + entered, "RELEASE=" + release}
 			recoverCmd := f.command(ctx, f.repo, env, f.xq, "recover")
 			var output bytes.Buffer
 			recoverCmd.Stdout, recoverCmd.Stderr = &output, &output
@@ -359,4 +332,87 @@ exec /usr/bin/git "$@"
 			}
 		})
 	}
+}
+
+func overdueJobWithoutWorker(t *testing.T, f *fixture) (due, ran string) {
+	t.Helper()
+	log := filepath.Join(f.stateDir, "worker.log")
+	if err := os.Mkdir(log, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ran = f.path("ran")
+	failed := f.refuse(f.task, "run", "--wait-timeout=1ms", "--", fixtureBinary, "touch="+ran)
+	if !strings.Contains(failed.stderr, "activation failed") {
+		t.Fatal(failed)
+	}
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	due = strings.TrimSpace(failed.stdout)
+	return due, ran
+}
+
+func TestSingleDeadlineAfterFailedStartupWithBusyCheckout(t *testing.T) {
+	f := newFixture(t)
+	f.initQueue(f.repo)
+	due, ran := overdueJobWithoutWorker(t, f)
+	release := f.holdCheckoutInGit("slot-1")
+	defer release()
+	if refused := f.refuse(f.repo, "recover"); !strings.Contains(refused.stderr, "checkout lock") {
+		t.Fatalf("recovery did not report the busy checkout: %s", refused)
+	}
+	if wait := f.run(f.task, "wait", due, "--timeout=5s"); wait.code != 1 {
+		t.Fatalf("missed deadline after recovery refusal: %s", wait)
+	}
+	f.waitRefReleased(due)
+	if j := f.job(due); j.Outcome != "timed_out" || j.ClaimedAt != nil || exists(ran) {
+		t.Fatalf("invalid expiry with busy checkout: %+v", j)
+	}
+}
+
+// A guarded promotion verifies the primary checkout after taking the pause
+// lease and before it begins creating the second builder.
+func TestDeadlineDuringPrimaryPoolVerification(t *testing.T) {
+	f := newFixture(t)
+	f.initQueue(f.repo)
+	f.ok(f.repo, "pause")
+	entered, release, env := gatePrimaryVerification(t, f, filepath.Join(f.stateDir, "pool-pause.lock"))
+	_, finish := f.startConditionalInit(ifPaused, env...)
+	defer f.release(release)
+	f.awaitFile(entered)
+	if r := f.refuse(f.repo, "resume"); !strings.Contains(r.stderr, "stay paused") {
+		t.Fatal("pool setup was not reserved", r)
+	}
+	due, _ := f.submit(f.task, []string{"--wait-timeout=500ms"}, fixtureArgv("say=never"))
+	if wait := f.run(f.task, "wait", due, "--timeout=5s"); wait.code != 1 {
+		t.Fatalf("waiting deadline stalled behind primary verification: %s", wait)
+	}
+	f.waitRefReleased(due)
+	if j := f.job(due); j.Outcome != "timed_out" || j.ClaimedAt != nil {
+		t.Fatalf("invalid expiry during pool verification: %+v", j)
+	}
+	f.release(release)
+	if result := finish(); result.code != 0 || !f.poolStatus().Paused {
+		t.Fatalf("pool setup: %s", result)
+	}
+}
+
+func gatePrimaryVerification(t *testing.T, f *fixture, after string) (string, string, []string) {
+	t.Helper()
+	entered, release := f.path("verifying"), f.releasePath("verify")
+	const shim = `#!/bin/sh
+if [ "$PWD" = "$GATED_BUILDER" ] && { [ -z "$AFTER" ] || [ -f "$AFTER" ]; }; then
+    case " $* " in
+    *" rev-parse --absolute-git-dir "*)
+        : > "$ENTERED"
+        while [ ! -f "$RELEASE" ]; do /bin/sleep .02; done
+        ;;
+    esac
+fi
+exec /usr/bin/git "$@"
+`
+	if err := os.WriteFile(filepath.Join(f.bin, "git"), []byte(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return entered, release, []string{"GATED_BUILDER=" + f.builder, "ENTERED=" + entered, "RELEASE=" + release, "AFTER=" + after}
 }

@@ -278,8 +278,10 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) (err error
 			if err := r.checkSingleRegistration(ctx, reg); err != nil {
 				return errors.Join(err, timerErr)
 			}
-		} else if timerErr == nil {
-			// A timer may have been admitted or lost during pool inspection.
+		}
+		if timerErr == nil {
+			// A timer may have been admitted or lost during checkout
+			// inspection. Both a single builder and a pool can be busy.
 			// On refusal the CLI won't reach its dispatch recheck.
 			defer func() {
 				if errors.Is(err, ports.ErrRecoveryUnsafe) {
