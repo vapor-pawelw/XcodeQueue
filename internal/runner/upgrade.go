@@ -44,6 +44,20 @@ func (r *Runner) waitForStartup(ctx context.Context, dir string) (*workerLock, e
 	return startup, nil
 }
 
+// waitForUpgrade runs only after a yielding worker releases worker.lock.
+// A slow submitter can still commit and disappear after a client's startup
+// timeout. Keep the post-release recheck pending until startup settles or
+// the worker shuts down. Lock errors fall through to the normal recheck.
+func (r *Runner) waitForUpgrade(ctx context.Context, dir string) {
+	for ctx.Err() == nil {
+		startup, ok, err := acquireNamedLock(ctx, dir, startupLockName, r.opts.ActivateTimeout)
+		startup.release()
+		if ok || err != nil {
+			return
+		}
+	}
+}
+
 func (r *Runner) startWorker(ctx context.Context, spawner handoffSpawner, reg model.Registration, lock, startup *workerLock) error {
 	startCtx, cancel := context.WithTimeout(ctx, r.opts.ActivateTimeout)
 	defer cancel()

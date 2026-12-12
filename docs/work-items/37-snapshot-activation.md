@@ -18,8 +18,9 @@ queue's pause setting, existing jobs and request IDs.
   has no effect. Running jobs, queued work that needs dispatch and paused
   jobs with deadlines keep their worker.
 - The yielding worker releases `worker.lock` before waiting for startup to
-  settle. It then performs the usual post-release check for work, including
-  a committed job left behind by a disappearing submitter. It must regain
+  settle. A client timeout does not end this wait. The worker holds no
+  queue lock during the wait and can still shut down. It then checks for
+  work left behind by a disappearing submitter. It must regain
   exclusive ownership and verify the registration before dispatch.
 - The first v3 write still requires `worker.lock`. The submitter rechecks
   registration, leases, blocks and maintenance after acquiring it. The store

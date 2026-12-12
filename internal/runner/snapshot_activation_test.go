@@ -90,6 +90,7 @@ func TestSnapshotAdmissionRechecksV3OwnerAfterWrite(t *testing.T) {
 func TestSnapshotUpgradeRechecksAfterRequesterDisappears(t *testing.T) {
 	h := newHarness(t, func(o *Options) {
 		o.IdleTimeout = time.Hour
+		o.ActivateTimeout = 60 * time.Millisecond // The write outlasts a client's startup wait.
 		o.LockRetry = 100 * time.Millisecond
 	})
 	write := prepareSnapshotHandoff(t, h)

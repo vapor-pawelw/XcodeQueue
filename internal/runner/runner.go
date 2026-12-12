@@ -214,11 +214,7 @@ func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, b
 			r.hooks.afterRelease()
 		}
 		if yielding {
-			// Never wait for startup while holding worker.lock. Let the
-			// upgrader finish or disappear before looking for work it may
-			// have left behind. Even on timeout, do the normal recheck.
-			startup, _ := r.waitForStartup(ctx, stateDir)
-			startup.release()
+			r.waitForUpgrade(ctx, stateDir)
 		}
 		// Recheck after release so an activation that saw the lock held is
 		// not lost. Admission precedes that activation's probe.
