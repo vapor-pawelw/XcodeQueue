@@ -67,10 +67,11 @@ struct Notice<Actions: View>: View {
     }
 }
 
-private struct NoticeDetails: View {
+struct NoticeDetails: View {
     let text: String
     let identifier: String
     let context: String
+    var title = "Diagnostic details"
     @State private var showsDetails = false
 
     var body: some View {
@@ -79,7 +80,7 @@ private struct NoticeDetails: View {
             .accessibilityIdentifier(identifier)
             .popover(isPresented: $showsDetails) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Diagnostic details").font(.headline)
+                    Text(title).font(.headline)
                     ScrollView {
                         Text(verbatim: text).font(.caption.monospaced())
                             .textSelection(.enabled)

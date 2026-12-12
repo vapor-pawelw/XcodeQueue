@@ -20,16 +20,23 @@ public enum EditSafety: Equatable, Sendable {
     case safeToEdit
 
     public init(_ status: QueueStatus) {
+        if status.dispatchHeld == true {
+            self = .blocked(status.builder.blockReason); return
+        }
         if status.builder.health == .degraded {
             self = .poolDegraded(status.builder.blockReason); return
         }
-        if status.builder.health != .healthy {
+        if status.builder.health != .healthy || status.builder.blockReason != nil {
             self = .blocked(status.builder.blockReason); return
+        }
+        let slots = status.builders ?? []
+        if let unsafe = slots.first(where: { $0.health != .healthy || $0.blockReason != nil }) {
+            self = .poolDegraded(unsafe.blockReason); return
         }
         if status.builder.mode == .pool && status.activeJobs.count > 1 {
             self = .poolBusy(count: status.activeJobs.count); return
         }
-        if let job = status.activeJob ?? status.jobs.first(where: { $0.phase == .stopping || $0.phase == .restoring }) {
+        if let job = status.activeJob ?? status.jobs.first(where: { !$0.isTerminal && $0.phase != .queued }) {
             switch job.phase {
             case .stopping?: self = .stopping(jobID: job.id)
             case .restoring?: self = .restoring(jobID: job.id)
@@ -37,8 +44,21 @@ public enum EditSafety: Equatable, Sendable {
             }
             return
         }
-        if status.readyToEdit { self = .safeToEdit; return }
-        self = status.paused ? .awaitingVerification : .notPaused
+        // A contradictory response from a custom CLI must never grant edit
+        // permission or authorize an upgrade, even if ready_to_edit is true.
+        if let id = status.activeJobId ?? status.activeJobIds?.first ?? slots.compactMap(\.activeJobId).first {
+            self = .busy(jobID: id, phase: .unknown("active")); return
+        }
+        guard status.paused else { self = .notPaused; return }
+        let verified: Bool
+        switch status.builder.mode {
+        case .dedicated, .mainWorktree: verified = slots.isEmpty && !status.builder.path.isEmpty
+        case .pool:
+            verified = slots.count == 2 && slots[0].id != slots[1].id && slots[0].path != slots[1].path
+                && slots.allSatisfy { $0.checkoutVerified && !$0.id.isEmpty && !$0.path.isEmpty }
+        case .unknown: verified = false
+        }
+        self = status.readyToEdit && verified ? .safeToEdit : .awaitingVerification
     }
 
     public var isSafeToEdit: Bool { self == .safeToEdit }

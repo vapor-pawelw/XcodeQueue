@@ -224,6 +224,7 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
 public struct BuilderSlotStatus: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var path: String
+    public var outputDir: String?
     public var health: BuilderHealth
     public var checkoutVerified: Bool
     public var activeJobId: String?
