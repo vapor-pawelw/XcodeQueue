@@ -33,6 +33,7 @@ const (
   xq recover
   xq install <claude|codex|opencode|all>
   xq clean [--apply] [--json]
+  xq version | xq --version
 
 --builder-pool enables two dedicated builders. --isolated asserts that the
 command avoids shared outputs, daemons, simulators and devices.
@@ -62,6 +63,15 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 1
 	}
 	switch command {
+	case "version", "--version":
+		if len(operands) != 0 {
+			fmt.Fprintln(stderr, "Usage: xq version | xq --version")
+			return 2
+		}
+		if _, err := fmt.Fprintln(stdout, "xq", version()); err != nil {
+			return fail(err)
+		}
+		return 0
 	case "run":
 		if os.Getenv(process.JobEnvVar) != "" {
 			return fail(fmt.Errorf("already inside a queued job. Run the program directly from the queued wrapper"))
