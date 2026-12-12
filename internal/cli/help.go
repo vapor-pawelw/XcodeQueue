@@ -30,8 +30,7 @@ directly. The command runs in the corresponding builder subdirectory.
 
   --snapshot                Capture working bytes of indexed files.
   --include PATH            With --snapshot, add a nonignored untracked file.
-                            Use a literal path relative to the worktree root.
-                            Repeat with paths relative to the worktree root.
+                            Use literal paths relative to the worktree root. Repeat as needed.
   --isolated                Allow overlap in a pool only when the command
                             avoids shared outputs and daemons, and uses
                             no simulators or devices.

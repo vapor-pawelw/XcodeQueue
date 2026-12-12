@@ -44,6 +44,22 @@ extension Display {
         return job.phase == .queued ? "Waiting \(wait)" : "Waited \(wait)"
     }
 
+    /// Distinguish a live clock from the final runtime. For jobs that
+    /// started immediately, keep the short summary focused on the run.
+    public static func detailTiming(for job: Job, fetchedAt: Date, now: Date) -> String {
+        let run = runSeconds(of: job, fetchedAt: fetchedAt, now: now)
+        var parts: [String] = []
+        if run == nil || job.queueSeconds >= 1 {
+            parts.append(queueTiming(for: job, fetchedAt: fetchedAt, now: now))
+        }
+        if let run {
+            let finished = job.isTerminal || job.phase == .restoring || job.exitedAt != nil
+            parts.append((finished ? "Ran " : "Elapsed ") + duration(run))
+        }
+        if let code = job.exitCode, code != 0 { parts.append("Exit \(code)") }
+        return parts.joined(separator: " · ")
+    }
+
     /// Spoken summary of a job row: reference and state first, then what it is.
     public static func accessibilityLabel(for job: Job, timing: String) -> String {
         let number = job.showsSequence ? ", queue number \(job.sequence)" : ""

@@ -172,6 +172,7 @@ struct JobRow: View {
             if model.canCancel(job) {
                 Divider()
                 Button("Cancel Job…") { Task { await cancel() } }
+                    .disabled(model.actionInFlight)
             }
         }
         .padding(.vertical, 2)
@@ -326,11 +327,7 @@ struct JobDetail: View {
 
     private func timing(now: Date) -> String {
         let fetched = model.snapshot?.fetchedAt ?? now
-        let wait = Display.queueTiming(for: job, fetchedAt: fetched, now: now)
-        let run = Display.runSeconds(of: job, fetchedAt: fetched, now: now).map { "Ran \(Display.duration($0))" }
-        let exit = job.exitCode.flatMap { $0 == 0 ? nil : "Exit \($0)" }
-        return [wait, run, exit]
-            .compactMap { $0 }.joined(separator: " · ")
+        return Display.detailTiming(for: job, fetchedAt: fetched, now: now)
     }
 
     @ViewBuilder

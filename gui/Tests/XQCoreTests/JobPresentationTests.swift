@@ -190,6 +190,25 @@ import Testing
         #expect(Display.accessibilityLabel(for: completed, timing: "").contains(Display.label(for: completed.state)))
     }
 
+    @Test func detailClockShowsLiveTimeThenFreezesAtProcessExit() throws {
+        let now = Date()
+        func detail(_ job: Job) -> String {
+            Display.detailTiming(for: job, fetchedAt: now, now: now.addingTimeInterval(3))
+        }
+        #expect(detail(try job()) == "Waited 2s · Elapsed 18s")
+        #expect(detail(try job { $0["queue_seconds"] = 0.3 }) == "Elapsed 18s")
+        #expect(detail(try job(index: 1)) == "Waiting 13s")
+        #expect(detail(try job(fixture: "idle")) == "Waited 2s · Ran 55s")
+        let exited = try job {
+            $0["phase"] = "stopping"
+            $0["exited_at"] = "2026-01-15T10:00:20Z"
+            $0["exit_code"] = 65
+        }
+        #expect(detail(exited) == "Waited 2s · Ran 15s · Exit 65")
+        #expect(Display.duration(.greatestFiniteMagnitude) == "—")
+        #expect(Display.duration(-1) == "—")
+    }
+
     @Test func completionNotePrefersDiagnosticThenExitCode() throws {
         let failed = try job(fixture: "job", index: 0)
         #expect(failed.completionNote == failed.diagnostic?.message.split(whereSeparator: \.isNewline).first.map(String.init))

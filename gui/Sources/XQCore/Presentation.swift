@@ -128,7 +128,7 @@ public enum Display {
     /// reported it, so the UI ticks without extra CLI calls.
     public static func runSeconds(of job: Job, fetchedAt: Date, now: Date) -> TimeInterval? {
         guard let base = job.runSeconds else { return nil }
-        if job.isTerminal || job.phase == .restoring { return base }
+        if job.isTerminal || job.phase == .restoring || job.exitedAt != nil { return base }
         return base + max(0, now.timeIntervalSince(fetchedAt))
     }
 
@@ -138,7 +138,8 @@ public enum Display {
     }
 
     public static func duration(_ seconds: TimeInterval) -> String {
-        let s = Int(seconds.rounded(.down))
+        // A custom CLI can supply a finite Double too large for Int.
+        guard seconds >= 0, let s = Int(exactly: seconds.rounded(.down)) else { return "—" }
         if s < 60 { return "\(s)s" }
         if s < 3600 { return "\(s / 60)m \(s % 60)s" }
         return "\(s / 3600)h \((s % 3600) / 60)m"
