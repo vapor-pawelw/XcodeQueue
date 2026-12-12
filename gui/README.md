@@ -86,11 +86,24 @@ sideways-scrolling output is left to that control.
 
 **Choose**: the repository or task worktree, the agent clients (Claude Code, Codex
 CLI, OpenCode; detected ones are pre-selected, every client can be selected by
-hand) and **Use xq in Terminal**. *Advanced* holds the custom `xq` executable and
-the main-worktree builder mode. No executable has to be picked.
+hand) and **Use xq in Terminal**. **Advanced** offers a custom `xq` and the
+builder choice. New queues default to one dedicated builder. A main-worktree
+builder switches the main checkout. Two dedicated builders use extra disk for
+a second persistent worktree and leave existing checkouts alone. Only independent
+jobs submitted with [`xq run --isolated`](../README.md#run-parallel-builds)
+can overlap. Ordinary jobs run one at a time.
+
+**Existing queues** keep their registration. **Use Queue Only** opens a different
+registered queue without applying pending changes. To add a second dedicated
+builder, pause the queue and wait for checkout verification and worker exit.
+Choose **Advanced → Add a second builder**, review and confirm. Setup checks
+again before `xq init --builder-pool`, preserves history and pending jobs, and
+leaves the queue paused. Resume it explicitly when ready. Setup cannot convert
+a main-worktree builder or shrink a pool. The queue header shows both slots and
+their jobs. **Details** includes copyable paths, health and full diagnostics.
 
 **Review**: the queue is read (`xq status --json`, read-only) and the page lists
-exactly what **Set Up** will do: create the dedicated builder (default), add the
+exactly what **Set Up** will do: register or upgrade the chosen builders, add the
 skill and hooks per chosen client (one `xq install <client>` each, never `all`),
 and the Terminal command change. Only that one button writes anything. Opening,
 skipping, choosing, paging and swiping never register, install or edit a file. A

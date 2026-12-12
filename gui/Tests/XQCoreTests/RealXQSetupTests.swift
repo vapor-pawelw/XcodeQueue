@@ -21,7 +21,7 @@ private struct RealRepo {
         try fm.createDirectory(at: main, withIntermediateDirectories: true)
         // The GUI launches the executable directly, so HOME is set by a wrapper
         // that keeps every registration, state and builder path inside the sandbox.
-        try "#!/bin/sh\nHOME='\(home.path)' XDG_STATE_HOME= XDG_DATA_HOME= exec '\(xq)' \"$@\"\n"
+        try "#!/bin/sh\nHOME='\(home.path)' XDG_STATE_HOME= XDG_DATA_HOME= GIT_CONFIG_NOSYSTEM=1 exec '\(xq)' \"$@\"\n"
             .write(to: wrapper, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
         try git(main, "init", "-q", "-b", "main")
@@ -35,6 +35,7 @@ private struct RealRepo {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         p.arguments = args
+        p.environment = ["HOME": home.path, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
         p.currentDirectoryURL = dir
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
@@ -102,10 +103,81 @@ private struct RealRepo {
         #expect(setup.registration == .unregistered)
         let state = repo.home.appendingPathComponent(".local")
         #expect(!FileManager.default.fileExists(atPath: state.path), "checking creates nothing")
-        await setup.setUpQueue()
+        setup.installTerminalCommand = false
+        await setup.confirm()
         #expect(setup.queueSetupError == nil, "\(setup.queueSetupError ?? "")")
         #expect(setup.registration == .registered(.dedicated))
         #expect(!repo.exists(".claude", in: repo.main), "queue setup is separate from agent installation")
+    }
+
+    @Test func newPoolGivesBothWorktreesTheSameQueueAndLeavesTheirEditsAlone() async throws {
+        let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
+        let setup = model(repo, worktree: repo.linked)
+        for worktree in [repo.main, repo.linked] {
+            try "local draft".write(to: worktree.appendingPathComponent("draft.txt"), atomically: true, encoding: .utf8)
+        }
+        setup.installTerminalCommand = false
+        await setup.checkQueue()
+        #expect(setup.registration == .unregistered && setup.builderChoice == .dedicated)
+        setup.builderChoice = .pool
+        setup.goForward(); setup.goBack(); setup.goForward()
+        #expect(!repo.exists(".local", in: repo.home))
+        await setup.confirm()
+        #expect(setup.queueSetupError == nil, "\(setup.queueSetupError ?? "")")
+        #expect(setup.registration == .registered(.pool) && setup.plannedActions.isEmpty)
+        let status = try await setup.settings.makeClient().queueStatus()
+        let slots = try #require(status.builders)
+        #expect(status.schemaVersion == 2 && !status.paused && !status.readyToEdit)
+        #expect(slots.map(\.id) == ["slot-1", "slot-2"] && Set(slots.map(\.path)).count == 2)
+        for slot in slots {
+            #expect(slot.checkoutVerified && slot.health == .healthy && slot.outputDir != nil)
+            let builder = URL(fileURLWithPath: slot.path, isDirectory: true)
+            var relationship: FileManager.URLRelationship = .other
+            try FileManager.default.getRelationship(&relationship, ofDirectoryAt: repo.home, toItemAt: builder)
+            #expect(relationship == .contains, "builder \(slot.path) outside disposable home \(repo.home.path)")
+            #expect(repo.exists(".git", in: builder))
+        }
+        for worktree in [repo.main, repo.linked] {
+            let reopened = model(repo, worktree: worktree)
+            reopened.installTerminalCommand = false
+            await reopened.checkQueue()
+            #expect(reopened.builderChoice == .pool && !reopened.canConfirm)
+            #expect(try await reopened.settings.makeClient().queueStatus().builders == slots)
+            #expect(try String(contentsOf: worktree.appendingPathComponent("draft.txt"), encoding: .utf8) == "local draft")
+        }
+    }
+
+    @Test func explicitUpgradePreservesFirstBuilderHistoryPendingJobsAndPause() async throws {
+        let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
+        let setup = model(repo, worktree: repo.main)
+        setup.installTerminalCommand = false
+        await setup.checkQueue()
+        await setup.confirm()
+        let client = try setup.settings.makeClient()
+        let before = try await client.queueStatus()
+        #expect(before.builder.mode == .dedicated && !before.paused)
+        setup.builderChoice = .pool
+        await setup.confirm()
+        #expect(try await client.queueStatus() == before, "the GUI must not promote even an empty unpaused queue")
+
+        try await client.pause()
+        for _ in 0..<2 {
+            let run = try await ProcessCommandRunner().run(
+                executable: repo.wrapper, arguments: ["run", "--", "/usr/bin/true"],
+                workingDirectory: repo.linked, timeout: 20)
+            try #require(run.exitCode == 0, "\(run.stderrString)")
+        }
+        try await client.cancel("job-1")
+        await setup.checkQueue()
+        #expect(setup.canConfirm && setup.builderChoice == .pool)
+        await setup.confirm()
+        #expect(setup.queueSetupError == nil, "\(setup.queueSetupError ?? "")")
+        #expect(setup.reviewNotice == nil, "\(setup.reviewNotice ?? "")")
+        let pool = try await client.queueStatus()
+        #expect(pool.builder.mode == .pool && pool.paused && pool.readyToEdit)
+        #expect(pool.builders?.first?.path == before.builder.path)
+        #expect(pool.jobs.map(\.id) == ["job-1", "job-2"])
+        #expect(pool.jobs.map(\.state) == [.outcome(.cancelled), .phase(.queued)])
     }
 
     // MARK: Streamlined setup with the real binary

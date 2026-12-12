@@ -191,31 +191,37 @@ private struct Sandbox {
 
     @Test func queueSetupRunsInitOnlyOnRequestAndReportsRegistration() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try FileManager.default.createDirectory(at: cli.repository.appendingPathComponent(".git"), withIntermediateDirectories: true)
         try cli.write("builder is not registered. Run xq init in this repository\n", as: "fail-status")
         let setup = SetupViewModel(settings: cli.settings, locator: try Sandbox().locator(path: nil))
+        setup.installTerminalCommand = false
         #expect(setup.registration == .unknown)
         await setup.checkQueue()
         #expect(setup.registration == .unregistered)
         #expect(cli.calls() == [["status", "--json"]], "checking is read-only")
 
-        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
-        try cli.setStatus("idle")
-        await setup.setUpQueue()
+        try cli.setStatus("idle", as: "after-init.json")
+        await setup.confirm()
         #expect(cli.calls().contains(["init"]))
         #expect(!cli.calls().contains { $0.first == "install" }, "queue setup never installs agents")
         #expect(setup.queueSetupMessage == "Registered dedicated builder")
         guard case .registered = setup.registration else { Issue.record("\(setup.registration)"); return }
 
-        await setup.setUpQueue(useMainWorktree: true)
-        #expect(cli.calls().contains(["init", "--use-main-worktree"]))
+        setup.builderChoice = .mainWorktree
+        await setup.confirm()
+        #expect(!setup.canConfirm && setup.builderRefusal != nil)
+        #expect(!cli.calls().contains(["init", "--use-main-worktree"]))
     }
 
     @Test func queueSetupFailureIsShown() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try FileManager.default.createDirectory(at: cli.repository.appendingPathComponent(".git"), withIntermediateDirectories: true)
         try cli.write("xq init: not a repository\n", as: "fail-init")
         try cli.write("builder is not registered. Run xq init in this repository\n", as: "fail-status")
         let setup = SetupViewModel(settings: cli.settings, locator: try Sandbox().locator(path: nil))
-        await setup.setUpQueue()
+        setup.installTerminalCommand = false
+        await setup.checkQueue()
+        await setup.confirm()
         #expect(setup.queueSetupError?.contains("not a repository") == true)
     }
 
