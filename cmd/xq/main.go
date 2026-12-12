@@ -18,29 +18,7 @@ import (
 	"xcodequeue/internal/store"
 )
 
-const (
-	workerCommand = "__worker"
-	usage         = `Usage:
-  xq init [--use-main-worktree | --builder-pool]
-  xq run [--isolated] [--snapshot [--include PATH]...] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
-  xq status [JOB] [--json]
-  xq logs JOB [--tail N] [--follow | -f]
-  xq wait JOB [--timeout DURATION]
-  xq cancel JOB [--if-queued]
-  xq pause [--abort [--if-active JOB]]
-  xq resume
-  xq doctor [--json]
-  xq recover
-  xq install <claude|codex|opencode|all>
-  xq clean [--apply] [--json]
-  xq version | xq --version
-
---builder-pool enables two dedicated builders. --isolated asserts that the
-command avoids shared outputs, daemons, simulators and devices.
-Use a job reference such as job-1. Wait defaults to five minutes.
-Logs show the last 100 lines by default. --follow streams new output until
-the job finishes. Ctrl-C stops the reader and leaves the job alone.`
-)
+const workerCommand = "__worker"
 
 func main() {
 	ctx := context.Background()
@@ -58,12 +36,8 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		fmt.Fprintln(stderr, usage)
-		return 2
-	}
-	if helpRequested(args) {
-		return printHelp(stdout, stderr, usage)
+	if code, handled := cli.WriteHelp(args, stdout, stderr); handled {
+		return code
 	}
 	command, operands := args[0], args[1:]
 	inheritWorkerLock := false
@@ -152,16 +126,4 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 func openStore(dir string) (ports.Store, error) {
 	return store.New(dir)
-}
-
-func helpRequested(args []string) bool {
-	return len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help")
-}
-
-func printHelp(stdout, stderr io.Writer, usage string) int {
-	if _, err := fmt.Fprintln(stdout, usage); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	return 0
 }

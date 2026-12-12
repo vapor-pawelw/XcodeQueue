@@ -16,9 +16,6 @@ import (
 
 func runInstall(ctx context.Context, repo ports.Repository, cwd string, args []string, stdout, stderr io.Writer) int {
 	const usage = "Usage: xq install <claude|codex|opencode|all>"
-	if helpRequested(args) {
-		return printHelp(stdout, stderr, usage)
-	}
 	if len(args) != 1 || !validInstallTarget(args[0]) {
 		fmt.Fprintln(stderr, usage)
 		return 2
@@ -81,9 +78,6 @@ func validInstallTarget(target string) bool {
 }
 
 func runClean(ctx context.Context, repo ports.Repository, supervisor ports.Process, verify cleanup.SlotVerifier, cwd string, args []string, stdout, stderr io.Writer) int {
-	if helpRequested(args) {
-		return printHelp(stdout, stderr, cleanup.Usage)
-	}
 	reg, queueStore, err := registeredStore(ctx, repo, cwd)
 	if err != nil {
 		fmt.Fprintf(stderr, "xq clean: %v\n", err)

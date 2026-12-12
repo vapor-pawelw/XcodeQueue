@@ -13,26 +13,6 @@ import (
 	"xcodequeue/internal/ports"
 )
 
-const usage = `Usage:
-  xq init [--use-main-worktree | --builder-pool]
-  xq run [--isolated] [--snapshot [--include PATH]...] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...
-  xq status [JOB | --history-limit N] [--json]
-  xq logs JOB [--tail N] [--follow | -f]
-  xq wait JOB [--timeout DURATION]
-  xq cancel JOB [--if-queued] [--if-job TOKEN]
-  xq pause [--abort [--if-active JOB [--if-job TOKEN]]]
-  xq resume
-  xq doctor [--json]
-  xq recover
-
---builder-pool enables two dedicated builders. --isolated asserts that the
-command avoids shared outputs, daemons, simulators and devices.
-Use --if-job with the control_token from status --json to require the same queue and job.
-Use a job reference such as job-1. Wait defaults to five minutes.
-Queue status shows all history by default. --history-limit 0 shows only active and queued jobs.
-Logs show the last 100 lines by default. --follow streams new output until
-the job finishes. Ctrl-C stops the reader and leaves the job alone.`
-
 type command struct {
 	name     string
 	jobRef   string
@@ -56,7 +36,7 @@ type command struct {
 
 func parse(args []string) (command, error) {
 	if len(args) == 0 {
-		return command{}, errors.New(usage)
+		return command{}, errors.New(usageText())
 	}
 	cmd := command{name: args[0]}
 	args = args[1:]

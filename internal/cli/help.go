@@ -1,0 +1,148 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+
+// Public commands live in one index even when the executable supplies the
+// handler (install, clean, version). Keep the internal worker out of help.
+type helpTopic struct {
+	name    string
+	syntax  string
+	summary string
+	details string
+}
+
+var topics = []helpTopic{
+	{"init", "[--use-main-worktree | --builder-pool]", "Set up a build queue for this Git repository.",
+		`The default is a dedicated linked worktree. --use-main-worktree lets the
+worker change the main checkout during builds. Pause and check ready_to_edit
+before editing that checkout.
+
+--builder-pool uses two dedicated worktrees. Only isolated jobs can overlap.
+For a guarded setup, add --if-unregistered to create a new pool or
+--if-paused-single to expand a paused single dedicated queue.`},
+	{"run", "[OPTIONS] -- PROGRAM [ARG...]", "Queue a build or test and print its job reference.",
+		`The default input is the local HEAD. Arguments after -- go to the program
+directly. The command runs in the corresponding builder subdirectory.
+
+  --snapshot                Capture working bytes of indexed files.
+  --include PATH            Add one nonignored untracked file to a snapshot.
+                            Repeat with paths relative to the worktree root.
+  --isolated                Allow overlap in a pool only when the command
+                            avoids shared outputs and daemons, and uses
+                            no simulators or devices.
+  --request-id ID           Retry an identical submission with the same ID.
+  --wait-timeout DURATION   Limit time in the queue, for example 10m.
+  --run-timeout DURATION    Limit execution time, for example 30m.
+
+  xq run --snapshot -- xcodebuild -scheme App build`},
+	{"status", "[JOB | --history-limit N] [--json]", "Inspect all jobs or one job.",
+		`Use a job reference such as job-12. --history-limit N keeps every active
+and queued job plus the N most recently admitted completed jobs. Use zero
+for just the pending and active jobs. Stored history is preserved.
+
+  xq status --history-limit 20 --json`},
+	{"logs", "JOB [--tail N] [--follow | -f]", "Read output or follow it live.",
+		`Start with the last 100 lines by default. --follow continues until the job
+finishes. Ctrl-C stops the reader and leaves the job running. Use xq wait
+for the job result. A gap in rotated logs produces a warning and exit 1.
+
+  xq logs job-12 -f`},
+	{"wait", "JOB [--timeout DURATION]", "Wait for a job result.",
+		`The default timeout is five minutes. Exit 0 means the job succeeded.
+Exit 1 indicates an unsuccessful job or a command error. A client timeout
+exits 124 and leaves the job in the queue.
+
+  xq wait job-12 --timeout 20m`},
+	{"cancel", "JOB [--if-queued] [--if-job TOKEN]", "Cancel a waiting job or request an active job to stop.",
+		`Use --if-queued to avoid interrupting a build that has already started.
+To require the same queue and admission, pass --if-job TOKEN with the
+control_token shown by xq status JOB --json while the job is pending.
+Check xq status JOB for the final outcome and restoration progress.`},
+	{"pause", "[--abort [--if-active JOB [--if-job TOKEN]]]", "Stop dispatching new work.",
+		`Active jobs finish normally unless you pass --abort. To cancel a particular
+active job and pause in one step, use --abort --if-active JOB. You can also
+pass --if-job TOKEN with that job's control_token from xq status JOB --json.
+A changed target leaves dispatch untouched. Check ready_to_edit in
+xq status --json before editing a builder.`},
+	{"resume", "", "Allow the worker to dispatch queued jobs.",
+		`The next submission to an empty, healthy queue starts its own worker.
+Use xq doctor to inspect a builder that remains blocked.`},
+	{"doctor", "[--json]", "Inspect builder health and recovery diagnostics.",
+		`Run this in a worktree of the affected repository. The command can print
+a report and return a nonzero exit code when it detects a problem.`},
+	{"recover", "", "Recheck the queue and safely restore interrupted work.",
+		`Run xq doctor first. Resolve the reported issue and preserve any worktree
+edits before retrying. Pending jobs can resume if the queue is unpaused.`},
+	{"install", "<claude|codex|opencode|all>", "Install skills and hooks in the current worktree.",
+		`Choose a client and follow its trust instructions. Existing custom files
+are preserved. Run installation in each worktree where the agent starts.`},
+	{"clean", "[--apply [--if-preview TOKEN]] [--json]", "Preview or remove registered builder outputs.",
+		`Pause and wait for an idle, verified dedicated builder. Review xq clean
+--json, then pass its preview_token to --apply --if-preview TOKEN. A changed
+plan requires a fresh preview. An unguarded --apply uses the latest plan.`},
+	{"version", "", "Show the xq build version (also xq --version).", ""},
+}
+
+func (t helpTopic) invocation() string {
+	return strings.TrimSpace("xq " + t.name + " " + t.syntax)
+}
+
+func usageText() string {
+	var b strings.Builder
+	b.WriteString("Usage: xq COMMAND [OPTIONS]\n\n")
+	for _, t := range topics {
+		fmt.Fprintf(&b, "  %-12s%s\n", "xq "+t.name, t.summary)
+	}
+	b.WriteString(`
+  xq run --snapshot -- xcodebuild -scheme App build
+  xq logs job-1 --follow
+  xq status --history-limit 20
+  xq cancel job-2 --if-queued
+
+Use xq help COMMAND for options and examples.`)
+	return b.String()
+}
+
+// WriteHelp handles public help requests before working-directory lookup,
+// repository discovery, nested submission checks or worker initialization.
+// Matching exact argument forms keeps program options after -- opaque.
+func WriteHelp(args []string, out, errOut io.Writer) (int, bool) {
+	flag := func(s string) bool { return s == "--help" || s == "-h" }
+	var name string
+	switch {
+	case len(args) == 0:
+		fmt.Fprintln(errOut, usageText())
+		return 2, true
+	case len(args) == 1 && (args[0] == "help" || flag(args[0])):
+		return writeHelpText(out, errOut, usageText()), true
+	case len(args) == 2 && args[0] == "help":
+		name = args[1]
+	case len(args) == 2 && (flag(args[1]) || args[1] == "help" && (args[0] == "clean" || args[0] == "install")):
+		name = args[0]
+	default:
+		return 0, false
+	}
+	for _, t := range topics {
+		if t.name == name {
+			text := "Usage: " + t.invocation() + "\n\n" + t.summary
+			if t.details != "" {
+				text += "\n\n" + t.details
+			}
+			return writeHelpText(out, errOut, text), true
+		}
+	}
+	fmt.Fprintf(errOut, "Unknown help topic %q. Run xq --help.\n", name)
+	return 2, true
+}
+
+func writeHelpText(out, errOut io.Writer, text string) int {
+	if _, err := fmt.Fprintln(out, text); err != nil {
+		fmt.Fprintln(errOut, err)
+		return 1
+	}
+	return 0
+}

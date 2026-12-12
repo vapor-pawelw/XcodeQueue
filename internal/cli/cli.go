@@ -44,12 +44,8 @@ func New(repo ports.Repository, openStore func(string) (ports.Store, error), wor
 // unsuccessful terminal outcome, 2 for invalid usage, and 124 for a client
 // wait timeout.
 func (c *CLI) Run(ctx context.Context, cwd string, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
-		if _, err := fmt.Fprintln(stdout, usage); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		return 0
+	if code, handled := WriteHelp(args, stdout, stderr); handled {
+		return code
 	}
 
 	cmd, err := parse(args)
