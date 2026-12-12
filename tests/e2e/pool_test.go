@@ -277,3 +277,35 @@ func TestBuilderPoolFixtureTiming(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchGuardExpiresOnPoolPromotion(t *testing.T) {
+	f := newFixture(t)
+	f.initQueue(f.repo)
+	single := f.status().QueueToken
+	f.ok(f.task, "pause", "--if-queue", single)
+	f.initPool("--if-paused-single")
+	pool := f.poolStatus().QueueToken
+	if pool == "" || single == pool {
+		t.Fatal("pool promotion kept the old dispatch token")
+	}
+	ref, _ := f.submit(f.task, []string{"--isolated"}, fixtureArgv("say=queued"))
+	refused := f.run(f.task, "resume", "--if-queue", single)
+	if refused.code != 1 || !strings.Contains(refused.stderr, "queue changed") ||
+		!f.poolStatus().Paused || f.job(ref).Phase != "queued" {
+		t.Fatalf("a pre-upgrade control resumed the pool: %s", refused)
+	}
+	f.ok(f.repo, "resume", "--if-queue", pool)
+	if job, _ := f.waitDone(ref); job.Outcome != "succeeded" {
+		t.Fatalf("guarded pool dispatch: %+v", job)
+	}
+	var limited model.QueueStatus
+	result := f.ok(f.task, "status", "--json", "--history-limit", "0")
+	if err := json.Unmarshal([]byte(result.stdout), &limited); err != nil ||
+		limited.OmittedHistory != 1 || limited.QueueToken != pool {
+		t.Fatalf("history filtering changed the token: %v, %s", err, result)
+	}
+	f.ok(f.repo, "pause", "--if-queue", limited.QueueToken)
+	if !f.poolStatus().Paused {
+		t.Fatal("a filtered report did not authorize a pause of the same pool")
+	}
+}

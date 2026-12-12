@@ -2,6 +2,7 @@
 # Live smoke for the XQ-16 cancel path. Runs the real xq binary and the built
 # GUI against a temporary repository and HOME, drives the GUI through the macOS
 # Accessibility API (like a user), and checks that:
+#   - Pause and Resume target this queue and leave the active job alone,
 #   - Keep Running sends no `xq cancel`,
 #   - the active job opens at the latest output, keeps scrollback and can jump to the latest lines,
 #   - Copy puts the job's reference on a private test pasteboard (the user's
@@ -72,7 +73,8 @@ exec "$xq_bin" "\$@"
 WRAP
 chmod +x "$work/xq-wrapper"
 
-export HOME=$work/home
+export HOME=$work/home CFFIXED_USER_HOME=$work/home
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export XQ_TEST_IDLE_TIMEOUT=1s XQ_TEST_POLL_INTERVAL=100ms
 cd "$work/repo"
 git init -q .
@@ -151,6 +153,31 @@ wait_for_bottom() {
 }
 wait_for_bottom "log did not open at its latest lines"
 echo "ok: log opens scrolled to the latest lines"
+
+# The toolbar must use the registration shown when the button was clicked.
+# Older CLIs lack queue_token and accept only the unguarded spelling.
+queue_token=$(status_json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("queue_token", ""))')
+check_dispatch() {
+  expected="$1"
+  if [ -n "$queue_token" ]; then expected="$expected --if-queue $queue_token"; fi
+  [ "$(control "queue-$1" click)" = ok ] || fail "could not click $1"
+  attempts=0
+  until [ "$(control "queue-$2" enabled)" = true ]; do
+    attempts=$((attempts+1))
+    [ "$attempts" -le 40 ] || fail "$2 never became available after $1"
+    sleep 0.25
+  done
+  [ "$(grep -E "^$1( |$)" "$work/xq-calls.log")" = "$expected" ] || fail "unexpected $1 invocation"
+  status_json | python3 -c 'import json,sys
+status=json.load(sys.stdin)
+assert status["paused"] == (sys.argv[1] == "pause")
+assert status.get("queue_token", "") == sys.argv[2]
+assert status["active_job_id"] == sys.argv[3]
+assert any(j["id"] == sys.argv[3] and j.get("phase") == "running" for j in status["jobs"])' "$1" "$queue_token" "$job" || fail "unexpected queue state after $1"
+}
+check_dispatch pause resume
+check_dispatch resume pause
+echo "ok: Pause and Resume targeted the displayed queue and kept the active build running"
 
 open_dialog() {
   [ "$(control cancel-job click)" = ok ] || fail "could not open cancellation confirmation"
