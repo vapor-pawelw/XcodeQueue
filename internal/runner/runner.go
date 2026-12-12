@@ -204,6 +204,7 @@ func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, b
 		if r.hooks.beforeRelease != nil && err == nil {
 			r.hooks.beforeRelease()
 		}
+		yielding := err == nil && upgradeRequested(stateDir)
 		removeWorkerPID(stateDir)
 		lock.release()
 		if err != nil || ctx.Err() != nil {
@@ -211,6 +212,13 @@ func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, b
 		}
 		if r.hooks.afterRelease != nil {
 			r.hooks.afterRelease()
+		}
+		if yielding {
+			// Never wait for startup while holding worker.lock. Let the
+			// upgrader finish or disappear before looking for work it may
+			// have left behind. Even on timeout, do the normal recheck.
+			startup, _ := r.waitForStartup(ctx, stateDir)
+			startup.release()
 		}
 		// Recheck after release so an activation that saw the lock held is
 		// not lost. Admission precedes that activation's probe.
@@ -361,7 +369,7 @@ func canLinger(snap model.QueueSnapshot) bool {
 			return false
 		}
 	}
-	return true
+	return !upgradeRequested(snap.Registration.Repository.StateDir)
 }
 
 func findJob(snap model.QueueSnapshot, id string) *model.Job {

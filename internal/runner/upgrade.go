@@ -18,6 +18,7 @@ import (
 const InheritWorkerLockFlag = "--inherit-worker-lock"
 
 const (
+	upgradeLockName    = "worker-upgrade.lock"
 	inheritedLockFD    = 3
 	inheritedReadyFD   = 4
 	inheritedPermitFD  = 5
@@ -49,6 +50,49 @@ func (r *Runner) startWorker(ctx context.Context, spawner handoffSpawner, reg mo
 	return spawner.spawnWithLock(startCtx, reg, lock, startup)
 }
 
+// Only an idle worker consults this hint. A stale file means nothing, and
+// neither an error nor a held request lock authorizes a format change.
+func upgradeRequested(dir string) bool {
+	if _, err := os.Lstat(filepath.Join(dir, upgradeLockName)); err != nil {
+		return false
+	}
+	request, available, err := tryNamedLock(dir, upgradeLockName)
+	request.release()
+	return err == nil && !available
+}
+
+func (r *Runner) lockForUpgrade(ctx context.Context, dir string) (*workerLock, error) {
+	if lock, ok, err := tryLock(dir); ok || err != nil {
+		return lock, err
+	}
+	// Ask a lingering worker to finish its normal idle exit. Older workers
+	// ignore the request. In all cases we must acquire the real worker lock.
+	request, ok, err := acquireNamedLock(ctx, dir, upgradeLockName, r.opts.LockRetry)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("could not request an idle worker exit. Retry --snapshot")
+	}
+	defer request.release()
+	lock, ok, err := acquireLock(ctx, dir, r.opts.LockRetry)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("a queue worker still owns the queue. Pause dispatch, let active jobs finish or cancel them, and wait for the worker to exit before retrying --snapshot")
+	}
+	return lock, nil
+}
+
+func upgradeSnapshot(ctx context.Context, st ports.Store, reg model.Registration) (model.QueueSnapshot, error) {
+	snap, err := st.Snapshot(ctx)
+	if err == nil && snap.Registration != reg {
+		return model.QueueSnapshot{}, ports.ErrRegistrationConflict
+	}
+	return snap, err
+}
+
 func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write func(context.Context) error) (error, error) {
 	spawner, ok := r.deps.Spawner.(handoffSpawner)
 	if !ok {
@@ -61,27 +105,32 @@ func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write
 		return nil, err
 	}
 	defer startup.release()
-	lock, ok, err := acquireLock(ctx, dir, r.opts.LockRetry)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, errors.New("a queue worker still owns the queue. Pause dispatch, let active jobs finish or cancel them, and wait for the worker to exit before retrying --snapshot")
-	}
-	defer lock.release()
 	st, err := r.deps.OpenStore(dir)
 	if err != nil {
 		return nil, err
 	}
-	snap, err := st.Snapshot(ctx)
+	snap, err := upgradeSnapshot(ctx, st, reg)
 	if err != nil {
 		return nil, err
 	}
-	if snap.Registration != reg {
-		return nil, ports.ErrRegistrationConflict
-	}
-	if !snap.CanUpgradeState() {
-		return nil, stateUpgradeBusy(ports.ErrStateUpgradeBusy)
+	// Another submitter may have completed the first admission while this
+	// one captured its source or waited for startup. In that case Enqueue
+	// handles ordinary admission and request-ID replay, even on a busy v3 queue.
+	var lock *workerLock
+	if !snap.HasSnapshots() {
+		lock, err = r.lockForUpgrade(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+		defer lock.release()
+		// The old worker could have changed the lease before yielding.
+		snap, err = upgradeSnapshot(ctx, st, reg)
+		if err != nil {
+			return nil, err
+		}
+		if !snap.CanUpgradeState() {
+			return nil, stateUpgradeBusy(ports.ErrStateUpgradeBusy)
+		}
 	}
 
 	writeErr := write(ctx)
@@ -90,6 +139,16 @@ func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write
 	}
 	if writeErr != nil && !errors.Is(writeErr, ports.ErrCommitUncertain) {
 		return nil, writeErr
+	}
+	if lock == nil {
+		// As in Activate, probe only after admission. The previous starter
+		// may have failed, or its worker may already have exited.
+		var available bool
+		lock, available, err = tryLock(dir)
+		if err != nil || !available {
+			return err, writeErr
+		}
+		defer lock.release()
 	}
 	// The child inherits both descriptions, so the queue stays reserved and
 	// reports startup in progress until the handoff is committed or aborted.
