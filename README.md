@@ -246,9 +246,17 @@ outputs.
 
 ## Development
 
-Run the Go test suite with `go test ./...` on macOS. It includes the
-[end-to-end suite](tests/e2e/README.md) against temporary Git repositories.
-For Swift tests and native smoke tests, see the [GUI guide](gui/README.md).
+With full Xcode, Go, Python 3 and Node.js installed, run
+[`./scripts/check.sh`](scripts/check.sh) from a full clone. It runs Go vet,
+the Go and adapter tests, the [end-to-end suite](tests/e2e/README.md) and
+the Swift tests against the current and older CLIs. Add `--race` to enable
+the Go race detector, including in the CLI used by end-to-end tests.
+The checks use temporary repositories and require no Accessibility access.
+Use `go test ./...` for just the Go suite.
+
+The [GUI guide](gui/README.md) covers native window tests.
+[Try parallel Xcode builds](docs/validation/parallel-xcode.md) in a disposable
+project to verify snapshots, Git LFS and both dedicated builder configurations.
 
 ### Acceptance test controls
 

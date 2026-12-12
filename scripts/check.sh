@@ -1,0 +1,55 @@
+#!/bin/bash
+# Run non-interactive checks on macOS, including Swift tests with real CLIs.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+go_args=(-count=1 -timeout 15m)
+usage() { echo "Usage: $0 [--race]"; }
+if (( $# > 1 )); then usage >&2; exit 2; fi
+case "${1:-}" in
+    --race) go_args+=(-race); export XQ_E2E_RACE=1 ;;
+    --help|-h) usage; exit 0 ;;
+    "") ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+for tool in git go python3 node; do
+    if ! command -v "$tool" >/dev/null; then
+        echo "Install $tool to run all checks." >&2
+        exit 1
+    fi
+done
+if ! xcrun --find xcodebuild >/dev/null 2>&1 || ! xcodebuild -version >/dev/null 2>&1; then
+    echo "Select full Xcode with DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer and retry." >&2
+    exit 1
+fi
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/xq-check.XXXXXXXX")
+scratch=$(cd "$scratch" && pwd -P)
+trap 'rm -rf -- "$scratch"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset XQ_BIN XQ_OLD_BIN XQ_TEST_XCODE
+
+echo "Checking Go packages and running the CLI against disposable repositories"
+go vet ./...
+go test "${go_args[@]}" ./...
+echo "Checking the Codex adapter (Claude and OpenCode run in the Go suite)"
+python3 -B integrations/codex/test_adapter.py
+
+echo "Building the current xq for the macOS tests"
+go build -trimpath -o "$scratch/xq" ./cmd/xq
+export XQ_BIN="$scratch/xq"
+legacy=3c5475fb2a89b9fea17c8271277330c132eef15c
+if git cat-file -e "$legacy^{commit}" 2>/dev/null; then
+    echo "Building the older xq to verify compatibility with opaque job IDs"
+    mkdir "$scratch/legacy"
+    git archive "$legacy" | tar -xf - -C "$scratch/legacy"
+    (cd "$scratch/legacy" && go build -trimpath -o "$scratch/xq-legacy" ./cmd/xq)
+    export XQ_OLD_BIN="$scratch/xq-legacy"
+else
+    echo "Skipped the older CLI check. Use a full clone to include it." >&2
+fi
+if ! git cat-file -e '5ea0939^{commit}' 2>/dev/null; then
+    echo "The Go suite skipped released-worker tests. Use a full clone to include them." >&2
+fi
+swift test --package-path gui --scratch-path "$scratch/swift"

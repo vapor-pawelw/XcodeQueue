@@ -1,13 +1,14 @@
-# XQ-18 end-to-end acceptance
+# XcodeQueue end-to-end acceptance
 
 These tests build the standalone `xq` binary from `cmd/xq` and drive it as a
 user would. Each test uses temporary Git repositories, its own `HOME` and
-its own queue. A small Go program, `fixtureprog`, is the queued command, so
-outputs, timing and cancellation are predictable.
+its own queue. Most jobs use a small Go program, `fixtureprog`, so outputs,
+timing and cancellation are predictable. Some scenarios exercise Git,
+shell commands and the installed hooks directly.
 
 ## Command
 
-Run this from the repository root:
+Run the end-to-end suite from the repository root.
 
 ```sh
 go test -count=1 -timeout 10m ./tests/e2e/
@@ -25,6 +26,11 @@ or `plutil`. The Codex and OpenCode adapter checks need `python3` and `node`.
 If either is missing, that check is skipped and the skip is logged. Git LFS
 and network access are not needed. On other platforms the package exits
 without running.
+
+Use a full Git clone to include checks against the previously released
+worker at `5ea0939`. Source archives and shallow clones that lack this
+revision skip those cases. Use [`scripts/check.sh`](../../scripts/check.sh)
+to include the macOS and adapter suites.
 
 ## Isolation
 
@@ -83,7 +89,20 @@ and the process state where it matters.
 | Installer and hooks | `TestInstallerAndHooks` | `install all` runs before `init` and merges into an existing `.claude/settings.json` with user hooks. Reruns of `all` and of each target report only `Unchanged` and leave every file byte- and mode-identical with exactly one XcodeQueue hook. Nothing is written to global config under `HOME`. An unknown target exits 2. The configured Claude command (jq and plutil), the configured Codex command (`/bin/sh` → `python3`) and the OpenCode plugin (V1 hook under `node`) call the real classifier in the built binary. A build in a task subdirectory and in the main worktree is denied with an `xq run` hint. `git status`, an `xq run` command, an unrelated repository and a build before registration pass. Hooks create no jobs. |
 | Nested `xq run` | `TestNestedRunRefused` | A job runs `xq run` from its `PATH`. The nested client exits nonzero with "already inside a queued job" and prints no job ID. The queue has one job and no refs, the builder is healthy and restored, and the next job gets sequence 2. |
 
-## Results
+## Snapshot and pool checks
+
+The suite also exercises the following cases. Use a pattern such as
+`-run 'TestSnapshot|TestBuilderPool'` to focus on them.
+
+| Area | Expected result |
+| --- | --- |
+| Snapshot capture | Edits survive later changes and Git pruning. The caller's index, branch and working files remain intact. Submission from a registered builder is refused. |
+| Checkout fidelity | A changed checkout filter, an edited input, a missing or changed LFS payload and a reappearing deletion cannot silently change the submitted inputs. Intentional file/directory replacements and case-only renames work. |
+| Worker upgrades | An older live worker keeps supervising its jobs. An accepted transition to snapshot storage gives the upgraded worker ownership of dispatch. |
+| Pool scheduling | Two isolated jobs can overlap on distinct slots. An exclusive job waits for both slots, and a targeted cancellation affects only the selected job. |
+| Pool recovery | Exchanging a builder worktree leaves the replacement untouched. Ongoing Git activity blocks dispatch. A verified slot-local failure can leave a healthy peer usable. |
+
+## Original XQ-18 results
 
 Recorded 2026-12-11 on macOS 27.0 (26A428), arm64, with Go 1.26.4,
 Apple Git 2.50.1, jq 1.7.1, Python 3.14.6 and Node 26.7.0.
@@ -95,23 +114,22 @@ Apple Git 2.50.1, jq 1.7.1, Python 3.14.6 and Node 26.7.0.
 | `XQ_E2E_RACE=1 go test -count=1 -timeout 15m ./tests/e2e/` | Pass in 51s. |
 | `go test -count=1 -timeout 15m ./...` | All packages pass. The e2e package runs concurrently with the other suites and passes in 49s. |
 
-The safety property holds: the job is never dispatched after its deadline.
-`TestDetachedClientsAndTimeouts` asserts this behavior and the final
-`timed_out` outcome. It does not require prompt expiry behind a running
-job, because the contract does not state when expiry becomes visible.
+These measurements predate the snapshot and pool tests. The current
+`TestDetachedClientsAndTimeouts` also requires the waiting job's timeout
+and pin release to become visible while the preceding job is still running.
 
 ## Limitations
 
-- The queued command is `fixtureprog`, not Xcode, Steve or Bazel. Daemon
-  tool checks, real build cancellation and LFS materialization are XQ-19
-  target-Mac checks.
+- Use the [parallel build check](../../docs/validation/parallel-xcode.md)
+  for real Xcode and Git LFS. The [target Mac report](../../docs/validation/target-mac.md)
+  describes real build cancellation, daemon checks and their limitations.
 - Worker death is tested after the child's identity is journaled. Apple
   platform binaries hide their environment, which affects process
   inspection before the journal write. That case is covered by
   `TestWorkerDeathBeforeProcessIdentityKeepsBuilderBlocked` in
   `internal/runner`. A worker stopped with SIGTERM is not tested here.
-- The repositories have no LFS attributes. The default all-paths asset
-  check runs and finds nothing.
+- Snapshot tests exercise local LFS pointers and objects. They do not
+  require a running LFS server.
 - Agent hooks run with each client's documented event shape and installed
   config, not inside live Claude Code, Codex or OpenCode sessions.
 - The 600ms negative-assertion windows assume the worker acts within
