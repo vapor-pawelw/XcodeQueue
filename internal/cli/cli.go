@@ -184,10 +184,27 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		if err := q.store.Resume(ctx); err != nil {
 			return err
 		}
-		if err := c.worker.Activate(ctx, q.reg); err != nil {
-			return fmt.Errorf("queue was resumed. Worker activation failed: %w. Retry with xq resume", err)
+		// A job admitted since the first read may have seen its worker exit
+		// while paused. Admissions after this read arrange their own activation.
+		resumed, err := q.snapshot(ctx)
+		if err != nil {
+			return fmt.Errorf("queue was resumed. Could not check for work: %w. Retry with xq resume", err)
 		}
-		_, err := fmt.Fprintln(stdout, "Queue resumed.")
+		// Leave an idle, healthy queue to the next submitter's environment.
+		// Even without waiting jobs a lease may need orphan recovery.
+		activate := resumed.Maintenance != nil || hasQueuedJobs(resumed)
+		for _, slot := range resumed.BuilderSlots() {
+			if slot.Active != nil || slot.Block != nil || !slot.CheckoutVerified {
+				activate = true
+				break
+			}
+		}
+		if activate {
+			if err := c.worker.Activate(ctx, q.reg); err != nil {
+				return fmt.Errorf("queue was resumed. Worker activation failed: %w. Retry with xq resume", err)
+			}
+		}
+		_, err = fmt.Fprintln(stdout, "Queue resumed.")
 		return err
 	case "recover":
 		if err := c.worker.Recover(ctx, q.reg); err != nil {
