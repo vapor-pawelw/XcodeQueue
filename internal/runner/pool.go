@@ -13,6 +13,7 @@ import (
 	"xcodequeue/internal/cleanup"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
+	"xcodequeue/internal/worktreeid"
 )
 
 // EnablePool provisions a second worktree under a maintenance lease. The
@@ -198,8 +199,14 @@ func (r *Runner) VerifyPoolSlot(ctx context.Context, reg model.Registration, ind
 	if err := checkoutlock.CheckIdentity(builder); err != nil {
 		return err
 	}
-	builder.MutationLock = ""
-	return errors.Join(w.verifyCheckout(ctx, builder), w.checkSlotOutput(false))
+	probe := builder
+	probe.MutationLock = ""
+	if err := errors.Join(w.verifyCheckout(ctx, probe), w.checkSlotOutput(false)); err != nil {
+		return err
+	}
+	// The diff may have run in a displaced checkout. Maintenance can
+	// already own the lock, so inspect its identity without taking it.
+	return errors.Join(worktreeid.VerifyLinked(builder), checkoutlock.CheckIdentity(builder))
 }
 
 func (w *worker) forSlot(index int) *worker {

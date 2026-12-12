@@ -84,17 +84,15 @@ func prepareSecondSlot(ctx context.Context, reg model.Registration, builder mode
 		}
 		return actual, err
 	}
-	created, err := createBuilderAt(ctx, reg.Repository, builder.Path, false, func() error {
+	created, err := createBuilderAt(ctx, reg.Repository, builder, func() error {
 		return writeSetupRecord(stateDir, poolSetupRecord, record)
 	})
 	if err != nil {
 		return model.WorktreeIdentity{}, fmt.Errorf("prepare builder slot %q: %w", builder.Path, err)
 	}
+	builder.Identity = created
 	identity, err := captureBuilder(ctx, reg, builder)
 	if err != nil {
-		return model.WorktreeIdentity{}, err
-	}
-	if err := verifyBoundRoot(builder.Path, created, identity); err != nil {
 		return model.WorktreeIdentity{}, err
 	}
 	record.Identity = &identity
@@ -111,12 +109,7 @@ func prepareSecondSlot(ctx context.Context, reg model.Registration, builder mode
 	if current != identity {
 		return model.WorktreeIdentity{}, fmt.Errorf("worktree identity changed at %q before checkout", builder.Path)
 	}
-	if err := ctx.Err(); err != nil {
-		return model.WorktreeIdentity{}, err
-	}
-	_, err = git(context.WithoutCancel(ctx), builder.Path, "", builderGitArgs(
-		"reset", "--hard", "--no-recurse-submodules", "HEAD")...)
-	return identity, errors.Join(err, ctx.Err())
+	return identity, populateBuilder(ctx, builder)
 }
 
 func captureBuilder(ctx context.Context, reg model.Registration, builder model.Builder) (model.WorktreeIdentity, error) {

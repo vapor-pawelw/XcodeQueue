@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 	"xcodequeue/internal/worktreeid"
@@ -211,72 +212,74 @@ func (r *Repository) setupLocked(ctx context.Context, reg model.Registration) er
 	return err
 }
 
-func createBuilder(ctx context.Context, record registrationRecord) (os.FileInfo, error) {
-	return createBuilderAt(ctx, record.Registration.Repository, record.Registration.Builder.Path, true, func() error {
+func createBuilder(ctx context.Context, record registrationRecord) (model.WorktreeIdentity, error) {
+	return createBuilderAt(ctx, record.Registration.Repository, record.Registration.PoolBuilder(0), func() error {
 		record.Pending = true
 		return writeRegistration(record)
 	})
 }
 
-func createBuilderAt(ctx context.Context, repo model.Repository, path string, checkout bool, recordIntent func() error) (os.FileInfo, error) {
+func createBuilderAt(ctx context.Context, repo model.Repository, b model.Builder, recordIntent func() error) (model.WorktreeIdentity, error) {
+	path := b.Path
 	if within(path, repo.StateDir) || within(repo.StateDir, path) {
-		return nil, errors.New("builder and state directories must be separate")
+		return model.WorktreeIdentity{}, errors.New("builder and state directories must be separate")
 	}
 	if _, err := os.Lstat(path); err == nil {
-		return nil, fmt.Errorf("dedicated builder path %q already exists; inspect it before retrying setup", path)
+		return model.WorktreeIdentity{}, fmt.Errorf("dedicated builder path %q already exists; inspect it before retrying setup", path)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return model.WorktreeIdentity{}, err
 	}
 	if err := ensureOutsideCheckout(ctx, path); err != nil {
-		return nil, err
+		return model.WorktreeIdentity{}, err
 	}
 	trees, err := listWorktrees(ctx, repo.GitCommonDir)
 	if err != nil {
-		return nil, err
+		return model.WorktreeIdentity{}, err
 	}
 	for _, tree := range trees {
 		treePath, err := resolvePath(tree.path)
 		if err != nil {
-			return nil, err
+			return model.WorktreeIdentity{}, err
 		}
 		if treePath == path {
-			return nil, fmt.Errorf("Git already lists a worktree at %q; inspect git worktree list before retrying setup", path)
+			return model.WorktreeIdentity{}, fmt.Errorf("Git already lists a worktree at %q; inspect git worktree list before retrying setup", path)
 		}
 	}
 	commit, err := git(ctx, repo.GitCommonDir, repo.GitCommonDir, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return nil, fmt.Errorf("resolve the repository's HEAD before creating a builder: %w", err)
+		return model.WorktreeIdentity{}, fmt.Errorf("resolve the repository's HEAD before creating a builder: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, err
+		return model.WorktreeIdentity{}, err
 	}
 	if err := recordIntent(); err != nil {
-		return nil, err
+		return model.WorktreeIdentity{}, err
 	}
 	if err := os.Mkdir(path, 0700); err != nil {
-		return nil, err
+		return model.WorktreeIdentity{}, err
 	}
 	created, err := os.Lstat(path)
 	if err != nil {
-		return nil, err
+		return model.WorktreeIdentity{}, err
 	}
-	args := []string{"worktree", "add", "--detach"}
-	if !checkout {
-		args = append(args, "--no-checkout")
-	}
-	args = append(args, "--", path, gitLine(commit))
+	// Neither slot may populate a worktree before its root and admin
+	// directory are bound. Git's implicit checkout would run too early.
+	args := []string{"worktree", "add", "--detach", "--no-checkout", "--", path, gitLine(commit)}
 	_, err = git(context.WithoutCancel(ctx), repo.GitCommonDir, repo.GitCommonDir, builderGitArgs(args...)...)
 	if err != nil {
-		return nil, fmt.Errorf("create dedicated worktree: %w", err)
+		return model.WorktreeIdentity{}, fmt.Errorf("create dedicated worktree: %w", err)
 	}
-	current, err := os.Lstat(path)
+	// Bind directly to Git's newly created metadata before any subsequent
+	// subprocess can return a stale observation of the worktree.
+	admin, err := worktreeid.LinkedGitDir(path, b.GitCommonDir)
 	if err != nil {
-		return nil, err
+		return model.WorktreeIdentity{}, err
 	}
-	if !current.IsDir() || !os.SameFile(created, current) {
-		return nil, fmt.Errorf("worktree identity changed at %q during creation", path)
+	id, err := worktreeid.Capture(path, admin, b.GitCommonDir, checkoutlock.Identity(ctx, b))
+	if err != nil {
+		return model.WorktreeIdentity{}, err
 	}
-	return created, nil
+	return id, verifyBoundRoot(path, created, id)
 }
 
 // Disable only the LFS filter and checkout hooks. The asset phase
@@ -308,7 +311,14 @@ func builderGitDir(ctx context.Context, reg model.Registration) (string, error) 
 	if gitDir == common {
 		return "", fmt.Errorf("dedicated builder %q points to the main Git directory", path)
 	}
-	return gitDir, worktreeid.VerifyBacklink(path, gitDir)
+	live, err := worktreeid.LinkedGitDir(path, common)
+	if err != nil {
+		return "", err
+	}
+	if live != gitDir {
+		return "", fmt.Errorf("worktree identity changed at %q during Git discovery", path)
+	}
+	return gitDir, nil
 }
 
 func ensureOutsideCheckout(ctx context.Context, path string) error {
