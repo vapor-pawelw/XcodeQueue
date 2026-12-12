@@ -4,6 +4,15 @@ import Testing
 @testable import XQCore
 
 @Suite struct ClientReliabilityTests {
+    @Test func clientConstructionUsesTheDeclaredFileAndDirectoryRoles() throws {
+        // An existing directory reveals whether Foundation inferred the URL
+        // type from disk. Validation belongs to the asynchronous CLI call.
+        let path = FileManager.default.temporaryDirectory.path
+        let client = try GUISettings(cliPath: path, repositoryPath: path).makeClient()
+        #expect(!client.executable.hasDirectoryPath)
+        #expect(client.repository.hasDirectoryPath)
+    }
+
     @Test func childPathKeepsAbsolutePriorityAndAppendsOnlyExistingFallbacks() {
         let inherited = [
             "HOME": "/tmp/home with spaces", "PATH": ":./bin:/custom:/usr/bin::/custom/:/opt/homebrew/bin/:.",

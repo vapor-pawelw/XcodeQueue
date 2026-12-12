@@ -50,7 +50,7 @@ public final class QueueViewModel {
     public private(set) var connectionError: XQError?
     public private(set) var lastSuccessfulRefresh: Date?
     public var isRefreshing: Bool { refreshTask != nil }
-    public private(set) var actionInFlight = false
+    public var actionInFlight: Bool { mutation != nil }
     public private(set) var actionError: String?
 
     public var selectedJobID: String? {
@@ -70,8 +70,14 @@ public final class QueueViewModel {
     private let now: @Sendable () -> Date
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    private var mutation: (repository: String, task: Task<Void, Never>)?
+    private var needsFreshStatus = false
     @ObservationIgnored private var settingsGeneration = 0
-    @ObservationIgnored private var logGeneration = 0
+    @ObservationIgnored private var refreshGeneration = 0
+    // The refresh may follow a selection change. Only the individual read
+    // needs cancelling when the selected job or tail changes.
+    @ObservationIgnored private var logRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var logRead: Task<String, Error>?
     @ObservationIgnored private var finalLog: FinalLog?
 
     // Keep only the identity of the selected job's last successful final
@@ -116,7 +122,10 @@ public final class QueueViewModel {
         return connectionError
     }
     /// Only a current queue can verify that the checkout is safe to edit.
-    public var editSafety: EditSafety? { connectionError == nil ? status.map(EditSafety.init) : nil }
+    public var editSafety: EditSafety? {
+        guard connectionError == nil, !needsFreshStatus else { return nil }
+        return status.map(EditSafety.init)
+    }
     public var selectedJob: Job? {
         guard let selectedJobID else { return nil }
         return status?.jobs.first { $0.id == selectedJobID }
@@ -193,8 +202,10 @@ public final class QueueViewModel {
         // A -> B -> A must invalidate both of the previous reads. Don't make
         // the new repository wait for a slow or unreachable old one.
         settingsGeneration += 1
-        refreshTask?.cancel()
-        refreshTask = nil
+        invalidateRefresh()
+        logRefreshTask?.cancel()
+        logRefreshTask = nil
+        logRead = nil
         let changedTarget = settings.repositoryPath != new.repositoryPath || settings.cliPath != new.cliPath
         if changedTarget, selectedJobID != nil {
             selectedJobID = nil
@@ -221,7 +232,8 @@ public final class QueueViewModel {
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.poll()
+                // A slow or repeatedly superseded log must never delay status.
+                await self?.beginRefresh().value
                 guard let interval = self?.pollInterval else { return }
                 try? await Task.sleep(for: interval)
             }
@@ -237,16 +249,35 @@ public final class QueueViewModel {
     }
 
     func poll() async {
+        let generation = refreshGeneration
         await beginRefresh().value
+        // Explicit callers also wait for the selected output. Automatic
+        // polling and queue commands need only the authoritative status.
+        guard generation == refreshGeneration, connectionError == nil else { return }
+        await logRefreshTask?.value
+    }
+
+    private func invalidateRefresh() {
+        // Keep the last snapshot for context but withdraw edit clearance
+        // immediately, before dispatching a command or changing repositories.
+        needsFreshStatus = true
+        refreshGeneration += 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        logRead?.cancel()
     }
 
     private func beginRefresh() -> Task<Void, Never> {
         if let refreshTask { return refreshTask }
-        let generation = settingsGeneration
+        let generation = refreshGeneration
+        // All waiters share one read started after the command returns, even
+        // on refusal. A switch to a different repository can read immediately.
+        let command = mutation?.repository == settings.repositoryPath ? mutation?.task : nil
         let task = Task {
-            guard generation == settingsGeneration else { return }
+            await command?.value
+            guard generation == refreshGeneration else { return }
             await loadQueue(generation: generation)
-            if generation == settingsGeneration { refreshTask = nil }
+            if generation == refreshGeneration { refreshTask = nil }
         }
         refreshTask = task
         return task
@@ -266,44 +297,73 @@ public final class QueueViewModel {
         do {
             let client = try settings.makeClient(runner: runnerFactory())
             let (status, worktree) = try await Self.readQueue(client, folder: settings.repositoryPath)
-            guard generation == settingsGeneration else { return }
+            guard generation == refreshGeneration else { return }
             let fetchedAt = now()
+            let previous = selectedJob
             snapshot = QueueSnapshot(status: status, fetchedAt: fetchedAt, worktreePath: worktree)
             lastSuccessfulRefresh = fetchedAt
             connectionError = nil
+            needsFreshStatus = false
             if let pendingConfirmation, !canConfirm(pendingConfirmation, status: status) { dismissConfirmation() }
-            if selectedJob == nil { selectedJobID = status.activeJobs.first?.id }
-            await refreshLogs(client: client, generation: generation)
+            updateSelection(previous: previous, client: client)
         } catch {
-            guard generation == settingsGeneration else { return }
+            guard generation == refreshGeneration else { return }
+            logRead?.cancel()
             connectionError = (error as? XQError) ?? .launchFailed(error.localizedDescription)
             dismissConfirmation()
         }
     }
 
+    private func updateSelection(previous: Job?, client: XQClient) {
+        if let job = selectedJob {
+            if previous?.admittedAt != job.admittedAt {
+                // A reused ID belongs to a different job, even if its first
+                // log read fails. Never carry the previous output across.
+                resetLogs()
+            } else if previous.flatMap(FinalLog.init) != FinalLog(job) {
+                // A read started while running cannot supply final output.
+                logRead?.cancel()
+            }
+        } else {
+            selectedJobID = status?.activeJobs.first?.id
+        }
+        guard logRefreshTask == nil, selectedJobID != nil else { return }
+        logRefreshTask = Task {
+            await refreshLogs(client: client)
+            if !Task.isCancelled { logRefreshTask = nil }
+        }
+    }
+
     private func resetLogs() {
-        logGeneration += 1
+        logRead?.cancel()
         finalLog = nil
         logText = nil
         logError = nil
     }
 
-    private func refreshLogs(client: XQClient, generation: Int) async {
-        // If selection changes during a read, discard it and fetch the new
-        // selection. Never follow it across a settings change with this client.
-        while generation == settingsGeneration, let job = selectedJob {
-            let selection = logGeneration
+    private func refreshLogs(client: XQClient) async {
+        // Serialize reads for this repository. Follow one selection change
+        // immediately, then let the next poll pick up further changes.
+        for _ in 0..<2 {
+            guard !Task.isCancelled, !needsFreshStatus, connectionError == nil, let job = selectedJob else { return }
             let key = FinalLog(job)
             if let key, key == finalLog { return }
             finalLog = nil
-            do {
-                let text = try await client.logs(job.reference, tail: logTail)
-                guard generation == settingsGeneration, selection == logGeneration else { continue }
+            let read = Task { [id = job.reference, tail = logTail] in
+                try Task.checkCancellation()
+                return try await client.logs(id, tail: tail)
+            }
+            logRead = read
+            let result = await read.result
+            guard !Task.isCancelled else { return }
+            logRead = nil
+            guard !read.isCancelled else { continue }
+            switch result {
+            case .success(let text):
                 logText = text
                 logError = nil
                 finalLog = key
-            } catch {
-                guard generation == settingsGeneration, selection == logGeneration else { continue }
+            case .failure(let error):
                 if (error as? XQError)?.isMissingJobLog == true, job.lastOutputAt == nil, (logText ?? "").isEmpty {
                     logText = ""
                     logError = nil
@@ -374,19 +434,25 @@ public final class QueueViewModel {
 
     public func dismissConfirmation() { pendingConfirmation = nil }
 
-    private func perform(_ action: @Sendable (XQClient) async throws -> Void) async {
+    private func perform(_ action: @escaping @Sendable (XQClient) async throws -> Void) async {
         guard !actionInFlight else { return }
         let generation = settingsGeneration
-        actionInFlight = true
+        invalidateRefresh()
         actionError = nil
-        defer { actionInFlight = false }
-        do {
-            try await action(try settings.makeClient(runner: runnerFactory()))
-        } catch {
+        // The command has its own lifetime. Invalidating a read must never
+        // cancel an already-dispatched mutation or retarget it to new settings.
+        let task = Task {
             guard generation == settingsGeneration else { return }
-            actionError = (error as? XQError)?.errorDescription ?? error.localizedDescription
+            do {
+                try await action(try settings.makeClient(runner: runnerFactory()))
+            } catch {
+                guard generation == settingsGeneration else { return }
+                actionError = (error as? XQError)?.errorDescription ?? error.localizedDescription
+            }
         }
-        if generation == settingsGeneration { await refresh() }
+        mutation = (settings.repositoryPath, task)
+        await beginRefresh().value
+        mutation = nil
     }
 
     public func clearActionError() { actionError = nil }

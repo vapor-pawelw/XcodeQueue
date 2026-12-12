@@ -7,7 +7,7 @@ import Testing
 private actor DelayedReadRunner: CommandRunning {
     let delayed: String
     let fail: Bool
-    let active: Data
+    private var active: Data
     let stale: Data
     private var didDelay = false
     private var blocked: CheckedContinuation<Void, Never>?
@@ -30,6 +30,8 @@ private actor DelayedReadRunner: CommandRunning {
         blocked?.resume()
         blocked = nil
     }
+
+    func setStatus(_ data: Data) { active = data }
 
     func run(executable: URL, arguments: [String], workingDirectory: URL,
              timeout: TimeInterval) async throws -> CommandResult {
@@ -108,6 +110,33 @@ private actor DelayedReadRunner: CommandRunning {
         #expect(model.logText == "final")
     }
 
+    @Test(arguments: ["active", "idle"])
+    func reusedIDNeverShowsPreviousOutputWhenTheNewReadFails(fixture: String) async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus(fixture)
+        try cli.write("old output", as: "logs.txt")
+        let model = cli.viewModel()
+        model.selectedJobID = "job-1"
+        await model.poll()
+        #expect(model.logText == "old output")
+        try cli.setStatus(fixture) { queue in
+            var jobs = queue["jobs"] as! [[String: Any]]
+            jobs[0]["admitted_at"] = "2026-01-15T10:00:01Z"
+            queue["jobs"] = jobs
+        }
+        try cli.write("unavailable", as: "fail-logs")
+        await model.poll()
+        #expect(model.selectedJobID == "job-1" && model.logText == nil)
+        guard case .unavailable = model.selectedJobOutput else {
+            Issue.record("Output from a previous admission must be removed")
+            return
+        }
+        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-logs"))
+        try cli.write("replacement", as: "logs.txt")
+        await model.poll()
+        #expect(model.selectedJobOutput == .captured("replacement", refreshIssue: nil))
+    }
+
     @Test(arguments: ["status", "logs"], [true, false])
     func settingsGenerationRejectsLateSuccessAndFailureIncludingABA(command: String, fail: Bool) async throws {
         let original = try FakeCLI(); defer { original.cleanUp() }
@@ -182,5 +211,25 @@ private actor DelayedReadRunner: CommandRunning {
         #expect(model.selectedJobID == selected)
         #expect(model.logText == "current \(selected)")
         #expect(await runner.logIDs == ["job-1", selected])
+    }
+
+    @Test func completionSupersedesAnInFlightRunningLogAndFetchesFinalOutputOnce() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let runner = try DelayedReadRunner("logs", cli: cli)
+        let model = QueueViewModel(settings: cli.settings, runner: { runner })
+        let running = Task { await model.poll() }
+        await runner.waitForRead()
+        await runner.setStatus(try cli.fixture("idle"))
+        let completed = Task { await model.poll() }
+        for _ in 0..<500 where model.selectedJob?.isTerminal != true {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.selectedJob?.isTerminal == true, "status must progress while logs are pending")
+        await runner.release()
+        await running.value
+        await completed.value
+        #expect(model.logText == "current job-1")
+        await model.poll()
+        #expect(await runner.logIDs == ["job-1", "job-1"])
     }
 }

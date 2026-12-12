@@ -10,16 +10,26 @@ older clients. This change is confined to the Swift core.
   seconds. UTC, numeric offsets and up to nine fractional digits are supported.
   Precision after parsing is limited by Foundation `Date`. Check the status
   version before decoding fields, in the same JSON pass.
-- Run the full status read, decode and worktree lookup off the main actor.
-  Coalesce concurrent refreshes for one settings generation. Changing settings
-  starts a new read immediately and discards late results and errors, including
-  A → B → A switches and repositories that both have a `job-1`.
-- Poll status every two seconds after the previous read finishes. Follow the
-  selected job's log until its first successful terminal read, even when that
-  read returns an empty log. Keep polling status. Selection, tail length or
-  final job metadata changes invalidate the saved output. A failed read is
-  retried on the next poll. **Refresh Queue** (Command-R) requests a fresh
-  log even for a completed job. Only the selected tail is kept.
+- Construct the executable URL as a file, avoiding a filesystem probe on the
+  main actor. Check the executable, read and decode status and resolve the
+  worktree in the background. Switching repositories starts a new read
+  immediately and discards late results and errors, including A → B → A
+  switches and repositories that both have a `job-1`.
+- Pause, Resume, Cancel and Abort withdraw edit clearance before dispatch.
+  Keep the last snapshot for context and discard any outstanding poll.
+  Concurrent refreshes share one new status read after the command returns,
+  even on refusal. A confirmation's preflight cannot substitute for this
+  read. Only a successful status can restore clearance. Switching back to a
+  repository with a pending command waits for it before reading that queue.
+- Poll two seconds after each status read. Slow logs do not delay the next
+  status or the completion of a queue command. Changing selection or tail
+  length cancels the current log read. Retry once for the latest selection,
+  letting the next poll handle further changes.
+- Keep only the selected tail. Follow it through the first successful terminal
+  read, including an empty result. Retry failures on the next poll. A change
+  to final job metadata triggers another read. A new admission with the same
+  ID discards old output even if the new log is unavailable. **Refresh Queue**
+  (Command-R) also retries completed logs and waits for the selected output.
 
 ## Client limits
 
@@ -54,11 +64,25 @@ For the full suite, set `XQ_BIN` and `XQ_OLD_BIN` to absolute paths for the
 current and legacy binaries.
 
 ```sh
-swift test --package-path gui --filter 'ClientReliabilityTests|QueueRefreshTests'
-swift test --package-path gui
-swift test --package-path gui -c release -Xswiftc -warnings-as-errors
-swift test --package-path gui --sanitize thread --filter 'ClientReliabilityTests|QueueRefreshTests|ClientTests'
+swift test --package-path gui --jobs 3 --filter 'ClientReliabilityTests|QueueRefreshTests|QueueMutationRefreshTests'
+swift test --package-path gui --jobs 3
+swift test --package-path gui --jobs 3 -c release -Xswiftc -warnings-as-errors
+swift test --package-path gui --jobs 3 --sanitize thread --filter 'ClientReliabilityTests|QueueRefreshTests|QueueMutationRefreshTests|ViewModelTests|ClientTests'
 ```
+
+The mutation tests hold the old poll, command and replacement status
+independently. At `309f122` a delayed paused poll could survive Resume or
+a refused Cancel and leave **Safe to edit** visible without a fresh read.
+The tests require two running jobs to appear after the new status, check
+that a failed status withholds clearance, and hold five successive log reads
+while verifying that automatic status polling continues during each one.
+
+A separate two-slot fixture ran two isolated six-second commands with
+`xq` built at `01c8095`. It held the second paused status response through
+Resume and checked both running jobs directly with the CLI. At `309f122`
+the model still reported **Safe to edit** with zero running jobs. With the
+fix it withdrew clearance during Resume and reported both running jobs
+after a third status read. Both slots returned to healthy idle state.
 
 On an Apple silicon Mac with Swift 6.4.4, three paired `swiftc -O` runs gave
 a median of 16.00 seconds at `01c8095` and 0.085 seconds after the change for
