@@ -27,7 +27,7 @@ the effective command directory and `match.action` is one of `build`, `test`,
 `generate`, or `launch`.
 
 ```json
-{"schema_version":1,"decision":"block","match":{"tool":"xcodebuild","action":"test","cwd":"/repo/task"},"message":"Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."}
+{"schema_version":1,"decision":"block","match":{"tool":"xcodebuild","action":"test","cwd":"/repo/task"},"message":"Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. With `--snapshot`, add `--include PATH` before `--` for each reviewed untracked file. Use a literal path relative to the worktree root."}
 ```
 
 ```json

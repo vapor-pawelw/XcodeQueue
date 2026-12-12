@@ -265,7 +265,8 @@ func hasSourceGuidance(message string) bool {
 	return strings.Contains(message, "xq run -- PROGRAM ARG...") &&
 		strings.Contains(message, "local HEAD") &&
 		strings.Contains(message, "xq run --snapshot -- PROGRAM ARG...") &&
-		strings.Contains(message, "--include PATH")
+		strings.Contains(message, "--include PATH") &&
+		strings.Contains(message, "relative to the worktree root")
 }
 
 // openCodePlugin imports the installed plugin with node and drives its V1
