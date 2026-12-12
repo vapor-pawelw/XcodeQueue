@@ -124,8 +124,9 @@ func TestExplicitPathsAndCustomStorage(t *testing.T) {
 	assertFile(t, filepath.Join(builder, magic), payload)
 	assertFile(t, filepath.Join(builder, vendorPath), raw)
 
-	if err := RestorePointers(t.Context(), builder, request.Registration.Repository.GitCommonDir,
-		request.Commit, []string{selected, magic}); err != nil {
+	checkout := request.Registration.Builder
+	checkout.GitCommonDir = request.Registration.Repository.GitCommonDir
+	if err := RestorePointers(t.Context(), checkout, request.Commit, []string{selected, magic}); err != nil {
 		t.Fatal(err)
 	}
 	assertFile(t, filepath.Join(builder, selected), raw)

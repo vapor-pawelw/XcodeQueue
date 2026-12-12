@@ -113,19 +113,7 @@ func (c *CLI) registeredQueue(ctx context.Context, loc model.Location) (queue, e
 	if err != nil {
 		return queue{}, err
 	}
-	q := queue{reg: reg, store: state}
-	if supportsPool {
-		snapshot, err := q.snapshot(ctx)
-		if err != nil && !errors.Is(err, ports.ErrStateMissing) {
-			return queue{}, err
-		}
-		if len(snapshot.Slots) == 0 {
-			if _, err := c.repository.Registration(ctx, loc.Repository); err != nil {
-				return queue{}, err
-			}
-		}
-	}
-	return q, nil
+	return queue{reg: reg, store: state}, nil
 }
 
 func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, stderr io.Writer) error {
@@ -150,6 +138,13 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 	snapshot, err := q.snapshot(ctx)
 	if err != nil {
 		return err
+	}
+	// A displaced checkout must not disable inspection, pause, cancellation
+	// or lease recovery. Check live ownership before admitting new work.
+	if len(snapshot.Slots) == 0 && (cmd.name == "run" || cmd.name == "resume" && snapshot.Active == nil) {
+		if _, err := c.repository.Registration(ctx, loc.Repository); err != nil {
+			return err
+		}
 	}
 
 	var job *model.Job

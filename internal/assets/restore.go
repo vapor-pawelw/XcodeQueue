@@ -8,12 +8,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"xcodequeue/internal/model"
 )
 
 // RestorePointers converts verified cached payloads back to their commit's
 // pointers. The checkout owner must hold the lease and verify that paths are
 // unstaged modifications with unchanged index entries before calling this.
-func RestorePointers(ctx context.Context, builder, commonDir, commit string, paths []string) error {
+func RestorePointers(ctx context.Context, checkout model.Builder, commit string, paths []string) error {
+	builder, commonDir := checkout.Path, checkout.GitCommonDir
 	if err := verifyCheckout(ctx, builder, commonDir, commit); err != nil {
 		return err
 	}
@@ -25,7 +28,7 @@ func RestorePointers(ctx context.Context, builder, commonDir, commit string, pat
 	if err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(builder)
+	root, err := openBuilderRoot(ctx, checkout)
 	if err != nil {
 		return err
 	}

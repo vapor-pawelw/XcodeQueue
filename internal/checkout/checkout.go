@@ -64,7 +64,9 @@ func stage(ctx context.Context, builder model.Builder, commit string, saved mode
 			return preflightError(builder, err)
 		}
 	}
-
+	if err := recheckBinding(ctx, builder); err != nil {
+		return unsafe(builder, err)
+	}
 	if err := worktree.switchTo(ctx, model.SavedCheckout{Commit: commit}); err != nil {
 		return fmt.Errorf("stage commit %s in %q: %w", commit, builder.Path, err)
 	}
@@ -158,7 +160,7 @@ func restore(ctx context.Context, builder model.Builder, commit string, saved mo
 	}
 	index, err := tree.cleanIndex(ctx)
 	if errors.Is(err, errConflict) && current == staged {
-		if normalizeErr := tree.restoreAssetPointers(ctx, commit); normalizeErr != nil {
+		if normalizeErr := tree.restoreAssetPointers(ctx, builder, commit); normalizeErr != nil {
 			return errors.Join(err, normalizeErr)
 		}
 		index, err = tree.cleanIndex(ctx)
@@ -167,12 +169,15 @@ func restore(ctx context.Context, builder model.Builder, commit string, saved mo
 		return err
 	}
 	if current == saved {
-		return nil
+		return recheckBinding(ctx, builder)
 	}
 	if err := tree.verifyCommit(ctx, saved.Commit); err != nil {
 		return err
 	}
 	if err := tree.checkCollisions(ctx, index, current.Commit, saved.Commit); err != nil {
+		return err
+	}
+	if err := recheckBinding(ctx, builder); err != nil {
 		return err
 	}
 	if err := tree.switchTo(ctx, saved); err != nil {
@@ -187,10 +192,27 @@ func restore(ctx context.Context, builder model.Builder, commit string, saved mo
 			return fmt.Errorf("restore point changed: expected %s, found %s", describe(saved), describe(actual))
 		}
 	}
-	return tree.verify(ctx, saved)
+	if err := tree.verify(ctx, saved); err != nil {
+		return err
+	}
+	return recheckBinding(ctx, builder)
 }
 
-func (tree worktree) restoreAssetPointers(ctx context.Context, commit string) error {
+// Collision checks, snapshot verification and Git filters can be slow.
+// Reopen the real checkout immediately before switching and before reporting
+// restoration, never through a snapshot's temporary Git environment.
+func recheckBinding(ctx context.Context, builder model.Builder) error {
+	if builder.GitCommonDir == "" {
+		return nil
+	}
+	if err := checkoutlock.CheckIdentity(builder); err != nil {
+		return err
+	}
+	_, err := openWorktree(ctx, builder)
+	return err
+}
+
+func (tree worktree) restoreAssetPointers(ctx context.Context, builder model.Builder, commit string) error {
 	status, err := tree.trackedStatus(ctx)
 	if err != nil {
 		return err
@@ -206,12 +228,14 @@ func (tree worktree) restoreAssetPointers(ctx context.Context, commit string) er
 	if len(paths) == 0 {
 		return nil
 	}
-	realTree := worktree{path: tree.path}
-	commonDir, err := realTree.gitPath(ctx, "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return err
+	if builder.GitCommonDir == "" {
+		realTree := worktree{path: tree.path}
+		builder.GitCommonDir, err = realTree.gitPath(ctx, "--path-format=absolute", "--git-common-dir")
+		if err != nil {
+			return err
+		}
 	}
-	return assets.RestorePointers(ctx, tree.path, commonDir, commit, paths)
+	return assets.RestorePointers(ctx, builder, commit, paths)
 }
 
 func describe(saved model.SavedCheckout) string {

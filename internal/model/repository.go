@@ -47,13 +47,16 @@ type WorktreeIdentity struct {
 	Admin  FileIdentity `json:"admin"`
 	Root   FileIdentity `json:"root"`
 	Lock   FileIdentity `json:"checkout_lock"`
+	// Only the primary registration records this inode. Pool state keeps
+	// its existing format and checks the registered common directory path.
+	Common FileIdentity `json:"common,omitzero"`
 }
 
 type Builder struct {
 	Mode BuilderMode
 	Path string
-	// Pool checkouts also verify their common directory and hold a lock
-	// inherited by Git while it can modify the worktree.
+	// These are supplied for checkout operations, separately from the
+	// path and mode in the queue's registration.
 	GitCommonDir string
 	MutationLock string
 	Identity     WorktreeIdentity

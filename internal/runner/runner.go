@@ -274,6 +274,11 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) (err error
 		if snap.Paused && needsWorker(snap) {
 			timerErr = r.Activate(ctx, reg)
 		}
+		if len(snap.Slots) == 0 {
+			if err := r.checkSingleRegistration(ctx, reg); err != nil {
+				return errors.Join(err, timerErr)
+			}
+		}
 		for i := range snap.Slots {
 			if err := r.VerifyPoolSlot(ctx, reg, i); err != nil {
 				return errors.Join(fmt.Errorf("%w: %s: %v", ports.ErrRecoveryUnsafe, model.SlotID(i), err), timerErr)
@@ -303,6 +308,9 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) (err error
 		// recheck the evidence under the worker lock.
 		m := snap.Maintenance
 		if m == nil {
+			if len(snap.Slots) == 0 {
+				return r.checkSingleRegistration(ctx, reg)
+			}
 			return nil
 		}
 		if gone, err := w.ownerGone(ctx, m.Owner); err != nil || !gone {

@@ -28,14 +28,20 @@ type slotSetup struct {
 // then allow Git to populate it under the inherited lock.
 func (r *Repository) PreparePool(ctx context.Context, reg model.Registration) ([model.PoolSize]model.WorktreeIdentity, error) {
 	var identities [model.PoolSize]model.WorktreeIdentity
-	current, err := r.ReadRegistration(ctx, reg.Repository)
+	record, err := r.readyRegistration(ctx, reg.Repository)
 	if err != nil {
 		return identities, err
 	}
-	if current != reg || reg.Builder.Mode != model.BuilderDedicated {
+	if record.Registration != reg || reg.Builder.Mode != model.BuilderDedicated {
 		return identities, fmt.Errorf("%w: a builder pool requires a dedicated registration", ports.ErrRegistrationConflict)
 	}
-	first := reg.PoolBuilder(0)
+	first, err := record.builder()
+	if err != nil {
+		return identities, err
+	}
+	if first.Identity.Root.Inode == 0 {
+		return identities, errors.New("builder pool setup requires the registered primary checkout identity")
+	}
 	firstCtx, release, err := checkoutlock.Acquire(ctx, first)
 	if err != nil {
 		return identities, err
@@ -111,12 +117,19 @@ func prepareSecondSlot(ctx context.Context, reg model.Registration, builder mode
 
 func captureBuilder(ctx context.Context, reg model.Registration, builder model.Builder) (model.WorktreeIdentity, error) {
 	reg.Builder = builder
-	if err := verifyBuilder(ctx, reg); err != nil {
+	gitDir, err := builderGitDir(ctx, reg)
+	if err != nil {
 		return model.WorktreeIdentity{}, setupError(reg, err)
 	}
-	gitDir, err := worktreeGitDir(ctx, builder.Path)
-	if err != nil {
-		return model.WorktreeIdentity{}, err
+	if builder.Identity.Root.Inode != 0 {
+		if err := worktreeid.Verify(builder.Path, gitDir, builder.GitCommonDir, builder.Identity); err != nil {
+			return model.WorktreeIdentity{}, err
+		}
+		// Promote the verified identity, never a fresh observation of the
+		// path. Keep the existing pool and setup record formats.
+		id := builder.Identity
+		id.Common = model.FileIdentity{}
+		return id, nil
 	}
-	return worktreeid.Capture(builder.Path, gitDir, checkoutlock.Identity(ctx, builder))
+	return worktreeid.Capture(builder.Path, gitDir, "", checkoutlock.Identity(ctx, builder))
 }

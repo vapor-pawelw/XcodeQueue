@@ -49,20 +49,13 @@ func openWorktree(ctx context.Context, builder model.Builder) (worktree, error) 
 		if commonDir != builder.GitCommonDir {
 			return worktree{}, fmt.Errorf("worktree %q no longer belongs to %q", path, builder.GitCommonDir)
 		}
-		if err := worktreeid.Verify(path, gitDir, builder.Identity); err != nil {
+		if err := worktreeid.Verify(path, gitDir, commonDir, builder.Identity); err != nil {
 			return worktree{}, err
 		}
-		backlink, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
-		if err != nil {
-			return worktree{}, err
-		}
-		dotGit := trimLine(backlink)
-		if !filepath.IsAbs(dotGit) {
-			dotGit = filepath.Join(gitDir, dotGit)
-		}
-		dotGit, err = filepath.EvalSymlinks(dotGit)
-		if err != nil || dotGit != filepath.Join(path, ".git") {
-			return worktree{}, fmt.Errorf("worktree %q points to another worktree's Git metadata", path)
+		if builder.Mode == model.BuilderDedicated {
+			if err := worktreeid.VerifyBacklink(path, gitDir); err != nil {
+				return worktree{}, err
+			}
 		}
 	}
 	switch {

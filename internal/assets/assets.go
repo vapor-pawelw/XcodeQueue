@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
+	"xcodequeue/internal/worktreeid"
 )
 
 // Materializer implements the offline asset check under the runner's builder lease.
@@ -40,7 +42,7 @@ func (Materializer) Materialize(ctx context.Context, request ports.AssetRequest)
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(builder)
+	root, err := openBuilderRoot(ctx, request.Registration.Builder)
 	if err != nil {
 		return nil, fmt.Errorf("open builder: %w", err)
 	}
@@ -79,4 +81,21 @@ func (Materializer) Materialize(ctx context.Context, request ports.AssetRequest)
 		failures = append(failures, ports.ErrAssetsMissing)
 	}
 	return diagnostics, errors.Join(failures...)
+}
+
+// Pointer discovery can be slow. Resolve the real Git directory again
+// before opening the checkout for writes, including during restoration.
+func openBuilderRoot(ctx context.Context, b model.Builder) (*os.Root, error) {
+	if b.Identity.Root.Inode == 0 {
+		return os.OpenRoot(b.Path)
+	}
+	raw, err := git(ctx, b.Path, "rev-parse", "--absolute-git-dir").Output()
+	if err != nil {
+		return nil, fmt.Errorf("resolve builder Git directory: %w", err)
+	}
+	gitDir, err := filepath.EvalSymlinks(strings.TrimSuffix(string(raw), "\n"))
+	if err != nil {
+		return nil, err
+	}
+	return worktreeid.OpenRoot(b, gitDir)
 }

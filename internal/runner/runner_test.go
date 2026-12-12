@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -245,6 +246,30 @@ func TestCancellationBeforeLaunch(t *testing.T) {
 				t.Fatal("pins not released for the cancelled job only")
 			}
 		})
+	}
+}
+
+func TestSingleBuilderCancelledUnverifiedPreflight(t *testing.T) {
+	h := newHarness(t)
+	h.co.set(func(c *fakeCheckout) {
+		c.preflight = func() error {
+			// Cancellation and an unverified lock reach the worker together.
+			// A later successful lock probe cannot erase the failed preflight.
+			if _, err := h.store.Pause(t.Context(), true, time.Now()); err != nil {
+				t.Error(err)
+			}
+			return checkoutlock.ErrUnverified
+		}
+	})
+	h.enqueue("job-1")
+	h.activate()
+	job := h.waitTerminal("job-1")
+	h.waitWorkers()
+	snap := h.snapshot()
+	if job.Outcome != model.OutcomeCancelled || snap.CheckoutVerified || snap.Block == nil ||
+		snap.Block.Diagnostic.Code != "checkout_activity_unverified" || !h.repo.pinned(job.ID) ||
+		h.co.callList() != "preflight" || h.proc.launches() != 0 {
+		t.Fatalf("cancellation lost evidence of an unverified checkout: %+v", snap)
 	}
 }
 

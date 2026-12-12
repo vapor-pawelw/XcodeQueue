@@ -31,6 +31,7 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration, conditi
 	}
 	// Only unconditional setup can succeed by finding an existing pool.
 	// The store rechecks the condition when reserving maintenance.
+	var beforeLease model.QueueSnapshot
 	alreadyEnabled := func() (bool, error) {
 		if condition == ports.PoolIfUnregistered {
 			return false, nil // The reservation itself creates the queue.
@@ -51,6 +52,7 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration, conditi
 		if condition == ports.PoolIfPausedSingle && !snap.Paused {
 			return false, fmt.Errorf("%w: the single builder must be paused. Run xq pause and wait for the worker to exit", ports.ErrMaintenanceDenied)
 		}
+		beforeLease = snap
 		return false, nil
 	}
 	if done, err := alreadyEnabled(); err != nil || done {
@@ -123,6 +125,14 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration, conditi
 		}
 	}()
 
+	// Fresh setup already bound its primary worktree. Only an existing
+	// registration can need migration. Use the snapshot under worker.lock
+	// before the lease, but bind only after the store accepts the condition.
+	if condition != ports.PoolIfUnregistered {
+		if _, err := r.deps.Repository.SingleBuilder(ctx, beforeLease); err != nil {
+			return err
+		}
+	}
 	defer w.pollWaiting(ctx)()
 	w.identities, err = repo.PreparePool(setupCtx, reg)
 	if err != nil {
@@ -173,7 +183,7 @@ func (w *worker) builder() model.Builder {
 		builder.Identity = w.identities[w.slot-1]
 		return builder
 	}
-	return w.reg.Builder
+	return w.single
 }
 
 func slotIdentities(snap model.QueueSnapshot) (identities [model.PoolSize]model.WorktreeIdentity) {
@@ -184,14 +194,14 @@ func slotIdentities(snap model.QueueSnapshot) (identities [model.PoolSize]model.
 }
 
 func (w *worker) verifySlotBinding(ctx context.Context) error {
-	if w.slot == 0 {
+	builder := w.builder()
+	if builder.MutationLock == "" {
 		return nil
 	}
 	verify, ok := w.deps().Checkout.(ports.CheckoutIdentityVerifier)
 	if !ok {
 		return errors.New("the checkout port does not verify registered worktree identity")
 	}
-	builder := w.builder()
 	ctx, release, err := checkoutlock.Acquire(ctx, builder)
 	if err != nil {
 		return err

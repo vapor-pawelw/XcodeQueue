@@ -56,6 +56,18 @@ func describeQueueBuilders(out *strings.Builder, summary model.BuilderStatus, bu
 }
 
 func (c *CLI) inspectSlots(ctx context.Context, snapshot *model.QueueSnapshot) {
+	if len(snapshot.Slots) == 0 {
+		if snapshot.Block == nil {
+			if _, err := c.repository.Registration(ctx, snapshot.Registration.Repository); err != nil {
+				snapshot.CheckoutVerified = false
+				snapshot.Block = &model.BuilderBlock{Diagnostic: model.Diagnostic{
+					Code: "checkout_unverified", Message: err.Error(),
+					Hint: "Return the registered builder to its original path and run xq recover.",
+				}}
+			}
+		}
+		return
+	}
 	check, ok := c.worker.(interface {
 		VerifyPoolSlot(context.Context, model.Registration, int) error
 	})

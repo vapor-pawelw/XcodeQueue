@@ -16,7 +16,8 @@ type worker struct {
 	store      ports.Store
 	stateDir   string
 	reg        model.Registration
-	slot       int // One-based in pool mode, zero for the single builder.
+	single     model.Builder // Runtime binding, kept out of registration equality.
+	slot       int           // One-based in pool mode, zero for the single builder.
 	identities [model.PoolSize]model.WorktreeIdentity
 }
 
@@ -128,12 +129,12 @@ func (w *worker) checkRegistration(ctx context.Context) error {
 		return fmt.Errorf("%w: queue state at %s differs from the requested registration", ports.ErrRegistrationConflict, w.stateDir)
 	}
 	read := w.deps().Repository.Registration
-	if len(snap.Slots) != 0 {
-		repo, ok := w.deps().Repository.(ports.PoolRepository)
-		if !ok {
-			return errors.New("the repository does not support a builder pool")
-		}
+	if repo, ok := w.deps().Repository.(ports.PoolRepository); ok {
+		// Read ownership separately from the live checkout. An interrupted
+		// lease must still be reconciled if the worktree was exchanged.
 		read = repo.ReadRegistration
+	} else if len(snap.Slots) != 0 {
+		return errors.New("the repository does not support a builder pool")
 	}
 	reg, err := read(ctx, snap.Registration.Repository)
 	if err != nil {
@@ -148,6 +149,10 @@ func (w *worker) checkRegistration(ctx context.Context) error {
 			ports.ErrRegistrationConflict, reg.Repository.StateDir, w.stateDir)
 	}
 	w.reg = reg
+	if len(snap.Slots) == 0 {
+		w.single, err = w.deps().Repository.SingleBuilder(ctx, snap)
+		return err
+	}
 	w.identities = slotIdentities(snap)
 	return nil
 }
