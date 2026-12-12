@@ -24,16 +24,30 @@ struct BuilderHeader: View {
     }
 
     private func poolStatus(_ slots: [BuilderSlotStatus]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(poolHeadline, systemImage: icon(safety)).font(.callout.weight(.medium))
-            ForEach(slots) { slot in
-                let detail = slot.activeJobId ?? (slot.health == .blocked ? "Blocked" : "Idle")
-                Text("\(slot.id) · \(detail)")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .help([slot.path, slot.blockReason?.message].compactMap { $0 }.joined(separator: "\n"))
-                if let diagnostic = slot.blockReason {
-                    Text(diagnostic.message).font(.caption).foregroundStyle(.secondary)
+        let pool = BuilderPoolPresentation(builder: builder, slots: slots, safety: safety,
+                                           paused: paused, dispatchHeld: dispatchHeld)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 14) {
+                ForEach(slots) { slot in
+                    slotStatus(slot)
                 }
+                Spacer(minLength: 0)
+                if let state = pool.state {
+                    Text(state).font(.callout.weight(.medium)).foregroundStyle(tint(safety))
+                        .lineLimit(1)
+                        .accessibilityIdentifier("pool-state")
+                }
+                NoticeDetails(text: pool.details, identifier: "pool-details",
+                              context: "builder pool", title: "Builder pool details")
+                    .controlSize(.small)
+            }
+            if !pool.reasons.isEmpty {
+                HStack(spacing: 12) {
+                    ForEach(pool.reasons.indices, id: \.self) { i in
+                        Text(verbatim: pool.reasons[i]).lineLimit(1)
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 14)
@@ -42,10 +56,22 @@ struct BuilderHeader: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
-    private var poolHeadline: String {
-        if dispatchHeld { return "Pool dispatch held for recovery" }
-        if builder.health == .blocked { return "Builder pool blocked" }
-        return headline(safety)
+    private func slotStatus(_ slot: BuilderSlotStatus) -> some View {
+        let fault = slot.health != .healthy || slot.blockReason != nil
+        let unverified = !slot.checkoutVerified && slot.activeJobId == nil
+        let symbol = fault ? "exclamationmark.octagon.fill" : unverified ? "questionmark.circle"
+            : slot.activeJobId == nil ? "circle" : "hammer.fill"
+        let color = fault || unverified ? NoticeLevel.warning.tint(in: colorScheme) : Color.secondary
+        return HStack(spacing: 5) {
+            Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
+            Text(slot.id).foregroundStyle(.secondary)
+            Text(slot.shortState).fontWeight(.medium)
+        }
+        .font(.callout)
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(slot.id), \(slot.shortState)\(fault || unverified ? "" : ", healthy")")
+        .accessibilityIdentifier("pool-\(slot.id)")
     }
 
     private var statusLine: some View {
@@ -100,7 +126,8 @@ struct BuilderHeader: View {
 
     private func tint(_ safety: EditSafety) -> Color {
         switch safety {
-        case .stopping, .restoring, .awaitingVerification: NoticeLevel.warning.tint(in: colorScheme)
+        case .blocked: NoticeLevel.failure.tint(in: colorScheme)
+        case .poolDegraded, .stopping, .restoring, .awaitingVerification: NoticeLevel.warning.tint(in: colorScheme)
         case .safeToEdit: .green
         default: .secondary
         }

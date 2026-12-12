@@ -97,8 +97,10 @@ public struct XQClient: Sendable {
         let result = try await execute(.status)
         try checkSchema(result)
         let status: QueueStatus = try decode(result, command: "status")
-        if status.schemaVersion == 2, status.builder.mode != .pool || status.builders?.count != 2 {
-            throw XQError.malformedOutput(command: "status", detail: "missing builder pool status")
+        if status.schemaVersion == 2 || status.builder.mode == .pool || status.builders?.isEmpty == false,
+           !status.hasConsistentPoolRegistration {
+            throw XQError.malformedOutput(
+                command: "status", detail: "missing or inconsistent builder slots. Check the original builder path and slot-1 in xq status --json.")
         }
         return status
     }

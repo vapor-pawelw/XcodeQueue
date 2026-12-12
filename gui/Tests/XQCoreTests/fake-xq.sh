@@ -28,7 +28,13 @@ case "$sub" in
   logs) cat "$dir/logs.txt" ;;
   clean) cat "$dir/clean-preview.json" ;;
   clean-apply) cat "$dir/clean-applied.json" ;;
-  init) cat "$dir/init.out" 2>/dev/null || echo "Registered dedicated builder" ;;
+  init)
+    if [ -f "$dir/after-init.json" ]; then
+      cp "$dir/after-init.json" "$dir/status.json"
+      rm -f "$dir/fail-status"
+    fi
+    cat "$dir/init.out" 2>/dev/null || echo "Registered dedicated builder"
+    ;;
   install-*)
     # Canned stdout/stderr/exit code per install target (install-<target>.out/.err/.code).
     [ -f "$dir/$sub.out" ] && cat "$dir/$sub.out"

@@ -1,16 +1,47 @@
 import Foundation
 
+/// Only these modes can be requested. A future mode read from status must
+/// never fall back to a plain `init`.
+public enum BuilderChoice: Hashable, Sendable {
+    case dedicated, pool, mainWorktree
+
+    var mode: BuilderMode {
+        switch self {
+        case .dedicated: .dedicated
+        case .pool: .pool
+        case .mainWorktree: .mainWorktree
+        }
+    }
+}
+
+/// Creating a pool and upgrading a queue have distinct preconditions. There
+/// is deliberately no command for an unconditional pool request.
+public enum BuilderInitialization: Equatable, Sendable {
+    case create(BuilderChoice)
+    case upgradeToPool
+
+    var choice: BuilderChoice {
+        switch self {
+        case .create(let choice): choice
+        case .upgradeToPool: .pool
+        }
+    }
+}
+
 /// `xq init` and `xq install`: explicit user-triggered setup commands. They
 /// are separate from the queue controls in `XQCommand`.
 public enum XQSetupCommand: Equatable, Sendable {
-    case initialize(useMainWorktree: Bool)
+    case initialize(BuilderInitialization)
     case install(AgentClient)
 
     /// The argv after the executable path. One install target per call; the
     /// GUI never passes `all`, so one client's conflict cannot hide another.
     public var arguments: [String] {
         switch self {
-        case .initialize(let main): main ? ["init", "--use-main-worktree"] : ["init"]
+        case .initialize(.create(.dedicated)): ["init"]
+        case .initialize(.create(.pool)): ["init", "--builder-pool", "--if-unregistered"]
+        case .initialize(.create(.mainWorktree)): ["init", "--use-main-worktree"]
+        case .initialize(.upgradeToPool): ["init", "--builder-pool", "--if-paused-single"]
         case .install(let client): ["install", client.installTarget]
         }
     }
@@ -26,8 +57,8 @@ public enum XQSetupCommand: Equatable, Sendable {
 
 extension XQClient {
     /// Runs `xq init`, the registration step. Throws on a nonzero exit.
-    public func initialize(useMainWorktree: Bool = false) async throws -> CommandResult {
-        let result = try await runSetup(.initialize(useMainWorktree: useMainWorktree))
+    public func initialize(_ initialization: BuilderInitialization = .create(.dedicated)) async throws -> CommandResult {
+        let result = try await runSetup(.initialize(initialization))
         guard result.exitCode == 0 else {
             throw XQError.commandFailed(
                 command: "init", exitCode: result.exitCode,

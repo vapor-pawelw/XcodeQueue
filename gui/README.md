@@ -86,11 +86,29 @@ sideways-scrolling output is left to that control.
 
 **Choose**: the repository or task worktree, the agent clients (Claude Code, Codex
 CLI, OpenCode; detected ones are pre-selected, every client can be selected by
-hand) and **Use xq in Terminal**. *Advanced* holds the custom `xq` executable and
-the main-worktree builder mode. No executable has to be picked.
+hand) and **Use xq in Terminal**. **Advanced** offers a custom `xq` and the
+builder choice. New queues default to one dedicated builder. A main-worktree
+builder switches the main checkout. Two dedicated builders use extra disk for
+a second persistent worktree and leave existing checkouts alone. Only independent
+jobs submitted with [`xq run --isolated`](../README.md#run-parallel-builds)
+can overlap. Ordinary jobs run one at a time.
+
+**Existing queues** keep their registration. **Use Queue Only** opens a different
+registered queue without applying pending changes. To add a second dedicated
+builder, pause the queue and wait for checkout verification and worker exit.
+Choose **Advanced → Add a second builder**, review and confirm. Setup preserves
+history and pending jobs and leaves the queue paused. Resume it explicitly when
+ready. Setup cannot convert a main-worktree builder or shrink a pool. The queue
+header shows both slots and their jobs. **Details** includes copyable paths,
+health and full diagnostics.
+
+For a new pool, setup runs `xq init --builder-pool --if-unregistered`. An
+upgrade uses `xq init --builder-pool --if-paused-single`. If the CLI refuses
+the request, setup skips the remaining installations and never retries without
+the condition. Refresh and review the current queue before trying again.
 
 **Review**: the queue is read (`xq status --json`, read-only) and the page lists
-exactly what **Set Up** will do: create the dedicated builder (default), add the
+exactly what **Set Up** will do: register or upgrade the chosen builders, add the
 skill and hooks per chosen client (one `xq install <client>` each, never `all`),
 and the Terminal command change. Only that one button writes anything. Opening,
 skipping, choosing, paging and swiping never register, install or edit a file. A
@@ -166,8 +184,10 @@ for agents.
 - Claude Code, Codex CLI and OpenCode are detected by file presence in PATH
   (absolute entries only) and conventional home, Homebrew and `/usr` locations.
   Candidates are never executed. Detection does not prove hooks are active.
-- The selected worktree (main or linked, and the root when a subfolder was chosen)
-  is shown before anything runs.
+- Setup resolves symlinks before locating the worktree. Review, all setup
+  commands and the saved queue selection use the same physical root. If the
+  link or worktree changes, setup stops before the next step. Refresh and
+  review the new destination before continuing.
 - First run appears only for an unconfigured launch: nothing injected through
   `--xq-path`, `--repo`, `XQ_CLI_PATH` or `XQ_REPOSITORY`, no saved repository, not
   previously skipped, no active job. Skipping saves one GUI preference and nothing

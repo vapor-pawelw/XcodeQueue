@@ -36,6 +36,12 @@ private struct Sandbox {
 
 @MainActor
 @Suite struct SetupTests {
+    private func worktreeCLI() throws -> FakeCLI {
+        let cli = try FakeCLI()
+        try FileManager.default.createDirectory(at: cli.repository.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        return cli
+    }
+
     // MARK: Detection
 
     @Test func detectsClientsOnPathWithoutRunningThem() throws {
@@ -79,7 +85,7 @@ private struct Sandbox {
 
     @Test func detectionSuggestsButManualSelectionStillInstalls() async throws {
         let box = try Sandbox(); defer { box.cleanUp() }
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try worktreeCLI(); defer { cli.cleanUp() }
         try box.makeExecutable("codex", in: box.bin)
         let setup = SetupViewModel(settings: cli.settings, locator: box.locator(path: box.bin.path))
         #expect(setup.selectedClients == [.codex], "detected clients are pre-selected")
@@ -99,7 +105,7 @@ private struct Sandbox {
     // MARK: Install through the CLI client
 
     @Test func installsEachSelectedClientAsOneArgvInTheWorktree() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try worktreeCLI(); defer { cli.cleanUp() }
         let setup = SetupViewModel(settings: cli.settings, locator: try Sandbox().locator(path: nil))
         setup.selectedClients = [.opencode, .claude, .codex]
         await setup.installSelected()
@@ -110,7 +116,7 @@ private struct Sandbox {
     }
 
     @Test func conflictKeepsPartialOutputAndOtherClientsStillInstall() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try worktreeCLI(); defer { cli.cleanUp() }
         try cli.write("""
             Unchanged .claude/hooks/xcodequeue-pre-command.sh
             Resolve the reported issues and rerun installation before following the trust steps.
@@ -152,7 +158,7 @@ private struct Sandbox {
     }
 
     @Test func plainFailureAndUnrunnableCLIAreReportedPerClient() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try worktreeCLI(); defer { cli.cleanUp() }
         try cli.write("xq install: not a git worktree\n", as: "fail-install-codex")
         let setup = SetupViewModel(settings: cli.settings, locator: try Sandbox().locator(path: nil))
         setup.selectedClients = [.claude, .codex]
@@ -190,32 +196,36 @@ private struct Sandbox {
     // MARK: Queue setup is separate and explicit
 
     @Test func queueSetupRunsInitOnlyOnRequestAndReportsRegistration() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try worktreeCLI(); defer { cli.cleanUp() }
         try cli.write("builder is not registered. Run xq init in this repository\n", as: "fail-status")
         let setup = SetupViewModel(settings: cli.settings, locator: try Sandbox().locator(path: nil))
+        setup.installTerminalCommand = false
         #expect(setup.registration == .unknown)
         await setup.checkQueue()
         #expect(setup.registration == .unregistered)
         #expect(cli.calls() == [["status", "--json"]], "checking is read-only")
 
-        try FileManager.default.removeItem(at: cli.directory.appendingPathComponent("fail-status"))
-        try cli.setStatus("idle")
-        await setup.setUpQueue()
+        try cli.setStatus("idle", as: "after-init.json")
+        await setup.confirm()
         #expect(cli.calls().contains(["init"]))
         #expect(!cli.calls().contains { $0.first == "install" }, "queue setup never installs agents")
         #expect(setup.queueSetupMessage == "Registered dedicated builder")
         guard case .registered = setup.registration else { Issue.record("\(setup.registration)"); return }
 
-        await setup.setUpQueue(useMainWorktree: true)
-        #expect(cli.calls().contains(["init", "--use-main-worktree"]))
+        setup.builderChoice = .mainWorktree
+        await setup.confirm()
+        #expect(!setup.canConfirm && setup.builderRefusal != nil)
+        #expect(!cli.calls().contains(["init", "--use-main-worktree"]))
     }
 
     @Test func queueSetupFailureIsShown() async throws {
-        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        let cli = try worktreeCLI(); defer { cli.cleanUp() }
         try cli.write("xq init: not a repository\n", as: "fail-init")
         try cli.write("builder is not registered. Run xq init in this repository\n", as: "fail-status")
         let setup = SetupViewModel(settings: cli.settings, locator: try Sandbox().locator(path: nil))
-        await setup.setUpQueue()
+        setup.installTerminalCommand = false
+        await setup.checkQueue()
+        await setup.confirm()
         #expect(setup.queueSetupError?.contains("not a repository") == true)
     }
 

@@ -4,7 +4,7 @@ import Testing
 
 /// The streamlined flow: choose, review, one confirmation. A fake `xq` records the
 /// calls and a disposable HOME holds the Terminal command.
-private struct Flow {
+struct SetupFixture {
     let cli: FakeCLI
     let home: URL
     let packaged: URL
@@ -30,17 +30,17 @@ private struct Flow {
     var homeIsEmpty: Bool { ((try? FileManager.default.contentsOfDirectory(atPath: home.path)) ?? []).isEmpty }
     func cleanUp() { cli.cleanUp() }
 
-    @MainActor func model() -> SetupViewModel {
+    @MainActor func model(runner: @escaping @Sendable () -> any CommandRunning = { ProcessCommandRunner() }) -> SetupViewModel {
         SetupViewModel(
             settings: cli.settings, locator: ExecutableLocator(environment: [:], home: home.path) { _ in false },
-            terminal: terminal, bundled: packaged)
+            runner: runner, terminal: terminal, bundled: packaged)
     }
 }
 
 @MainActor
 @Suite struct SetupFlowTests {
     @Test func openingPagingAndSkippingWriteNothing() async throws {
-        let flow = try Flow(); defer { flow.cleanUp() }
+        let flow = try SetupFixture(); defer { flow.cleanUp() }
         let setup = flow.model()
         setup.goForward(); setup.goBack(); setup.go(to: .review)
         setup.handleScroll(.init(fingerDeltaX: -120, phase: .began))
@@ -54,7 +54,7 @@ private struct Flow {
     }
 
     @Test func oneConfirmationRunsQueueAgentsAndTerminalThenRefreshes() async throws {
-        let flow = try Flow(); defer { flow.cleanUp() }
+        let flow = try SetupFixture(); defer { flow.cleanUp() }
         let setup = flow.model()
         setup.selectedClients = [.claude, .codex]
         var applied: [GUISettings] = []
@@ -67,12 +67,11 @@ private struct Flow {
         #expect(flow.cli.calls() == [["status", "--json"]], "planning only reads")
         #expect(flow.homeIsEmpty)
 
-        try FileManager.default.removeItem(at: flow.cli.directory.appendingPathComponent("fail-status"))
-        try flow.cli.setStatus("idle")
+        try flow.cli.setStatus("idle", as: "after-init.json")
         await setup.confirm()
 
         #expect(flow.cli.calls() == [
-            ["status", "--json"], ["init"], ["install", "claude"], ["install", "codex"], ["status", "--json"],
+            ["status", "--json"], ["status", "--json"], ["init"], ["install", "claude"], ["install", "codex"], ["status", "--json"],
         ], "dedicated builder by default, one install per client, queue read again")
         #expect(setup.hasRun && setup.registration == .registered(.dedicated))
         #expect(setup.outcomes[.claude]?.isSuccess == true && setup.outcomes[.codex]?.isSuccess == true)
@@ -81,11 +80,11 @@ private struct Flow {
         #expect(applied.count == 1 && applied[0].cliSource == .custom, "settings handed back once")
         #expect(setup.plannedActions.isEmpty, "everything chosen is done")
         await setup.confirm()
-        #expect(flow.cli.calls().count == 5, "nothing left to do, so confirming again runs nothing")
+        #expect(flow.cli.calls().count == 6, "nothing left to do, so confirming again runs nothing")
     }
 
     @Test func settingsHandedBackUseTheBundledCopyByDefault() async throws {
-        let flow = try Flow(registered: true); defer { flow.cleanUp() }
+        let flow = try SetupFixture(registered: true); defer { flow.cleanUp() }
         let setup = SetupViewModel(
             settings: GUISettings(repositoryPath: flow.cli.repository.path),
             locator: ExecutableLocator(environment: [:], home: flow.home.path) { _ in false },
@@ -103,27 +102,30 @@ private struct Flow {
     }
 
     @Test func advancedMainWorktreeAndCustomExecutableAreExplicit() async throws {
-        let flow = try Flow(); defer { flow.cleanUp() }
+        let flow = try SetupFixture(); defer { flow.cleanUp() }
         let setup = flow.model()
         setup.installTerminalCommand = false
         setup.selectedClients = []
         await setup.checkQueue()
         #expect(setup.plannedActions.first?.title == "Create a dedicated builder")
-        setup.useMainWorktree = true
-        #expect(setup.plannedActions.first?.title == "Register this checkout as the builder")
-        try FileManager.default.removeItem(at: flow.cli.directory.appendingPathComponent("fail-status"))
-        try flow.cli.setStatus("idle")
+        setup.builderChoice = .mainWorktree
+        #expect(setup.plannedActions.first?.title.contains("main worktree") == true)
+        #expect(setup.plannedActions.first?.details.last?.contains("Edit it only") == true)
+        try flow.cli.setStatus("paused", as: "after-init.json")
         await setup.confirm()
         #expect(flow.cli.calls().contains(["init", "--use-main-worktree"]))
+        #expect(setup.registration == .registered(.mainWorktree))
 
         setup.useCustomCLI("/somewhere/else/xq")
         #expect(setup.cliSource == .custom && setup.cliPath == "/somewhere/else/xq")
+        #expect(setup.registration == .unknown && setup.builderChoice == .dedicated && !setup.hasRun)
+        #expect(setup.queueSetupMessage == nil && setup.existingQueueSettings == nil)
         setup.useBundledCLI()
         #expect(setup.cliSource == .bundled && setup.cliPath == flow.packaged.path)
     }
 
     @Test func aTerminalConflictIsReportedAndDoesNotBlockTheOtherSteps() async throws {
-        let flow = try Flow(registered: true); defer { flow.cleanUp() }
+        let flow = try SetupFixture(registered: true); defer { flow.cleanUp() }
         try FileManager.default.createDirectory(at: flow.command.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "#!/bin/sh\necho theirs\n".write(to: flow.command, atomically: true, encoding: .utf8)
         let setup = flow.model()
@@ -140,7 +142,7 @@ private struct Flow {
     }
 
     @Test func failedAgentStepsAreOfferedAgainAndOthersAreNot() async throws {
-        let flow = try Flow(registered: true); defer { flow.cleanUp() }
+        let flow = try SetupFixture(registered: true); defer { flow.cleanUp() }
         try flow.cli.write("xq install: conflict at \".claude/x\": existing file has different content\n", as: "install-claude.err")
         try flow.cli.write("1", as: "install-claude.code")
         let setup = flow.model()
@@ -160,7 +162,7 @@ private struct Flow {
     }
 
     @Test func aQueueThatCannotBeReadBlocksConfirmationWithItsReason() async throws {
-        let flow = try Flow(); defer { flow.cleanUp() }
+        let flow = try SetupFixture(); defer { flow.cleanUp() }
         try flow.cli.write("xq status: not a git repository\n", as: "fail-status")
         let setup = flow.model()
         await setup.checkQueue()
@@ -169,7 +171,7 @@ private struct Flow {
     }
 
     @Test func deletingTheTerminalCopyLeavesTheAppRunningAndRestoreIsExplicit() async throws {
-        let flow = try Flow(registered: true); defer { flow.cleanUp() }
+        let flow = try SetupFixture(registered: true); defer { flow.cleanUp() }
         let setup = flow.model()
         await setup.checkQueue()
         await setup.confirm()
@@ -193,7 +195,7 @@ private struct Flow {
     // MARK: Terminal choice copy
 
     @Test func theTerminalChoiceNamesWhatHappensAndWhenForAFirstInstall() throws {
-        let flow = try Flow(); defer { flow.cleanUp() }
+        let flow = try SetupFixture(); defer { flow.cleanUp() }
         let status = flow.terminal.inspect()
         #expect(status.command == .notInstalled && status.isChoice)
         let on = status.choiceDetail(selected: true)
@@ -208,7 +210,7 @@ private struct Flow {
     }
 
     @Test func theTerminalChoiceStaysTruthfulForInstalledOutdatedMissingAndConflictingCommands() async throws {
-        let flow = try Flow(registered: true); defer { flow.cleanUp() }
+        let flow = try SetupFixture(registered: true); defer { flow.cleanUp() }
         #expect(await flow.terminal.apply().isSuccess)
         let installed = flow.terminal.inspect()
         #expect(installed.isCurrent && !installed.isChoice, "an installed command is a fact, not a control")
@@ -237,7 +239,7 @@ private struct Flow {
     }
 
     @Test func aBuildWithoutAPackagedXQExplainsWhyThereIsNothingToChoose() throws {
-        let flow = try Flow(); defer { flow.cleanUp() }
+        let flow = try SetupFixture(); defer { flow.cleanUp() }
         let bare = TerminalCommandInstaller(home: flow.home, source: nil, shell: .zsh, environment: [:], extraSearchDirectories: [])
         let status = bare.inspect()
         #expect(status.command == .sourceUnavailable && !status.isChoice)

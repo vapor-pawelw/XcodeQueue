@@ -6,6 +6,7 @@ import Testing
 /// and temporary Git worktrees. Set `XQ_BIN` to a built binary
 /// (`go build -o /tmp/xq ./cmd/xq`); without it these tests are skipped.
 private let realXQ: String? = ProcessInfo.processInfo.environment["XQ_BIN"]
+private let oldXQ: String? = ProcessInfo.processInfo.environment["XQ_OLD_BIN"]
 
 private struct RealRepo {
     let root: URL
@@ -21,7 +22,7 @@ private struct RealRepo {
         try fm.createDirectory(at: main, withIntermediateDirectories: true)
         // The GUI launches the executable directly, so HOME is set by a wrapper
         // that keeps every registration, state and builder path inside the sandbox.
-        try "#!/bin/sh\nHOME='\(home.path)' XDG_STATE_HOME= XDG_DATA_HOME= exec '\(xq)' \"$@\"\n"
+        try "#!/bin/sh\nHOME='\(home.path)' XDG_STATE_HOME= XDG_DATA_HOME= GIT_CONFIG_NOSYSTEM=1 exec '\(xq)' \"$@\"\n"
             .write(to: wrapper, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
         try git(main, "init", "-q", "-b", "main")
@@ -35,6 +36,7 @@ private struct RealRepo {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         p.arguments = args
+        p.environment = ["HOME": home.path, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
         p.currentDirectoryURL = dir
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
@@ -49,10 +51,11 @@ private struct RealRepo {
 
 @MainActor
 @Suite(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary")) struct RealXQSetupTests {
-    private func model(_ repo: RealRepo, worktree: URL) -> SetupViewModel {
+    private func model(_ repo: RealRepo, worktree: URL,
+                       runner: @escaping @Sendable () -> any CommandRunning = { ProcessCommandRunner() }) -> SetupViewModel {
         SetupViewModel(
             settings: GUISettings(cliPath: repo.wrapper.path, repositoryPath: worktree.path),
-            locator: ExecutableLocator(environment: [:], home: repo.home.path) { _ in false })
+            locator: ExecutableLocator(environment: [:], home: repo.home.path) { _ in false }, runner: runner)
     }
 
     @Test func installsIdempotentlyIntoTheSelectedLinkedWorktreeOnly() async throws {
@@ -102,10 +105,171 @@ private struct RealRepo {
         #expect(setup.registration == .unregistered)
         let state = repo.home.appendingPathComponent(".local")
         #expect(!FileManager.default.fileExists(atPath: state.path), "checking creates nothing")
-        await setup.setUpQueue()
+        setup.installTerminalCommand = false
+        await setup.confirm()
         #expect(setup.queueSetupError == nil, "\(setup.queueSetupError ?? "")")
         #expect(setup.registration == .registered(.dedicated))
         #expect(!repo.exists(".claude", in: repo.main), "queue setup is separate from agent installation")
+    }
+
+    @Test func setupThroughASymlinkRegistersAndInstallsOnlyInTheReviewedRepository() async throws {
+        let source = try RealRepo(xq: realXQ!); defer { source.cleanUp() }
+        let destination = try RealRepo(xq: realXQ!); defer { destination.cleanUp() }
+        let link = source.main.appendingPathComponent("link")
+        let folder = destination.linked.appendingPathComponent("Sources")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        let setup = model(source, worktree: link)
+        setup.installTerminalCommand = false
+        setup.selectedClients = [.codex]
+        var applied: GUISettings?
+        setup.onApplied = { applied = $0 }
+        await setup.checkQueue()
+        let root = destination.linked.resolvingSymlinksInPath().path
+        #expect(setup.scope?.root == root && setup.scope?.kind == .linkedWorktree)
+        #expect(setup.plannedActions.last?.details.first?.contains(root) == true)
+        await setup.confirm()
+        #expect(applied?.repositoryPath == root && setup.registration == .registered(.dedicated))
+        #expect(destination.exists(".codex/hooks.json", in: destination.linked))
+        #expect(!destination.exists(".codex", in: destination.main) && !source.exists(".codex", in: source.main))
+
+        // Read both repositories with the same CLI wrapper and disposable HOME.
+        let original = model(source, worktree: source.main)
+        let reviewed = model(source, worktree: destination.main)
+        await original.checkQueue()
+        await reviewed.checkQueue()
+        #expect(original.registration == .unregistered && reviewed.registration == .registered(.dedicated))
+    }
+
+    @Test func newPoolGivesBothWorktreesTheSameQueueAndLeavesTheirEditsAlone() async throws {
+        let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
+        let setup = model(repo, worktree: repo.linked)
+        for worktree in [repo.main, repo.linked] {
+            try "local draft".write(to: worktree.appendingPathComponent("draft.txt"), atomically: true, encoding: .utf8)
+        }
+        setup.installTerminalCommand = false
+        await setup.checkQueue()
+        #expect(setup.registration == .unregistered && setup.builderChoice == .dedicated)
+        setup.builderChoice = .pool
+        setup.goForward(); setup.goBack(); setup.goForward()
+        #expect(!repo.exists(".local", in: repo.home))
+        await setup.confirm()
+        #expect(setup.queueSetupError == nil, "\(setup.queueSetupError ?? "")")
+        #expect(setup.registration == .registered(.pool) && setup.plannedActions.isEmpty)
+        let status = try await setup.settings.makeClient().queueStatus()
+        let slots = try #require(status.builders)
+        #expect(status.schemaVersion == 2 && !status.paused && !status.readyToEdit)
+        #expect(slots.map(\.id) == ["slot-1", "slot-2"] && Set(slots.map(\.path)).count == 2)
+        for slot in slots {
+            #expect(slot.checkoutVerified && slot.health == .healthy && slot.outputDir != nil)
+            let builder = URL(fileURLWithPath: slot.path, isDirectory: true)
+            var relationship: FileManager.URLRelationship = .other
+            try FileManager.default.getRelationship(&relationship, ofDirectoryAt: repo.home, toItemAt: builder)
+            #expect(relationship == .contains, "builder \(slot.path) outside disposable home \(repo.home.path)")
+            #expect(repo.exists(".git", in: builder))
+        }
+        for worktree in [repo.main, repo.linked] {
+            let reopened = model(repo, worktree: worktree)
+            reopened.installTerminalCommand = false
+            await reopened.checkQueue()
+            #expect(reopened.builderChoice == .pool && !reopened.canConfirm)
+            #expect(try await reopened.settings.makeClient().queueStatus().builders == slots)
+            #expect(try String(contentsOf: worktree.appendingPathComponent("draft.txt"), encoding: .utf8) == "local draft")
+        }
+    }
+
+    @Test func explicitUpgradePreservesFirstBuilderHistoryPendingJobsAndPause() async throws {
+        let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
+        let setup = model(repo, worktree: repo.main)
+        setup.installTerminalCommand = false
+        await setup.checkQueue()
+        await setup.confirm()
+        let client = try setup.settings.makeClient()
+        let before = try await client.queueStatus()
+        #expect(before.builder.mode == .dedicated && !before.paused)
+        setup.builderChoice = .pool
+        await setup.confirm()
+        #expect(try await client.queueStatus() == before, "the GUI must not promote even an empty unpaused queue")
+
+        try await client.pause()
+        for _ in 0..<2 {
+            let run = try await ProcessCommandRunner().run(
+                executable: repo.wrapper, arguments: ["run", "--", "/usr/bin/true"],
+                workingDirectory: repo.linked, timeout: 20)
+            try #require(run.exitCode == 0, "\(run.stderrString)")
+        }
+        try await client.cancel("job-1")
+        await setup.checkQueue()
+        #expect(setup.canConfirm && setup.builderChoice == .pool)
+        await setup.confirm()
+        #expect(setup.queueSetupError == nil, "\(setup.queueSetupError ?? "")")
+        #expect(setup.reviewNotice == nil, "\(setup.reviewNotice ?? "")")
+        let pool = try await client.queueStatus()
+        #expect(pool.builder.mode == .pool && pool.paused && pool.readyToEdit)
+        #expect(pool.builders?.first?.path == before.builder.path)
+        #expect(pool.jobs.map(\.id) == ["job-1", "job-2"])
+        #expect(pool.jobs.map(\.state) == [.outcome(.cancelled), .phase(.queued)])
+    }
+
+    /// Delay delivery of the final read after the subprocess has exited. This
+    /// puts the competing CLI action in the exact gap only guarded init closes.
+    @Test(arguments: [false, true])
+    func competingInitOrResumeAfterPreflightCannotPromoteTheQueue(_ upgrading: Bool) async throws {
+        let repo = try RealRepo(xq: realXQ!); defer { repo.cleanUp() }
+        let gate = DelayedSetupReply(["status", "--json"], skip: 1)
+        let setup = model(repo, worktree: repo.linked, runner: { gate })
+        let competitor = try model(repo, worktree: repo.main).settings.makeClient()
+        if upgrading {
+            _ = try await competitor.initialize()
+            try await competitor.pause()
+        }
+        setup.installTerminalCommand = false
+        setup.selectedClients = [.codex]
+        var applied = false
+        setup.onApplied = { _ in applied = true }
+        await setup.checkQueue()
+        setup.builderChoice = .pool
+        try #require(setup.canConfirm && setup.plannedActions.first?.kind == .queue)
+        let submitted = Task { await setup.confirm() }
+        await gate.waitForReply()
+        do {
+            if upgrading { try await competitor.resume() }
+            else { _ = try await competitor.initialize() }
+        } catch {
+            await gate.deliver()
+            await submitted.value
+            throw error
+        }
+        await gate.deliver()
+        await submitted.value
+        let flag = upgrading ? "--if-paused-single" : "--if-unregistered"
+        #expect(setup.queueSetupError?.contains(flag) == true && setup.queueSetupError?.contains("xq status") == true)
+        #expect(!applied && setup.registration == .registered(.dedicated))
+        #expect(!repo.exists(".codex", in: repo.linked))
+        let current = try await competitor.queueStatus()
+        #expect(current.builder.mode == .dedicated && !current.paused && current.builders == nil)
+    }
+
+    @Test(.enabled(if: oldXQ != nil, "set XQ_OLD_BIN to an xq without conditional pool setup"), arguments: [false, true])
+    func oldCLIRefusesPoolSetupWithoutFallback(_ upgrading: Bool) async throws {
+        let repo = try RealRepo(xq: oldXQ!); defer { repo.cleanUp() }
+        let setup = model(repo, worktree: repo.main)
+        let client = try setup.settings.makeClient()
+        if upgrading {
+            _ = try await client.initialize()
+            try await client.pause()
+        }
+        setup.installTerminalCommand = false
+        await setup.checkQueue()
+        setup.builderChoice = .pool
+        try #require(setup.canConfirm)
+        await setup.confirm()
+        #expect(setup.queueSetupError?.contains("bundled xq") == true)
+        #expect(setup.registration == (upgrading ? .registered(.dedicated) : .unregistered))
+        if upgrading {
+            let current = try await client.queueStatus()
+            #expect(current.paused && current.builder.mode == .dedicated)
+        }
     }
 
     // MARK: Streamlined setup with the real binary
