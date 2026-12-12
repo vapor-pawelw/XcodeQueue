@@ -14,7 +14,7 @@
         "action": "build",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this build command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -32,7 +32,7 @@
         "action": "test",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -50,7 +50,7 @@
         "action": "build",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this build command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -68,7 +68,7 @@
         "action": "build",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this build command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -86,7 +86,7 @@
         "action": "generate",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this generate. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this generate command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -140,7 +140,7 @@
         "action": "test",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -158,7 +158,7 @@
         "action": "build",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this build command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -176,7 +176,7 @@
         "action": "launch",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this launch. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this launch command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -230,7 +230,7 @@
         "action": "generate",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this generate. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this generate command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -248,7 +248,7 @@
         "action": "launch",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this launch. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this launch command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -266,7 +266,7 @@
         "action": "test",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -296,7 +296,7 @@
         "action": "generate",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this generate. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this generate command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -314,7 +314,7 @@
         "action": "launch",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this launch. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this launch command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -368,7 +368,7 @@
         "action": "launch",
         "cwd": "/repo/task/App"
       },
-      "message": "Use XcodeQueue for this launch. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this launch command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -386,7 +386,7 @@
         "action": "launch",
         "cwd": "/repo/task/App"
       },
-      "message": "Use XcodeQueue for this launch. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this launch command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -416,7 +416,7 @@
         "action": "build",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this build command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -434,7 +434,7 @@
         "action": "generate",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this generate. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this generate command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -452,7 +452,7 @@
         "action": "test",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -494,7 +494,7 @@
         "action": "build",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this build command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -544,7 +544,7 @@
         "action": "generate",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this generate. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`.",
+      "message": "Use XcodeQueue for this generate command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`.",
       "diagnostic": {
         "code": "unsupported_wrapper",
         "message": "The hook could not inspect an indirect shell command."
@@ -566,7 +566,7 @@
         "action": "test",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -584,7 +584,7 @@
         "action": "build",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this build command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -602,7 +602,7 @@
         "action": "build",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this build command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -620,7 +620,7 @@
         "action": "test",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -638,7 +638,7 @@
         "action": "test",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -702,6 +702,18 @@
     }
   },
   {
+    "name": "queued snapshot with a reviewed file",
+    "request": {
+      "schema_version": 1,
+      "command": "xq run --snapshot --include 'App/Local Fixture.json' -- xcodebuild -scheme 'Demo App' test",
+      "cwd": "/repo/task"
+    },
+    "verdict": {
+      "schema_version": 1,
+      "decision": "pass"
+    }
+  },
+  {
     "name": "already queued in chain",
     "request": {
       "schema_version": 1,
@@ -728,7 +740,7 @@
         "action": "test",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -746,7 +758,7 @@
         "action": "test",
         "cwd": "/repo/task/App"
       },
-      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -776,7 +788,7 @@
         "action": "test",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this test. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this test command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -794,7 +806,7 @@
         "action": "build",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this build command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {
@@ -860,7 +872,7 @@
         "action": "build",
         "cwd": "/repo/task"
       },
-      "message": "Use XcodeQueue for this build. From the command's working directory, submit the equivalent argv with `xq run -- PROGRAM ARG...`."
+      "message": "Use XcodeQueue for this build command. From its working directory, submit the equivalent argv. For local HEAD only, use `xq run -- PROGRAM ARG...`. For current edits to indexed files, use `xq run --snapshot -- PROGRAM ARG...` from a task checkout separate from all builders. To include a reviewed untracked file, add `--include PATH` before `--`."
     }
   },
   {

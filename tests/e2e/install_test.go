@@ -197,6 +197,7 @@ func TestInstallerAndHooks(t *testing.T) {
 		{"build in main worktree", "xcodebuild build", f.repo, true},
 		{"read-only command", "git status", f.task, false},
 		{"queued command", "xq run -- xcodebuild -scheme 'Demo App' test", f.task, false},
+		{"queued snapshot", "xq run --snapshot --include 'app/Local Fixture.json' -- xcodebuild test", f.task, false},
 		{"unrelated repository", build, f.other, false},
 	}
 	_, codexErr := exec.LookPath("python3")
@@ -255,9 +256,16 @@ func assertVerdict(t *testing.T, name string, block bool, code int, stdout, stde
 		return
 	}
 	h := response.HookSpecificOutput
-	if h.HookEventName != "PreToolUse" || h.PermissionDecision != "deny" || !strings.Contains(h.PermissionDecisionReason, "xq run") {
-		t.Errorf("%s: expected a deny with an xq run hint, got %s", name, stdout)
+	if h.HookEventName != "PreToolUse" || h.PermissionDecision != "deny" || !hasSourceGuidance(h.PermissionDecisionReason) {
+		t.Errorf("%s: expected a deny with HEAD and snapshot guidance, got %s", name, stdout)
 	}
+}
+
+func hasSourceGuidance(message string) bool {
+	return strings.Contains(message, "xq run -- PROGRAM ARG...") &&
+		strings.Contains(message, "local HEAD") &&
+		strings.Contains(message, "xq run --snapshot -- PROGRAM ARG...") &&
+		strings.Contains(message, "--include PATH")
 }
 
 // openCodePlugin imports the installed plugin with node and drives its V1
@@ -311,7 +319,7 @@ console.log(JSON.stringify(results))
 	}
 	for i, c := range cases {
 		r := results[i]
-		if r.Blocked != c.block || (c.block && !strings.Contains(r.Message, "xq run")) || strings.Contains(r.Message, "hook error") {
+		if r.Blocked != c.block || (c.block && !hasSourceGuidance(r.Message)) || strings.Contains(r.Message, "hook error") {
 			t.Errorf("opencode %s: blocked=%v message=%q, want blocked=%v", c.name, r.Blocked, r.Message, c.block)
 		}
 	}
