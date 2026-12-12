@@ -17,15 +17,19 @@ func version() string {
 		revision, stamp, _ := strings.Cut(sourceStamp, "@")
 		return sourceVersion(revision, stamp)
 	}
+	// Go can record VCS settings from a repository surrounding an extracted
+	// archive without finding a version for the xcodequeue module itself.
+	info, ok := debug.ReadBuildInfo()
+	if !ok || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return "dev"
+	}
 	var revision, stamp string
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, s := range info.Settings {
-			switch s.Key {
-			case "vcs.revision":
-				revision = s.Value
-			case "vcs.time":
-				stamp = s.Value
-			}
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			revision = s.Value
+		case "vcs.time":
+			stamp = s.Value
 		}
 	}
 	return sourceVersion(revision, stamp)

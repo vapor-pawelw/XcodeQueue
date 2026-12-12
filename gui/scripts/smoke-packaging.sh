@@ -10,9 +10,9 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GOPROXY=off GOTOOLCHAIN=local GOWORK=off
 export CODESIGN_IDENTITY=- BUNDLE_ID=dev.xcodequeue.gui.packaging
 unset XQ_BIN GOFLAGS GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
-mkdir -p "$HOME" "$work/source archive"
+mkdir -p "$HOME" "$work/export/source archive"
 git archive --output="$work/sources.tar" HEAD
-cd "$work/source archive"
+cd "$work/export/source archive"
 tar -xf "$work/sources.tar"
 
 app=gui/build/XcodeQueue.app
@@ -51,6 +51,12 @@ for size in 16 32 128 256 512; do
     echo "$dimensions" | grep -q "pixelHeight: $pixels$"
   done
 done
+
+# A parent repository's HEAD does not identify an unpacked source archive.
+git -C .. init -q
+git -C .. -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m unrelated
+go build -trimpath -o "$work/nested" ./cmd/xq
+[ "$(env -i "$work/nested" --version)" = "xq dev" ]
 
 # Give this same source tree a known UTC date across a timezone boundary.
 git init -q

@@ -25,8 +25,11 @@ count in `CFBundleVersion` and the revision in `Credits.rtf`. A shallow clone
 can have a smaller count. Use the revision to compare builds. Source archives
 without Git metadata report `dev` and use numeric placeholders `0.0.0` and `1`.
 
-A regular `go build -trimpath -o xq ./cmd/xq` reads Go's embedded VCS
-information. Go can omit it in a linked worktree, where `.git` is a file.
+A regular `go build -trimpath -o xq ./cmd/xq` uses Go's embedded VCS information
+when Go can associate it with the module. For an archive unpacked inside
+another checkout, use `-buildvcs=false` to omit the parent repository's metadata
+from the executable entirely. Go can also omit the stamp in a linked worktree,
+where `.git` is a file.
 The app packager supplies the stamp explicitly. To do the same for a
 standalone build in a linked worktree, run
 
