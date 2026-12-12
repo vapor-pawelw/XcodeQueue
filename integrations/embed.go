@@ -1,4 +1,4 @@
-// Package integrations packages the project-local agent integrations for xq.
+// Package integrations embeds the worktree and account integrations for xq.
 package integrations
 
 import (
@@ -11,7 +11,7 @@ import (
 	"xcodequeue/internal/model"
 )
 
-//go:embed */manifest.json claude/pre-command.sh codex/pre-command.py opencode/xcodequeue.js shared/SKILL.md shared/repository-instructions.md
+//go:embed */manifest.json claude/pre-command.sh codex/pre-command.py opencode/xcodequeue.js shared/SKILL.md shared/account-SKILL.md shared/repository-instructions.md
 var files embed.FS
 
 // Load returns the embedded installer inputs with repository-relative asset keys.

@@ -89,9 +89,15 @@ a report and return a nonzero exit code when it detects a problem.`},
 	{"recover", "", "Recheck the queue and safely restore interrupted work.",
 		`Run xq doctor first. Resolve the reported issue and preserve any worktree
 edits before retrying. Pending jobs can resume if the queue is unpaused.`},
-	{"install", "<claude|codex|opencode|all>", "Install skills and hooks in the current worktree.",
-		`Choose a client and follow its trust instructions. Existing custom files
-are preserved. Run installation in each worktree where the agent starts.`},
+	{"install", "[--global] <claude|codex|opencode|all>", "Install agent skills and hooks for your account or this worktree.",
+		`Use --global once per account to cover every linked worktree, including
+future ones. Hooks request queueing only for repositories set up with xq.
+The account helper works independently of the Terminal command.
+
+Without --global, files go in the current Git worktree. Avoid enabling
+both scopes for the same client. Review the printed trust instructions.
+
+  xq install --global codex`},
 	{"clean", "[--apply [--if-preview TOKEN]] [--json]", "Preview or remove registered builder outputs.",
 		`Pause and wait for an idle, verified dedicated builder. Review xq clean
 --json, then pass its preview_token to --apply --if-preview TOKEN. A changed

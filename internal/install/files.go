@@ -13,10 +13,10 @@ import (
 	"syscall"
 )
 
-func lockWorktree(root *os.Root) (*os.File, error) {
+func lockInstallRoot(root *os.Root) (*os.File, error) {
 	file, err := root.Open(".")
 	if err != nil {
-		return nil, fmt.Errorf("open worktree for install lock: %w", err)
+		return nil, fmt.Errorf("open directory for install lock: %w", err)
 	}
 	for {
 		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
@@ -26,7 +26,7 @@ func lockWorktree(root *os.Root) (*os.File, error) {
 	}
 	if err != nil {
 		file.Close()
-		return nil, fmt.Errorf("lock worktree for install: %w", err)
+		return nil, fmt.Errorf("lock directory for install: %w", err)
 	}
 	return file, nil
 }
@@ -79,16 +79,19 @@ func inspectDestination(root *os.Root, name string, report *Report) (destination
 	var conflict *pathConflict
 	if errors.As(err, &conflict) {
 		report.conflict(name, conflict.Error(),
-			fmt.Sprintf("Move %s aside and provide a regular repository-local path at %s before rerunning.", conflict.component, name))
+			fmt.Sprintf("Review %s and provide a regular path at %s before rerunning.", conflict.component, name))
 		return destination{}, false, nil
 	}
 	return existing, err == nil, err
 }
 
-func installFile(root *os.Root, name string, file filePlan, report *Report) error {
+func installFile(root *os.Root, name string, file filePlan, report *Report, user *account) error {
 	existing, ready, err := inspectDestination(root, name, report)
 	if !ready {
 		return err
+	}
+	if user != nil {
+		return user.installAsset(root, name, existing, file, report)
 	}
 	mode := fs.FileMode(0644)
 	if file.executable {

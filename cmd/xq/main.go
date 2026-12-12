@@ -105,8 +105,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return fail(fmt.Errorf("already inside a queued job. Run the program directly from the queued wrapper"))
 		}
 	case "hook":
-		if len(operands) != 1 || operands[0] != "classify" {
-			fmt.Fprintln(stderr, "Usage: xq hook classify")
+		if len(operands) != 1 || (operands[0] != "classify" && operands[0] != "pre-tool-use") {
+			fmt.Fprintln(stderr, "Usage: xq hook classify | pre-tool-use")
 			return 2
 		}
 	case workerCommand:
@@ -125,7 +125,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return fail(err)
 	}
 	if command == "hook" {
-		if err := classifier.RunHook(ctx, stdin, stdout, classifier.RepositoryResolver(repo)); err != nil {
+		handle := classifier.RunHook
+		if operands[0] == "pre-tool-use" {
+			handle = classifier.RunPreToolUse
+		}
+		if err := handle(ctx, stdin, stdout, classifier.RepositoryResolver(repo)); err != nil {
 			return fail(err)
 		}
 		return 0

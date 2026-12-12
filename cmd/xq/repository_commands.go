@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"xcodequeue/integrations"
@@ -15,37 +16,52 @@ import (
 )
 
 func runInstall(ctx context.Context, repo ports.Repository, cwd string, args []string, stdout, stderr io.Writer) int {
-	const usage = "Usage: xq install <claude|codex|opencode|all>"
+	const usage = "Usage: xq install [--global] <claude|codex|opencode|all>"
+	global := false
+	if len(args) == 2 && args[0] == "--global" {
+		global, args = true, args[1:]
+	} else if len(args) == 2 && args[1] == "--global" {
+		global, args = true, args[:1]
+	}
 	if len(args) != 1 || !validInstallTarget(args[0]) {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 
-	loc, err := discover(ctx, repo, cwd)
-	if err != nil {
-		fmt.Fprintf(stderr, "xq install: %v\n", err)
-		return 1
-	}
 	assets, manifests, err := integrations.Load()
 	if err != nil {
 		fmt.Fprintf(stderr, "xq install: %v\n", err)
 		return 1
 	}
 	installer := install.Installer{Assets: assets, Manifests: manifests}
-	report, err := installer.Install(loc.Worktree, args[0])
+	var report install.Report
+	prefix := ""
+	if global {
+		prefix = "~/"
+		home, homeErr := os.UserHomeDir()
+		executable, exeErr := os.Executable()
+		if err = errors.Join(homeErr, exeErr); err == nil {
+			report, err = installer.InstallGlobal(home, args[0], executable)
+		}
+	} else {
+		var loc model.Location
+		if loc, err = discover(ctx, repo, cwd); err == nil {
+			report, err = installer.Install(loc.Worktree, args[0])
+		}
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "xq install: %v\n", err)
 	}
 	for _, conflict := range report.Conflicts {
-		fmt.Fprintf(stderr, "xq install: conflict at %q: %s\n%s\n", conflict.Path, conflict.Reason, conflict.Resolution)
+		fmt.Fprintf(stderr, "xq install: conflict at %q: %s\n%s\n", prefix+conflict.Path, conflict.Reason, conflict.Resolution)
 	}
 
 	var output strings.Builder
 	for _, name := range report.Changed {
-		fmt.Fprintf(&output, "Installed %s\n", name)
+		fmt.Fprintf(&output, "Installed %s%s\n", prefix, name)
 	}
 	for _, name := range report.Unchanged {
-		fmt.Fprintf(&output, "Unchanged %s\n", name)
+		fmt.Fprintf(&output, "Unchanged %s%s\n", prefix, name)
 	}
 	if len(report.TrustSteps) > 0 && (err != nil || len(report.Conflicts) > 0) {
 		fmt.Fprintln(&output, "Resolve the reported issues and rerun installation before following the trust steps.")

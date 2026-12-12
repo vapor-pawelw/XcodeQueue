@@ -247,6 +247,9 @@ func (i Installer) installConfig(root *os.Root, name string, plan configPlan, re
 		return nil
 	}
 	mode := os.FileMode(0644)
+	if plan.private {
+		mode = 0600
+	}
 	if existing.info != nil {
 		mode = existing.info.Mode().Perm()
 	}

@@ -60,6 +60,7 @@ type configPlan struct {
 	format  model.ConfigFormat
 	edits   []configEdit
 	targets []model.InstallTarget
+	private bool
 }
 
 type plan struct {
@@ -71,27 +72,36 @@ type plan struct {
 // the caller. Report conflicts leave that path intact and may coexist with
 // successful changes. A returned error may carry a partial report.
 func (i Installer) Install(repositoryRoot, selector string) (Report, error) {
+	return i.install(repositoryRoot, selector, nil)
+}
+
+func (i Installer) install(base, selector string, user *account) (Report, error) {
 	var report Report
-	p, err := i.plan(selector, &report)
+	p, err := i.plan(selector, &report, user)
 	if err != nil {
 		return Report{}, err
 	}
-	root, err := os.OpenRoot(repositoryRoot)
+	root, err := os.OpenRoot(base)
 	if err != nil {
-		return Report{}, fmt.Errorf("open install worktree: %w", err)
+		return Report{}, fmt.Errorf("open install directory: %w", err)
 	}
 	defer root.Close()
-	lock, err := lockWorktree(root)
+	lock, err := lockInstallRoot(root)
 	if err != nil {
 		return Report{}, err
 	}
 	defer lock.Close()
 
+	if user != nil {
+		if err := user.prepare(root, &report); err != nil || len(report.Conflicts) != 0 {
+			return report, err
+		}
+	}
 	blocked := make(map[model.InstallTarget]string)
 	for _, name := range sortedKeys(p.files) {
 		file := p.files[name]
 		conflictCount := len(report.Conflicts)
-		if err := installFile(root, name, file, &report); err != nil {
+		if err := installFile(root, name, file, &report, user); err != nil {
 			return report, fmt.Errorf("install %s: %w", name, err)
 		}
 		if len(report.Conflicts) != conflictCount {
@@ -100,6 +110,11 @@ func (i Installer) Install(repositoryRoot, selector string) (Report, error) {
 					blocked[target] = name
 				}
 			}
+		}
+	}
+	if user != nil {
+		if err := user.save(root, &report); err != nil {
+			return report, err
 		}
 	}
 	for _, name := range sortedKeys(p.configs) {
@@ -125,7 +140,7 @@ func (i Installer) Install(repositoryRoot, selector string) (Report, error) {
 	return report, nil
 }
 
-func (i Installer) plan(selector string, report *Report) (plan, error) {
+func (i Installer) plan(selector string, report *Report, user *account) (plan, error) {
 	targets := []model.InstallTarget{model.InstallClaude, model.InstallCodex, model.InstallOpenCode}
 	if selector != "all" {
 		target := model.InstallTarget(selector)
@@ -137,19 +152,29 @@ func (i Installer) plan(selector string, report *Report) (plan, error) {
 	if i.Assets == nil {
 		return plan{}, fmt.Errorf("installer assets are unavailable")
 	}
-	skill, err := fs.ReadFile(i.Assets, SkillSource)
+	skillName := SkillSource
+	if user != nil {
+		skillName = "integrations/shared/account-SKILL.md"
+	}
+	skill, err := fs.ReadFile(i.Assets, skillName)
 	if err != nil {
 		return plan{}, fmt.Errorf("load shared skill: %w", err)
 	}
-	instructions, err := fs.ReadFile(i.Assets, InstructionSource)
-	if err != nil {
-		return plan{}, fmt.Errorf("load repository instruction template: %w", err)
+	if user == nil {
+		instructions, err := fs.ReadFile(i.Assets, InstructionSource)
+		if err != nil {
+			return plan{}, fmt.Errorf("load repository instruction template: %w", err)
+		}
+		report.RepositoryInstructions = string(instructions)
 	}
-	report.RepositoryInstructions = string(instructions)
 
 	p := plan{files: make(map[string]filePlan), configs: make(map[string]configPlan)}
+	manifestFor := i.manifest
+	if user != nil {
+		manifestFor = user.manifest
+	}
 	for _, target := range targets {
-		manifest, err := i.manifest(target)
+		manifest, err := manifestFor(target)
 		if err != nil {
 			return plan{}, err
 		}
@@ -166,6 +191,12 @@ func (i Installer) plan(selector string, report *Report) (plan, error) {
 			content, err := fs.ReadFile(i.Assets, file.Source)
 			if err != nil {
 				return plan{}, fmt.Errorf("load %s asset: %w", target, err)
+			}
+			if user != nil && target == model.InstallOpenCode {
+				content, err = accountPlugin(content)
+				if err != nil {
+					return plan{}, err
+				}
 			}
 			if err := p.addFile(file.Destination, content, file.Executable, target); err != nil {
 				return plan{}, err
@@ -184,6 +215,7 @@ func (i Installer) plan(selector string, report *Report) (plan, error) {
 				return plan{}, fmt.Errorf("%s manifest config %s: %w", target, config.Path, err)
 			}
 			group.format = config.Format
+			group.private = user != nil
 			group.edits = append(group.edits, edit)
 			group.targets = append(group.targets, target)
 			p.configs[config.Path] = group

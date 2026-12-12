@@ -1,0 +1,42 @@
+---
+name: xcodequeue
+description: Check the actual build directory before building, testing, generating, or launching a project. Use XcodeQueue for registered Git repositories and run the original command normally elsewhere.
+---
+
+# XcodeQueue
+
+## Check the build directory
+
+Use the directory where the command would run, including any tool workdir or preceding `cd`. It can differ from the agent's starting folder. Check again when switching folders or repositories. Run the installed helper directly, even when the Terminal command is unavailable.
+
+```sh
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" route --json
+```
+
+Set `DIR` to the actual build directory. Treat paths in the response as data. Use the same helper and directory for the commands below.
+
+- **`direct`** — Run the original program with its original arguments in that directory, subject to normal permissions. Do not initialize a queue, edit project settings, or ask the user to register the project.
+- **`queue`** — Use the returned `cwd` as `DIR`. This worktree and its linked worktrees share a queue. Submit only the build step, preserving the program and arguments. Read-only inspection commands can run normally.
+- **Errors or an unknown response** — Report the problem. A paused queue, failed submission, unavailable builder, or timeout never authorizes a second direct build.
+
+## Submit to a registered queue
+
+Check the intended inputs. For committed sources, use the local HEAD. For current edits to indexed files, use a snapshot from a worktree separate from all builders. Do not commit the user's changes just to run a build. Choose **one** submission.
+
+```sh
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" run -- xcodebuild -scheme 'App' test
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" run --snapshot -- xcodebuild -scheme 'App' test
+```
+
+Replace the example program and arguments with the requested command. The worker runs it from the equivalent builder subdirectory. With `--snapshot`, add `--include PATH` before `--` for each required, reviewed, nonignored untracked file or symlink. Each path is literal and relative to the **worktree root**, even when `DIR` is a subdirectory. New or modified LFS files require a local commit. If the intended inputs cannot be captured, report that constraint.
+
+## Follow the admitted job
+
+Keep the printed job reference, selected commit, and source worktree together. Job references are scoped to a repository. Set `JOB` to that reference.
+
+```sh
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" wait "$JOB" --timeout 20m
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" logs "$JOB" --tail 80
+```
+
+A client timeout leaves the job running. Check `status "$JOB" --json` or wait again on the same reference. Report the outcome and relevant diagnostics. Avoid sharing sensitive logs. Leave registration, queue controls, recovery, and cleanup to the user unless explicitly requested.

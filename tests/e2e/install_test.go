@@ -223,7 +223,7 @@ func TestInstallerAndHooks(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Log("node not found; skipped the installed OpenCode plugin")
 	} else {
-		f.openCodePlugin(cases)
+		f.openCodePlugin(filepath.Join(f.task, ".opencode", "plugins", "xcodequeue.js"), cases)
 	}
 
 	// No hook decision submitted or changed queue work.
@@ -271,7 +271,7 @@ func hasSourceGuidance(message string) bool {
 
 // openCodePlugin imports the installed plugin with node and drives its V1
 // tool.execute.before hook against the real classifier.
-func (f *fixture) openCodePlugin(cases []hookCase) {
+func (f *fixture) openCodePlugin(plugin string, cases []hookCase) {
 	t := f.t
 	t.Helper()
 	script := filepath.Join(f.root, "opencode-check.mjs")
@@ -300,7 +300,7 @@ console.log(JSON.stringify(results))
 	}())
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
-	cmd := f.command(ctx, f.task, nil, "node", script, filepath.Join(f.task, ".opencode", "plugins", "xcodequeue.js"), f.task, string(casesJSON))
+	cmd := f.command(ctx, f.task, nil, "node", script, plugin, f.task, string(casesJSON))
 	out, err := cmd.Output()
 	f.logf("opencode plugin: %s %v", out, err)
 	if err != nil {
