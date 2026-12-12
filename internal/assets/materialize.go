@@ -22,8 +22,8 @@ var (
 
 const copyBufferSize = 32 << 10
 
-func materialize(ctx context.Context, root *os.Root, cachePath string, p pointer, buffer []byte) error {
-	dir, base, err := openAssetDir(root, p.path)
+func materialize(ctx context.Context, root *builderRoot, cachePath string, p pointer, buffer []byte) error {
+	dir, base, err := root.openAssetDir(p.path)
 	if err != nil {
 		return err
 	}
@@ -56,6 +56,9 @@ func materialize(ctx context.Context, root *os.Root, cachePath string, p pointer
 	}
 
 	tempName := ".xq-lfs-" + rand.Text()
+	if err := root.checkBinding(ctx); err != nil {
+		return err
+	}
 	temp, err := dir.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -92,7 +95,7 @@ func materialize(ctx context.Context, root *os.Root, cachePath string, p pointer
 	if err := matchPointer(current, latest, p); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := root.checkBinding(ctx); err != nil {
 		return err
 	}
 	if err := dir.Rename(tempName, base); err != nil {
@@ -102,7 +105,7 @@ func materialize(ctx context.Context, root *os.Root, cachePath string, p pointer
 	return nil
 }
 
-func openAssetDir(root *os.Root, name string) (*os.Root, string, error) {
+func (root *builderRoot) openAssetDir(name string) (*os.Root, string, error) {
 	if !validPath(name) {
 		return nil, "", errors.New("unsafe LFS path")
 	}

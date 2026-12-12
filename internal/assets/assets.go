@@ -5,13 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"strings"
 
+	"xcodequeue/internal/checkoutlock"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
-	"xcodequeue/internal/worktreeid"
 )
 
 // Materializer implements the offline asset check under the runner's builder lease.
@@ -29,20 +27,30 @@ func (Materializer) Materialize(ctx context.Context, request ports.AssetRequest)
 		return nil, err
 	}
 
-	builder := request.Registration.Builder.Path
+	checkout := request.Registration.Builder
+	ctx, release, err := checkoutlock.Acquire(ctx, checkout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	builder := checkout.Path
 	commonDir := request.Registration.Repository.GitCommonDir
 	if err := verifyCheckout(ctx, builder, commonDir, request.Commit); err != nil {
 		return nil, err
 	}
 	pointers, err := commitPointers(ctx, builder, request.Commit, request.RequiredPaths)
-	if err != nil || len(pointers) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	if len(pointers) == 0 {
+		return nil, checkoutlock.CheckHeld(ctx, checkout)
 	}
 	objectDir, err := cacheObjectDir(ctx, builder, commonDir)
 	if err != nil {
 		return nil, err
 	}
-	root, err := openBuilderRoot(ctx, request.Registration.Builder)
+	root, err := openBuilderRoot(ctx, checkout, request.Commit)
 	if err != nil {
 		return nil, fmt.Errorf("open builder: %w", err)
 	}
@@ -61,6 +69,10 @@ func (Materializer) Materialize(ctx context.Context, request ports.AssetRequest)
 			if request.Materialized != nil {
 				request.Materialized[pointer.path] = model.LFSPayload{ObjectID: pointer.oid, Size: pointer.size}
 			}
+		case errors.Is(err, checkoutlock.ErrUnverified), errors.Is(err, ports.ErrCheckoutUnsafe):
+			// A lost checkout invalidates the whole batch. Keep earlier cache
+			// diagnostics without reporting this failure as a missing object.
+			return diagnostics, fmt.Errorf("materialize LFS path %q: %w", pointer.path, err)
 		case errors.Is(err, errCacheMissing), errors.Is(err, errCacheInvalid):
 			diagnostic := model.AssetDiagnostic{Path: pointer.path, ObjectID: pointer.oid}
 			if errors.Is(err, errCacheMissing) {
@@ -77,25 +89,13 @@ func (Materializer) Materialize(ctx context.Context, request ports.AssetRequest)
 			failures = append(failures, fmt.Errorf("materialize LFS path %q: %w", pointer.path, err))
 		}
 	}
+	// A batch of already materialized or unavailable objects can spend a
+	// long time hashing without reaching another write.
+	if err := root.checkBinding(ctx); err != nil {
+		return diagnostics, err
+	}
 	if len(diagnostics) > 0 {
 		failures = append(failures, ports.ErrAssetsMissing)
 	}
 	return diagnostics, errors.Join(failures...)
-}
-
-// Pointer discovery can be slow. Resolve the real Git directory again
-// before opening the checkout for writes, including during restoration.
-func openBuilderRoot(ctx context.Context, b model.Builder) (*os.Root, error) {
-	if b.Identity.Root.Inode == 0 {
-		return os.OpenRoot(b.Path)
-	}
-	raw, err := git(ctx, b.Path, "rev-parse", "--absolute-git-dir").Output()
-	if err != nil {
-		return nil, fmt.Errorf("resolve builder Git directory: %w", err)
-	}
-	gitDir, err := filepath.EvalSymlinks(strings.TrimSuffix(string(raw), "\n"))
-	if err != nil {
-		return nil, err
-	}
-	return worktreeid.OpenRoot(b, gitDir)
 }
