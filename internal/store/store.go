@@ -1,6 +1,6 @@
 // Package store implements the repository-scoped durable queue state (XQ-03).
 //
-// A state directory holds two files:
+// The store uses two files for queue state:
 //
 //   - state.json: versioned state (format "xcodequeue-state"),
 //     replaced atomically on each committed mutation by writing and syncing a
@@ -10,6 +10,9 @@
 //     Every mutation is one short transaction under an exclusive flock(2) on
 //     it; reads take a shared lock. The kernel drops the lock if the holder
 //     dies, so a crash cannot leave a stale lock.
+//
+// A conditional pool upgrade can also hold pool-pause.lock across Git
+// operations to keep a paused queue from being resumed during promotion.
 //
 // The store never resets or repairs a file it cannot validate: it
 // returns a *StateError wrapping ports.ErrInvalidState and leaves the file
@@ -119,15 +122,19 @@ func (s *Store) Initialize(ctx context.Context, reg model.Registration) error {
 			}
 			return st, false, nil
 		}
-		return &state{
-			nextSequence: 1,
-			snap: model.QueueSnapshot{
-				Registration: reg,
-				Slots:        []model.BuilderSlot{{CheckoutVerified: true}},
-				Jobs:         []model.Job{},
-			},
-		}, true, nil
+		return initialState(reg), true, nil
 	})
+}
+
+func initialState(reg model.Registration) *state {
+	return &state{
+		nextSequence: 1,
+		snap: model.QueueSnapshot{
+			Registration: reg,
+			Slots:        []model.BuilderSlot{{CheckoutVerified: true}},
+			Jobs:         []model.Job{},
+		},
+	}
 }
 
 // Snapshot implements ports.Store.
@@ -564,6 +571,15 @@ func (s *Store) pause(ctx context.Context, abort bool, expectedJobID string, now
 // Resume implements ports.Store.
 func (s *Store) Resume(ctx context.Context) error {
 	return s.mutate(ctx, "resume", false, func(st *state) (*state, bool, error) {
+		if m := st.snap.Maintenance; st.snap.Paused && m != nil && m.PoolSetupLock.Inode != 0 {
+			// A paused upgrade has reserved this queue. Never wait here
+			// while holding state.lock, which promotion also needs.
+			lock, err := s.tryPoolPauseLock(ctx)
+			if err != nil {
+				return nil, false, err
+			}
+			lock.release()
+		}
 		changed := st.snap.Paused
 		st.snap.Paused = false
 		return st, changed, nil
@@ -573,19 +589,29 @@ func (s *Store) Resume(ctx context.Context) error {
 // AcquireMaintenance implements ports.Store. Retrying with the lease that is
 // already held succeeds, so a caller can retry after an uncertain commit.
 func (s *Store) AcquireMaintenance(ctx context.Context, lease model.MaintenanceLease) error {
-	return s.acquireMaintenance(ctx, lease, false)
+	return s.acquireMaintenance(ctx, lease, nil, "")
 }
 
-func (s *Store) AcquirePoolSetup(ctx context.Context, lease model.MaintenanceLease) error {
-	return s.acquireMaintenance(ctx, lease, true)
-}
-
-func (s *Store) acquireMaintenance(ctx context.Context, lease model.MaintenanceLease, setup bool) error {
+func (s *Store) acquireMaintenance(ctx context.Context, lease model.MaintenanceLease, reg *model.Registration, condition ports.PoolCondition) error {
+	setup := reg != nil
 	if lease.Token == "" || setup != (lease.PoolSetupLock.Inode != 0) {
 		return fmt.Errorf("acquire maintenance: %w: a lease token and matching setup evidence are required", ports.ErrInvalidTransition)
 	}
-	return s.mutate(ctx, "acquire maintenance", false, func(st *state) (*state, bool, error) {
+	fresh := condition == ports.PoolIfUnregistered
+	return s.mutate(ctx, "acquire maintenance", fresh, func(st *state) (*state, bool, error) {
+		if fresh {
+			if st != nil {
+				return nil, false, fmt.Errorf("%w: queue state already exists", ports.ErrRegistrationConflict)
+			}
+			st = initialState(*reg)
+		}
 		snap := &st.snap
+		if setup && snap.Registration != *reg {
+			return nil, false, fmt.Errorf("%w: queue state differs from the builder registration", ports.ErrRegistrationConflict)
+		}
+		if condition == ports.PoolIfPausedSingle && !snap.Paused {
+			return nil, false, fmt.Errorf("%w: the queue must be paused. Run xq pause and wait for the worker to exit", ports.ErrMaintenanceDenied)
+		}
 		if m := snap.Maintenance; m != nil && *m == lease {
 			return st, false, nil
 		}

@@ -16,7 +16,7 @@ import (
 
 // EnablePool provisions a second worktree under a maintenance lease. The
 // on-disk registration identity stays unchanged throughout the upgrade.
-func (r *Runner) EnablePool(ctx context.Context, reg model.Registration) (err error) {
+func (r *Runner) EnablePool(ctx context.Context, reg model.Registration, condition ports.PoolCondition) (err error) {
 	repo, ok := r.deps.Repository.(ports.PoolRepository)
 	if !ok {
 		return errors.New("the repository does not support a builder pool")
@@ -29,8 +29,31 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration) (err er
 	if !ok {
 		return errors.New("the queue store does not support a builder pool")
 	}
-	snap, err := st.Snapshot(ctx)
-	if err != nil || len(snap.Slots) != 0 {
+	// Only unconditional setup can succeed by finding an existing pool.
+	// The store rechecks the condition when reserving maintenance.
+	alreadyEnabled := func() (bool, error) {
+		if condition == ports.PoolIfUnregistered {
+			return false, nil // The reservation itself creates the queue.
+		}
+		snap, err := st.Snapshot(ctx)
+		if err != nil {
+			return false, err
+		}
+		if snap.Registration != reg {
+			return false, ports.ErrRegistrationConflict
+		}
+		if len(snap.Slots) != 0 {
+			if condition != "" {
+				return false, fmt.Errorf("%w: the builder pool is already enabled", ports.ErrRegistrationConflict)
+			}
+			return true, nil
+		}
+		if condition == ports.PoolIfPausedSingle && !snap.Paused {
+			return false, fmt.Errorf("%w: the single builder must be paused. Run xq pause and wait for the worker to exit", ports.ErrMaintenanceDenied)
+		}
+		return false, nil
+	}
+	if done, err := alreadyEnabled(); err != nil || done {
 		return err
 	}
 	dir := reg.Repository.StateDir
@@ -45,8 +68,7 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration) (err er
 		lock.release()
 		r.activateIfNeeded(ctx, st, reg)
 	}()
-	snap, err = st.Snapshot(ctx)
-	if err != nil || len(snap.Slots) != 0 {
+	if done, err := alreadyEnabled(); err != nil || done {
 		return err
 	}
 
@@ -78,13 +100,15 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration) (err er
 		}
 		return err
 	}
-	if err := pool.AcquirePoolSetup(ctx, lease); err != nil {
+	releasePause, err := pool.AcquirePoolSetup(ctx, reg, lease, condition)
+	if err != nil {
 		if errors.Is(err, ports.ErrCommitUncertain) {
 			release()
 			err = errors.Join(err, finish())
 		}
 		return err
 	}
+	defer releasePause()
 	defer func() {
 		release()
 		if err != nil {
@@ -102,7 +126,7 @@ func (r *Runner) EnablePool(ctx context.Context, reg model.Registration) (err er
 			return fmt.Errorf("verify %s before enabling the pool: %w", model.SlotID(i), err)
 		}
 	}
-	return pool.EnablePool(ctx, reg, lease.Token, w.identities)
+	return pool.EnablePool(ctx, reg, lease.Token, w.identities, condition)
 }
 
 // VerifyPoolSlot rechecks the local checkout and output path for diagnostics.

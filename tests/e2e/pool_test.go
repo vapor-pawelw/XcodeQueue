@@ -27,9 +27,9 @@ func (f *fixture) poolStatus() model.QueueStatus {
 	return status
 }
 
-func (f *fixture) initPool() {
+func (f *fixture) initPool(options ...string) {
 	f.t.Helper()
-	out := f.ok(f.repo, "init", "--builder-pool")
+	out := f.ok(f.repo, append([]string{"init", "--builder-pool"}, options...)...)
 	for _, line := range strings.Split(out.stdout, "\n") {
 		if path, ok := strings.CutPrefix(line, "Queue state at "); ok {
 			f.stateDir = path

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
 )
 
 const usage = `Usage:
@@ -33,6 +34,7 @@ type command struct {
 	jobRef   string
 	main     bool
 	pool     bool
+	poolIf   ports.PoolCondition
 	json     bool
 	abort    bool
 	ifActive string
@@ -55,6 +57,18 @@ func parse(args []string) (command, error) {
 	case "init":
 		flags.BoolVar(&cmd.main, "use-main-worktree", false, "")
 		flags.BoolVar(&cmd.pool, "builder-pool", false, "")
+		for _, condition := range []ports.PoolCondition{ports.PoolIfUnregistered, ports.PoolIfPausedSingle} {
+			flags.BoolFunc(string(condition), "", func(value string) error {
+				if value != "true" {
+					return fmt.Errorf("use --%s without a value", condition)
+				}
+				if cmd.poolIf != "" && cmd.poolIf != condition {
+					return errors.New("--if-unregistered and --if-paused-single are mutually exclusive")
+				}
+				cmd.poolIf = condition
+				return nil
+			})
+		}
 	case "run":
 		end := slices.Index(args, "--")
 		if end < 0 || end+1 == len(args) || args[end+1] == "" {
@@ -121,6 +135,8 @@ func parse(args []string) (command, error) {
 	switch {
 	case cmd.main && cmd.pool:
 		return command{}, errors.New("xq init: --builder-pool requires dedicated worktrees")
+	case cmd.poolIf != "" && !cmd.pool:
+		return command{}, fmt.Errorf("xq init: --%s requires --builder-pool", cmd.poolIf)
 	case len(cmd.includes) != 0 && !cmd.capture:
 		return command{}, errors.New("xq run: --include requires --snapshot")
 	case cmd.ifActive != "" && !cmd.abort:
