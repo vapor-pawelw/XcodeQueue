@@ -73,7 +73,10 @@ func gitLine(out []byte) string {
 }
 
 func notGitRepository(err error) bool {
-	return exitCode(err, 128) && strings.Contains(err.Error(), "not a git repository")
+	// With LC_ALL=C, exhausted discovery says "(or any ...)".
+	// "not a git repository: PATH" can mean that a linked checkout's
+	// metadata has moved. Its queue membership is unknown in that case.
+	return exitCode(err, 128) && strings.Contains(err.Error(), "not a git repository (or any ")
 }
 
 func gitLocation(ctx context.Context, cwd string) (root, commonDir string, err error) {
@@ -122,6 +125,23 @@ func listWorktrees(ctx context.Context, commonDir string) ([]worktree, error) {
 }
 
 func mainWorktree(ctx context.Context, root, commonDir string) (string, error) {
+	// gitLocation has already resolved both paths. In an ordinary main
+	// checkout this saves listing every linked worktree, reading config
+	// and asking Git for the same two paths again on each hook invocation.
+	if commonDir == filepath.Join(root, ".git") {
+		return root, nil
+	}
+	// Most linked checkouts share MAIN/.git as well. Ask Git to confirm
+	// the candidate rather than relying on its name. Separate metadata
+	// directories, bare repositories and core.worktree still use the
+	// general lookup below.
+	if filepath.Base(commonDir) == ".git" {
+		candidate := filepath.Dir(commonDir)
+		mainRoot, mainCommon, err := gitLocation(ctx, candidate)
+		if err == nil && mainRoot == candidate && mainCommon == commonDir {
+			return mainRoot, nil
+		}
+	}
 	trees, err := listWorktrees(ctx, commonDir)
 	if err != nil {
 		return "", err

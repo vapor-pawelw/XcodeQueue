@@ -77,6 +77,30 @@ func TestRouteBuildDirectory(t *testing.T) {
 	if got.Cwd != filepath.Join(f.builder, "app") || got.Reads["VERSION"] != "edit in linked worktree\n" || f.job(id).SourcePath != f.task {
 		t.Fatalf("lost source or directory: %+v", got)
 	}
+	// Registering a second clone does not change the first queue, or
+	// cause a third repository to inherit either registration.
+	f.ok(f.task, "-C", clone, "init")
+	second := check(clone, "queue", clone)
+	if second.RepositoryID == main.RepositoryID || check(app, "queue", app).RepositoryID != main.RepositoryID {
+		t.Fatal("routing confused separate registrations")
+	}
+	check(f.other, "direct", f.other)
+}
+
+func TestRouteDoesNotReleaseABrokenLinkedWorktree(t *testing.T) {
+	f := newFixture(t)
+	f.initQueue(f.repo)
+	marker := filepath.Join(f.task, ".git")
+	original := readFile(t, marker)
+	defer writeFile(t, marker, original)
+	writeFile(t, marker, "gitdir: "+filepath.Join(f.root, "moved-admin-directory")+"\n")
+	if got := f.run(f.other, "-C", f.task, "route", "--json"); got.code == 0 || got.stdout != "" || got.stderr == "" {
+		t.Fatalf("damaged checkout should fail routing: %s", got)
+	}
+	writeFile(t, marker, original)
+	if got := f.ok(f.other, "-C", f.task, "route"); got.stdout != "queue\n" {
+		t.Fatal(got)
+	}
 }
 
 func TestRouteRefusesAmbiguousResults(t *testing.T) {
