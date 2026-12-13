@@ -13,7 +13,9 @@
 // The build environment is an allowlist taken from the worker environment:
 // DefaultEnvNames, LC_* and Options.ExtraEnvNames. NSUnbufferedIO=YES is
 // added so Foundation tools flush output promptly, and JobEnvVar (XQ_JOB_ID)
-// carries the job ID. Environment values are never written to state or to
+// carries the job ID. XQ_BAZEL_OUTPUT_BASE gives wrappers a per-builder
+// path for a persistent output base. XQ leaves argv and Bazel settings
+// unchanged. Environment values are never written to state or to
 // supervisor log notes. Child output itself can still contain secrets.
 //
 // # Launch handshake
@@ -109,8 +111,11 @@
 //
 // The default macOS supervisor can distinguish an idle Bazel JVM from a
 // build after client completion. It verifies the workspace, embedded JVM,
-// output base and server records and observes the idle executor twice around
-// a fresh scan. A server from an earlier job may retain that earlier job's
+// output base, server records and ownership of the local connection. A
+// nonblocking info server_pid command must finish on each original server
+// under its command lock. A busy result gets one retry on initial completion
+// while the job still holds the checkout. A fresh scan must confirm the same
+// processes and server records. An earlier server may retain its first job's
 // marker, so the probe also checks JVMs and clients in the builder.
 // Any unidentified survivor prevents clearance. If the leader succeeded
 // but XQ had to stop a remaining group member, the built-in check requires

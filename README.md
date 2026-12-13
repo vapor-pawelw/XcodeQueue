@@ -191,8 +191,12 @@ See [how the worker chooses its tools](docs/work-items/38-resume-environment.md)
 
 The exit code describes the command. XQ also checks whether anything is
 still using the checkout. It gives short-lived helpers a brief chance to
-exit and can recognize an idle Bazel server left by a command such as
-`steve focus`. A verified server stays warm for the next build.
+exit. For a completed Bazel, Bazelisk or Steve command, XQ asks each
+identified Bazel server in the builder for its PID under Bazel's own
+command lock. This works with `--noidle_server_tasks` and keeps the JVM
+warm. A busy server gets one more check after 250 ms, with the slot held.
+The check can update Bazel's own command log. Use `xq logs JOB` for the
+original command's output.
 
 Older versions could report `tool_activity_unverified` after a successful
 test if XQ stopped a helper that outlived the test command. **Use the
@@ -250,6 +254,21 @@ xq run --isolated -- /bin/sh -c '
     -disablePackageRepositoryCache CODE_SIGNING_ALLOWED=NO build
 '
 ```
+
+**Bazel output bases.** Bazel normally chooses a separate output base
+for each workspace. Keep that default if it works for your build. A wrapper
+that sets a fixed path can instead use `"$XQ_BAZEL_OUTPUT_BASE"` inside the
+job. XQ supplies a stable path per builder, including for a single builder
+that later becomes slot 1. The path is outside the automatic cleanup
+inventory. For example, in a repository with one Bazel workspace:
+
+```sh
+xq run -- /bin/sh -c 'exec bazel --output_base="$XQ_BAZEL_OUTPUT_BASE" build //App:App'
+```
+
+Give each nested workspace its own subdirectory if you override the base.
+XQ leaves the submitted flags, Steve configuration and `.bazelrc` in place.
+Use `--isolated` only if all other mutable resources are separate too.
 
 `xq status` and the app show each slot and its active job. Queue JSON v2
 exposes `builders` and `active_job_ids`. Individual job JSON stays at v1.

@@ -258,6 +258,9 @@ func (w *worker) jobRegistration() model.Registration {
 func (w *worker) processSpec(job model.Job) ports.ProcessSpec {
 	spec := jobSpec(w.jobRegistration(), job)
 	spec.BuilderRoot = w.builder().Path
+	spec.BuilderIdentity = w.builder().Identity.Root
+	// A single builder becomes slot 1 when a second builder is added.
+	spec.BazelOutputBase = w.reg.BazelOutputBase(max(0, w.slot-1))
 	if w.slot != 0 {
 		spec.BuilderSlot = model.SlotID(w.slot - 1)
 		spec.SlotOutputDir = w.reg.SlotOutputDir(w.slot - 1)

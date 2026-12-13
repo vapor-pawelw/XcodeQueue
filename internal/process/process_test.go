@@ -730,17 +730,19 @@ func TestEnvironmentAndDirectArgv(t *testing.T) {
 	opts := fastOptions()
 	opts.Environ = []string{
 		"PATH=/usr/bin:/bin", "HOME=/tmp/home", "SECRET_TOKEN=hunter2",
-		"LC_ALL=C", "DEVELOPER_DIR=/Applications/X.app", "XQ_JOB_ID=spoofed", "CUSTOM=1",
+		"LC_ALL=C", "DEVELOPER_DIR=/Applications/X.app", "XQ_JOB_ID=spoofed", "CUSTOM=1", "XQ_BAZEL_OUTPUT_BASE=spoofed",
 	}
-	opts.ExtraEnvNames = []string{"CUSTOM"}
+	opts.ExtraEnvNames = []string{"CUSTOM", "XQ_BAZEL_OUTPUT_BASE"}
 	s := New(opts)
 	spec := newSpec(t, fixtureArgv("env"))
+	spec.BazelOutputBase = filepath.Join(spec.Log.StateDir, "bazel", "slot-1")
 	wait(t, start(t, s, spec))
 	log := readLog(t, s, spec)
 	dir, _ := filepath.EvalSymlinks(spec.Directory)
 	for _, want := range []string{
 		"cwd=" + dir, "env:PATH=/usr/bin:/bin", "env:LC_ALL=C", "env:CUSTOM=1",
 		"env:DEVELOPER_DIR=/Applications/X.app", "env:NSUnbufferedIO=YES",
+		"env:XQ_BAZEL_OUTPUT_BASE=" + spec.BazelOutputBase + "\n",
 		"env:" + JobEnvVar + "=" + spec.Log.JobID + "\n",
 	} {
 		if !strings.Contains(log, want) {

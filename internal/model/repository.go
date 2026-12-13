@@ -87,6 +87,12 @@ func (r Registration) SlotOutputDir(index int) string {
 	return filepath.Join(r.Repository.StateDir, "cleanup-outputs", SlotID(index))
 }
 
+// BazelOutputBase is a stable path a wrapper may select explicitly. Keep
+// warm servers and caches outside the inventory of disposable build outputs.
+func (r Registration) BazelOutputBase(index int) string {
+	return filepath.Join(r.Repository.StateDir, "bazel", SlotID(index))
+}
+
 // Source is the immutable input selected from the submitting worktree.
 type Source struct {
 	Worktree   string

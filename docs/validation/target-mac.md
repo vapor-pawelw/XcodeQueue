@@ -174,17 +174,27 @@ to its own servers during cleanup.
 
 ```sh
 XQ_TEST_BAZEL="$tools_dir/bazel" XQ_E2E_RACE=1 \
-  go test -race -count=1 -run '^TestBazelIdleServer$' -v ./tests/e2e
+  go test -race -count=1 -run '^TestBazel(IdleServer|BuilderPool)$' -v ./tests/e2e
 ```
 
 The test submits `info --nofetch workspace` directly and through a local
 `steve focus` stand-in. The next job reads `server_pid` from the same
 running server after the original checkout has been restored. Separate
 cases cover a second marked helper, a busy server, two output bases,
-disabled idle tasks, natural server exit, a failed wrapper and cancellation.
-The warm-server case runs another command while a wrapper exits successfully.
-XQ keeps the staged checkout and ref until the server becomes idle and
-the job-specific recheck succeeds.
+disabled idle tasks, a custom JVM option, missing server metadata, natural
+server exit, a failed wrapper and cancellation. The warm-server case
+runs another command while a wrapper exits successfully. A transient
+client finishes during the single automatic retry. A persistent client
+keeps the staged checkout and ref until the job-specific recheck succeeds.
+
+The pool case uses a wrapper that passes the worker's
+`XQ_BAZEL_OUTPUT_BASE` as `--output_base`. It upgrades a one-builder
+queue, runs two overlapping isolated jobs, and verifies that the primary
+keeps the original server PID and the second slot gets another server.
+The wrapper can opt in without changing `.bazelrc`. For default settings,
+[Bazel already derives the output base from the workspace path](https://bazel.build/versions/9.0.0/remote/output-directories).
+Use a distinct subdirectory per workspace if one builder contains several.
+The queue's automatic output cleanup excludes these persistent caches.
 
 The upgrade case starts a worker from `9cf4d1b` in a full clone. Its
 wrapper exits 0 but leaves a helper in the process group. Stopping that
@@ -208,25 +218,60 @@ A separate Bazel 7.6.1 run used two local `genrule` targets. The first
 wrote the expected file. The second failed deliberately with exit 1,
 kept its failed job outcome and left the checkout available.
 
+An additional macOS arm64 run exercised three real `bazel build` jobs on
+each of 7.6.1, 8.4.2 and 9.0.0. A test wrapper selected the slot's output
+base and disabled idle tasks. A Starlark rule used `ctx.actions.write` to
+write a file, a changed commit updated the expected content, and a third
+job repeated the second input. All nine jobs produced the expected bytes,
+restored their builder and released the job ref. Each set of three kept
+one JVM. Three `bazel test` jobs per version also returned the expected
+codes 0, 3 and 0, with a leftover group helper after each successful
+test. All released the checkout and retained the original JVM. These
+runs used a small test repository and a stand-in for Steve.
+
+On this Mac, 21 repeated calls to the supervisor's `Inspect` on each warm
+server took a median 8.6–9.4 ms per check with idle tasks enabled. The
+previous implementation at `89f285a` took 78.8–79.1 ms, including its
+fixed 75 ms delay. With idle tasks disabled the previous check refused
+all 63 observations. The command check confirmed all 63. These timings
+cover process inspection and verification only. The optional CLI fixtures
+above check correctness without imposing a performance threshold.
+
 ### What XQ can verify
 
 - The supervisor waits for the client and checks the session, process
   group and surviving job processes. After a natural exit it allows up
   to 250 ms for the remaining group members to exit before sending signals.
   The elapsed time alone never clears a slot.
-- For a completed Bazel client XQ checks the macOS session and process
-  identity, workspace inside the selected builder, embedded JDK, install
-  link, server PID and command record. Each matching server must show the
-  same idle executor across two observations 75 ms apart. A second JVM in
-  the workspace must pass independently. No production probe starts a
-  client, reads RPC cookies or shuts down a server.
-- Bazel's [CommandManager](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/java/com/google/devtools/build/lib/server/CommandManager.java#L125-L150)
-  switches out of the idle state before registering a command.
-  [IdleTaskManager](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/java/com/google/devtools/build/lib/server/IdleTaskManager.java#L59-L129)
-  stops its executor and waits for termination. The macOS JVM thread name
-  is an implementation detail. An unrecognized JVM or missing signal keeps
-  the block. The [client lock](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/cpp/blaze.cc#L1853-L1864)
-  can already be free while a command runs.
+- The supervisor checks the macOS session and process identity, the
+  workspace inside the selected builder, embedded JDK, install link,
+  server PID and command record. Warm servers from earlier jobs and
+  secondary output bases in the same workspace must pass independently.
+- XQ uses Bazel's local
+  [CommandServer.Run protocol](https://github.com/bazelbuild/bazel/blob/9.0.0/src/main/protobuf/command_server.proto#L29-L48)
+  to request `info --nofetch server_pid` with `block_for_lock=false`.
+  [Bazel's own command lock](https://github.com/bazelbuild/bazel/blob/9.0.0/src/main/java/com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java#L196-L225)
+  governs the result. The ordinary launcher can start or replace a server
+  when startup options differ, so XQ never runs a second Bazel executable
+  for this check. It uses no JVM thread names. The local protocol is
+  version-dependent. Unexpected responses keep the slot blocked.
+- The [local client](../../internal/process/bazelrpc/check.go) uses the
+  existing server's private connection record only in memory. It connects
+  to a literal loopback address, checks that the original JVM owns the
+  listener and accepted socket, and sends a single fixed request on that
+  connection. It uses neither a proxy nor a redirect. The response must
+  complete successfully with the expected PID. No connection data goes
+  into queue state, log messages or command arguments.
+- A connected client prevents a request. This matters because
+  [Bazel can preempt eligible commands before checking the lock](https://github.com/bazelbuild/bazel/blob/9.0.0/src/main/java/com/google/devtools/build/lib/server/GrpcServerImpl.java#L576-L613).
+  After the initial job exit, XQ retries a busy result once after 250 ms,
+  with the slot held, only if the servers and processes still match.
+  The probe has a shared three-second deadline. A final scan checks that
+  the identities are unchanged and there is no active client.
+- This is a real Bazel `info` command. It can reset the JVM idle timer
+  and replace Bazel's [own command log](https://bazel.build/versions/9.0.0/docs/user-manual#info)
+  when enabled. Use `xq logs JOB` to inspect the submitted command.
+  `xq status` and `xq doctor` do not issue these requests.
 - The supervisor preserves ordinary [Bazel build and test failures](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/java/com/google/devtools/build/lib/util/ExitCode.java)
   (1 and 3) when it can independently verify the server. An interrupted,
   cancelled or timed-out client cannot use this exception. After XQ has

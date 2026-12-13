@@ -273,26 +273,25 @@ wait:
 		h.evidenceErr == nil && leader != nil && result.ExitCode != nil {
 		spec := h.spec
 		spec.ClientExit = &ports.ClientExit{At: exitedAt, Code: *result.ExitCode, RequireIdleServer: signalledMembers}
+		server, probe := h.s.completionProbe(tools)
 		switch {
 		case !signalledMembers && len(escaped) != 0 && *result.ExitCode == 0 && len(tools) == 0 && helpersExited(spec, since, leader, escaped):
 			h.log.note("verified helper exit after successful client exit")
 			escaped = nil
-		case h.s.bazelClient(tools) && (!signalledMembers || *result.ExitCode == 0):
+		case probe != nil && (!signalledMembers || *result.ExitCode == 0):
 			// A warm server still carries the job marker from its first
 			// invocation, even if the new client used it for this build.
 			needsToolCheck = false // Use the built-in verdict for this case.
-			if h.s.bazelFinished(context.Background(), spec, leader, tools, scan, true) {
-				if len(escaped) > 0 {
-					h.log.note("verified idle Bazel server activity after client exit %d: %s", *result.ExitCode, describe(escaped))
-					escaped = nil
-				} else if signalledMembers {
-					h.log.note("verified idle Bazel server after stopping leftover group members")
+			completion := clientCompletion{spec: spec, leader: leader, tools: tools, scan: scan, onExit: true, note: h.log.note}
+			if err := probe(context.Background(), completion); err == nil {
+				escaped = nil
+			} else {
+				h.log.note("%s completion check: %v", server, err)
+				if signalledMembers {
+					unverified(DiagToolUnverified, "the command succeeded, but after group cleanup XQ could not confirm an idle server: %v", err)
+				} else if len(escaped) == 0 {
+					unverified(model.DiagServerUnverified, "could not verify that all %s clients and servers in the builder are idle: %v", server, err)
 				}
-			} else if signalledMembers {
-				unverified(DiagToolUnverified, "the command succeeded, but XQ stopped remaining group members and could not verify an idle Bazel server")
-				h.log.note("%s", diag.Message)
-			} else if len(escaped) == 0 {
-				unverified(model.DiagServerUnverified, "could not verify that all Bazel clients and servers in the builder are idle")
 			}
 		}
 	}

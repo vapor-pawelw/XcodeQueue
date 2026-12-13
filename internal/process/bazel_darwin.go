@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,77 +15,127 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unsafe"
 
-	"xcodequeue/internal/model"
+	"xcodequeue/internal/fileid"
 	"xcodequeue/internal/ports"
+	"xcodequeue/internal/process/bazelrpc"
 )
 
-// A completed Bazel client can leave its server carrying XQ_JOB_ID in a
-// separate session. Verify every such server twice, with a fresh job scan
-// between observations. On a later inspection the server may have exited.
-// Never start a client, read RPC cookies or send a signal.
-func (s *Supervisor) bazelFinished(ctx context.Context, spec ports.ProcessSpec, leader *model.ProcessIdentity, tools []string, scan scanResult, onExit bool) bool {
-	if ctx.Err() != nil || spec.ClientExit == nil || leader == nil || leader.PID <= 1 || leader.GroupID != leader.PID ||
-		len(scan.unknown) != 0 || !s.bazelClient(tools) {
-		return false
+// A completed client can leave a warm Bazel server carrying XQ_JOB_ID
+// in another session. Collect every candidate before touching any of them.
+// Require a completed, nonblocking info request from each original server
+// and repeat the process and server checks before returning the checkout.
+func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
+	spec, leader, scan := c.spec, c.leader, c.scan
+	if spec.ClientExit == nil || leader == nil || leader.PID <= 1 || leader.GroupID != leader.PID ||
+		len(scan.unknown) != 0 {
+		return bazelrpc.ErrIdentity
 	}
-	exited := spec.ClientExit.At
+	exited := startTimeOf(spec.ClientExit.At)
 	since, err := parseStartID(leader.StartID)
-	if err != nil || startTimeOf(exited).before(since) {
-		return false
+	if err != nil || exited.before(since) {
+		return bazelrpc.ErrIdentity
 	}
 	for _, server := range scan.marked {
-		if startTimeOf(exited).before(server.Start) || server.Start.before(since) {
-			return false
+		if exited.before(server.Start) || server.Start.before(since) {
+			return bazelrpc.ErrIdentity
 		}
 	}
-	before, ok := s.idleBazelServers(ctx, spec, scan.marked)
-	if !ok {
-		return false
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	before, err := s.bazelServers(ctx, spec, scan.marked)
+	if err != nil && (!errors.Is(err, bazelrpc.ErrBusy) || len(before) == 0) {
+		return err
 	}
-	// If XQ stopped a member of the client's group, an empty process
-	// scan cannot establish that the work it handed off was completed.
-	// Require a real server that already existed when the client exited.
-	// A later JVM in the checkout cannot vouch for the previous one.
+	code := spec.ClientExit.Code
+	// After stopping a leftover group member, an empty process scan or
+	// replacement JVM cannot vouch for work handed off before client exit.
 	if spec.ClientExit.RequireIdleServer {
-		if spec.ClientExit.Code != 0 || len(before) == 0 {
-			return false
+		if code != 0 || len(before) == 0 {
+			return errors.New("no original Bazel server could confirm completion after group cleanup")
 		}
 		for server := range before {
-			if startTimeOf(exited).before(server.Start) {
-				return false
+			if exited.before(server.Start) {
+				return errors.New("a Bazel server started after client exit")
 			}
 		}
 	}
-	// A client that just exited without any survivors (including batch
-	// mode) needs no exception. When revisiting an existing block, require
-	// a recorded Bazel client or an independently identified server.
-	if len(before) == 0 && onExit {
-		return true
+	if len(before) == 0 {
+		// On the normal exit path batch mode has no daemon to clear.
+		if c.onExit {
+			return ctx.Err()
+		}
+		if !slices.Contains(c.tools, "bazel") && !slices.Contains(c.tools, "bazelisk") {
+			return bazelrpc.ErrIdentity
+		}
 	}
-	if len(before) == 0 && !slices.Contains(tools, "bazel") && !slices.Contains(tools, "bazelisk") {
-		return false
-	}
-	// Bazel reports a build failure with 1 and failed tests with 3. Treat
-	// those as completed work only with direct evidence of a client or
-	// server. A warm invocation can finish between two client samples.
-	// Never infer completion from an interruption (8) or another code.
-	code := spec.ClientExit.Code
+	// 1 and 3 are completed build and test failures. An interruption (8)
+	// or unknown result never authorizes a request.
 	if code != 0 && code != 1 && code != 3 {
-		return false
+		return errors.New("Bazel client completion is uncertain")
 	}
-	select {
-	case <-ctx.Done():
-		return false
-	case <-time.After(75 * time.Millisecond):
+	// A client may still be closing its connection. Retry a busy verdict
+	// once, never a changed identity or an invalid reply. A retry requires
+	// exactly the original survivors and server records, even for warm JVMs.
+	rescan := func() error {
+		again, err := scanJob(spec, since, leader)
+		if err != nil || len(again.unknown) != 0 || !slices.Equal(again.marked, scan.marked) {
+			return errors.New("the job processes changed during the Bazel check")
+		}
+		after, err := s.bazelServers(ctx, spec, again.marked)
+		if err != nil {
+			return err
+		}
+		if !maps.Equal(before, after) {
+			return errors.New("the Bazel servers changed during verification")
+		}
+		return nil
 	}
-	again, err := scanJob(spec, since, leader)
-	if err != nil || len(again.unknown) != 0 || !slices.Equal(again.marked, scan.marked) {
-		return false
+	if err == nil {
+		err = probeBazelServers(ctx, before)
 	}
-	after, ok := s.idleBazelServers(ctx, spec, again.marked)
-	return ok && maps.Equal(before, after) && ctx.Err() == nil
+	if c.onExit && errors.Is(err, bazelrpc.ErrBusy) {
+		if c.note != nil {
+			c.note("Bazel is busy, checking the same server again in %s", helperExitGrace)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(helperExitGrace):
+		}
+		if err := rescan(); err != nil {
+			return err
+		}
+		err = probeBazelServers(ctx, before)
+	}
+	if err != nil {
+		return err
+	}
+	if err := rescan(); err != nil {
+		return err
+	}
+	for proc, server := range before {
+		if _, err := bazelSockets(proc, server.Address(), netip.AddrPort{}); err != nil {
+			return err
+		}
+	}
+	if ctx.Err() == nil && c.note != nil && len(before) > 0 {
+		c.note("verified idle Bazel server activity via the command lock")
+	}
+	return ctx.Err()
+}
+
+func probeBazelServers(ctx context.Context, servers map[procInfo]bazelrpc.Server) error {
+	for proc, server := range servers {
+		conn, err := connectBazel(ctx, proc, server.Address())
+		if err != nil {
+			return err
+		}
+		if err := server.Check(ctx, conn); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 func bazelBuilderRoot(spec ports.ProcessSpec) string {
@@ -96,34 +147,50 @@ func bazelBuilderRoot(spec ports.ProcessSpec) string {
 	if err != nil || !filepath.IsAbs(root) || root == "/" {
 		return ""
 	}
+	if spec.BuilderIdentity.Inode != 0 {
+		info, err := os.Stat(root)
+		if err != nil {
+			return ""
+		}
+		if id, err := fileid.Of(info); err != nil || id != spec.BuilderIdentity {
+			return ""
+		}
+	}
 	return root
 }
 
 // A workspace can have several output bases. A warm JVM from a previous
 // invocation won't carry this job's marker. Check every marked survivor,
 // plus each client or JVM in this checkout, against its own server record.
-func (s *Supervisor) idleBazelServers(ctx context.Context, spec ports.ProcessSpec, marked []procInfo) (map[procInfo]uint64, bool) {
+func (s *Supervisor) bazelServers(ctx context.Context, spec ports.ProcessSpec, marked []procInfo) (map[procInfo]bazelrpc.Server, error) {
 	root := bazelBuilderRoot(spec)
-	if root == "" {
-		return nil, false
+	if ctx.Err() != nil || root == "" {
+		return nil, bazelrpc.ErrIdentity
 	}
-	idle := make(map[procInfo]uint64)
-	for _, p := range marked {
+	servers := make(map[procInfo]bazelrpc.Server)
+	add := func(p procInfo) error {
 		if ctx.Err() != nil {
-			return nil, false
+			return ctx.Err()
 		}
-		thread := bazelIdleThread(spec, p)
-		if thread == 0 {
-			return nil, false
+		server, ok := bazelServer(spec, p)
+		if !ok {
+			return bazelrpc.ErrIdentity
 		}
-		idle[p] = thread
+		servers[p] = server
+		return nil
+	}
+	for _, p := range marked {
+		if err := add(p); err != nil {
+			return nil, err
+		}
 	}
 	procs, err := listUser(os.Geteuid())
 	if err != nil {
-		return nil, false
+		return nil, bazelrpc.ErrIdentity
 	}
+	busy := false
 	for _, p := range procs {
-		if p.Zombie || idle[p] != 0 {
+		if _, found := servers[p]; p.Zombie || found {
 			continue
 		}
 		if _, client := s.daemonTool(p.Comm); !client && p.Comm != "java" {
@@ -134,129 +201,133 @@ func (s *Supervisor) idleBazelServers(ctx context.Context, spec ports.ProcessSpe
 			continue
 		}
 		if err != nil || ctx.Err() != nil {
-			return nil, false
+			return nil, bazelrpc.ErrIdentity
 		}
 		if cwd == root || strings.HasPrefix(cwd, root+"/") {
-			thread := bazelIdleThread(spec, p)
-			if thread == 0 {
-				return nil, false
+			if p.Comm != "java" {
+				busy = true
+				continue
 			}
-			idle[p] = thread
+			if err := add(p); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return idle, true
+	if busy {
+		return servers, bazelrpc.ErrBusy
+	}
+	return servers, nil
 }
 
-func bazelIdleThread(spec ports.ProcessSpec, p procInfo) uint64 {
+func bazelServer(spec ports.ProcessSpec, p procInfo) (bazelrpc.Server, bool) {
 	if p.Comm != "java" || p.PPID != 1 || p.PGID != p.PID || p.Zombie || p.Exiting {
-		return 0
+		return bazelrpc.Server{}, false
 	}
 	sid, err := processSession(p.PID)
 	if err != nil || sid != p.PID {
-		return 0
+		return bazelrpc.Server{}, false
 	}
 	size, err := argMax()
 	if err != nil || size <= 0 {
-		return 0
+		return bazelrpc.Server{}, false
 	}
 	buf := make([]byte, size)
 	data, argc, err := execStrings(p.PID, buf)
 	if err != nil || argc < 1 {
-		return 0
+		return bazelrpc.Server{}, false
 	}
 	var argv []string
 	for range argc {
 		arg, rest, ok := bytes.Cut(data, []byte{0})
 		if !ok {
-			return 0
+			return bazelrpc.Server{}, false
 		}
 		argv = append(argv, string(arg))
 		data = rest
 	}
 	executable, _, _ := bytes.Cut(buf[4:], []byte{0})
 	cwd, err := processCwd(p.PID)
-	if err != nil || !matchBazelServer(spec, p.PID, string(executable), cwd, argv) {
-		return 0
+	if err != nil {
+		return bazelrpc.Server{}, false
 	}
-	thread := idleTaskThread(p.PID)
-	if now, err := readProc(p.PID); err != nil || now != p {
-		return 0
+	dir, ok := bazelServerDirectory(spec, p.PID, string(executable), cwd, argv)
+	if !ok {
+		return bazelrpc.Server{}, false
 	}
-	return thread
+	server, err := readBazelServerInfo(dir, p.PID)
+	if now, readErr := readProc(p.PID); err != nil || readErr != nil || now != p {
+		return bazelrpc.Server{}, false
+	}
+	return server, true
 }
 
-// matchBazelServer only accepts the embedded JVM of the installation linked
+// bazelServerDirectory only accepts the embedded JVM of the installation linked
 // from this output base. Match the kernel's full argv to Bazel's own server
 // record. A name, parent, idle flag or stale PID file alone proves nothing.
-func matchBazelServer(spec ports.ProcessSpec, pid int, executable, cwd string, argv []string) bool {
+func bazelServerDirectory(spec ports.ProcessSpec, pid int, executable, cwd string, argv []string) (string, bool) {
 	jar := slices.Index(argv, "-jar")
 	if pid <= 1 || jar < 1 || jar+1 >= len(argv) {
-		return false
+		return "", false
 	}
 	paths := make(map[string]string, 3)
-	var idle, product bool
+	var product bool
 	for _, arg := range argv[jar+2:] {
 		key, value, _ := strings.Cut(arg, "=")
 		switch key {
 		case "--output_base", "--workspace_directory", "--install_base":
 			if paths[key] != "" || !filepath.IsAbs(value) || filepath.Clean(value) != value || value == "/" {
-				return false
+				return "", false
 			}
 			paths[key] = value
-		case "--idle_server_tasks":
-			if idle || arg != key {
-				return false
-			}
-			idle = true
-		case "--noidle_server_tasks", "--batch", "-jar":
-			return false
+		case "--batch", "-jar":
+			return "", false
 		case "--product_name":
 			if product || value != "Bazel" {
-				return false
+				return "", false
 			}
 			product = true
 		}
 	}
 	workspace, output, install := paths["--workspace_directory"], paths["--output_base"], paths["--install_base"]
-	if !idle || !product || len(paths) != 3 || argv[0] != "bazel("+filepath.Base(workspace)+")" ||
+	if !product || len(paths) != 3 || argv[0] != "bazel("+filepath.Base(workspace)+")" ||
 		argv[jar+1] != filepath.Join(install, "A-server.jar") {
-		return false
+		return "", false
 	}
 	if info, err := os.Lstat(argv[jar+1]); err != nil || !info.Mode().IsRegular() {
-		return false
+		return "", false
 	}
 	root := bazelBuilderRoot(spec)
 	if root == "" {
-		return false
+		return "", false
 	}
 	ws, err := filepath.EvalSymlinks(workspace)
 	if err != nil || ws != cwd || (ws != root && !strings.HasPrefix(ws, root+"/")) {
-		return false
+		return "", false
 	}
 	// Darwin can report the exec path with its original /var spelling
 	// while the installation resolves through /private/var.
 	if !filepath.IsAbs(executable) {
-		return false
+		return "", false
 	}
 	java, err := filepath.EvalSymlinks(filepath.Join(install, "embedded_tools/jdk/bin/java"))
 	runningJava, runningJavaErr := filepath.EvalSymlinks(executable)
 	if err != nil || runningJavaErr != nil || java != runningJava {
-		return false
+		return "", false
 	}
 	base, err := filepath.EvalSymlinks(install)
 	if err != nil {
-		return false
+		return "", false
 	}
 	link, err := filepath.EvalSymlinks(filepath.Join(output, "install"))
 	if err != nil || link != base {
-		return false
+		return "", false
 	}
 	dir := filepath.Join(output, "server")
 	server, err := os.Lstat(dir)
 	if err != nil || !server.IsDir() {
-		return false
+		return "", false
 	}
-	return serverRecordMatches(dir, "server.pid.txt", strconv.Itoa(pid)) &&
+	return dir, serverRecordMatches(dir, "server.pid.txt", strconv.Itoa(pid)) &&
 		serverRecordMatches(dir, "cmdline", strings.Join(argv, "\x00"))
 }
 
@@ -275,44 +346,44 @@ func serverRecordMatches(dir, name, want string) bool {
 	return err == nil && string(buf) == want
 }
 
-// From Darwin's sys/proc_info.h. PROC_PIDLISTTHREADS returns pthread
-// identifiers, paired with PROC_PIDTHREADINFO (not PIDTHREADID64INFO).
-const (
-	procPIDThreadInfo  = 5
-	procPIDListThreads = 6
-	threadInfoSize     = 112
-	threadNameOffset   = 48
-)
-
-func pidInfo(pid, flavor int, arg uint64, buf []byte) int {
-	n, _, errno := syscall.Syscall6(syscall.SYS_PROC_INFO, procInfoCallPIDInfo,
-		uintptr(pid), uintptr(flavor), uintptr(arg), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	if errno != 0 || n > uintptr(len(buf)) {
-		return 0
+// Use the atomic ServerInfo published for local Bazel clients. The
+// record never leaves memory. Only the authenticated response from the
+// socket owned by this exact JVM may satisfy its check.
+func readBazelServerInfo(dir string, pid int) (bazelrpc.Server, error) {
+	d, err := os.OpenRoot(dir)
+	if err != nil {
+		return bazelrpc.Server{}, bazelrpc.ErrIdentity
 	}
-	return int(n)
-}
-
-// Bazel's CommandManager creates IdleTaskManager only with no commands in
-// flight. It shuts the executor down and awaits its termination before
-// registering the next command. The client's output-base lock, in contrast,
-// is released as soon as the RPC starts. A missing idle thread is inconclusive.
-func idleTaskThread(pid int) uint64 {
-	var ids [4096]uint64
-	buf := unsafe.Slice((*byte)(unsafe.Pointer(&ids[0])), len(ids)*8)
-	n := pidInfo(pid, procPIDListThreads, 0, buf)
-	if n == 0 || n == len(buf) || n%8 != 0 {
-		return 0
+	defer d.Close()
+	info, err := d.Stat(".")
+	if err != nil || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0077 != 0 {
+		return bazelrpc.Server{}, bazelrpc.ErrIdentity
 	}
-	for _, tid := range ids[:n/8] {
-		var info [threadInfoSize]byte
-		if pidInfo(pid, procPIDThreadInfo, tid, info[:]) != len(info) {
-			continue // Threads may exit between enumeration and lookup.
-		}
-		name, _, _ := bytes.Cut(info[threadNameOffset:], []byte{0})
-		if string(name) == "Java: idle-server-tasks-0" {
-			return tid
-		}
+	const name = "server_info.rawproto"
+	entry, err := d.Lstat(name)
+	if err != nil || !entry.Mode().IsRegular() {
+		return bazelrpc.Server{}, bazelrpc.ErrIdentity
 	}
-	return 0
+	f, err := d.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil || !os.SameFile(stat, entry) || stat.Size() <= 0 || stat.Size() > 4096 ||
+		stat.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || stat.Mode().Perm()&0022 != 0 {
+		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+	}
+	data := make([]byte, stat.Size())
+	if _, err := f.ReadAt(data, 0); err != nil {
+		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+	}
+	if latest, err := d.Lstat(name); err != nil || !os.SameFile(latest, entry) {
+		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+	}
+	current, err := os.Lstat(dir)
+	if err != nil || !os.SameFile(info, current) {
+		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+	}
+	return bazelrpc.Parse(data, pid)
 }

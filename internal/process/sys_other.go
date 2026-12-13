@@ -6,9 +6,6 @@ import (
 	"context"
 	"os"
 	"time"
-
-	"xcodequeue/internal/model"
-	"xcodequeue/internal/ports"
 )
 
 const platformSupported = false
@@ -26,6 +23,6 @@ func processSession(int) (int, error)          { return 0, errUnsupported }
 
 func fileBirth(info os.FileInfo) time.Time { return info.ModTime() }
 
-func (*Supervisor) bazelFinished(context.Context, ports.ProcessSpec, *model.ProcessIdentity, []string, scanResult, bool) bool {
-	return false
+func (*Supervisor) checkBazel(context.Context, clientCompletion) error {
+	return errUnsupported
 }

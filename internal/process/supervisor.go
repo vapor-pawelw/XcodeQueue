@@ -155,6 +155,9 @@ func (s *Supervisor) Start(ctx context.Context, spec ports.ProcessSpec) (ports.L
 	}
 	cmd.Dir = spec.Directory
 	cmd.Env = buildEnv(s.opts.Environ, s.opts.ExtraEnvNames, spec.Log.JobID)
+	if spec.BazelOutputBase != "" {
+		cmd.Env = append(cmd.Env, "XQ_BAZEL_OUTPUT_BASE="+spec.BazelOutputBase)
+	}
 	if spec.BuilderSlot != "" {
 		cmd.Env = append(cmd.Env,
 			"XQ_BUILDER_SLOT="+spec.BuilderSlot,
@@ -304,11 +307,17 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 		tools = addTool(tools, tool)
 	}
 	scan, err := scanJob(spec, since, identity)
-	switch {
-	case err != nil:
+	if err != nil {
 		return model.ActivityUnverified, err
-	case spec.ClientExit != nil && s.bazelFinished(ctx, spec, identity, tools, scan, false):
-		return model.ActivityStopped, nil
+	}
+	var probeErr error
+	if _, probe := s.completionProbe(tools); probe != nil && spec.ClientExit != nil && len(scan.unknown) == 0 {
+		probeErr = probe(ctx, clientCompletion{spec: spec, leader: identity, tools: tools, scan: scan})
+		if probeErr == nil {
+			return model.ActivityStopped, nil
+		}
+	}
+	switch {
 	case len(scan.marked) > 0:
 		// Independently observed activity; no tool verdict can clear it.
 		return s.recordLiveTools(spec.Log, tools, scan.marked)
@@ -317,7 +326,9 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 			return model.ActivityUnverified, err
 		}
 		return model.ActivityUnverified, fmt.Errorf("processes that may belong to the job are running: %s", scan.describeUnknown())
-	case spec.ClientExit != nil && spec.ClientExit.RequireIdleServer && (len(tools) == 0 || s.bazelClient(tools)):
+	case probeErr != nil:
+		return model.ActivityUnverified, fmt.Errorf("%w: %w", ErrToolActivityUnverified, probeErr)
+	case spec.ClientExit != nil && spec.ClientExit.RequireIdleServer && len(tools) == 0:
 		// A lost evidence file must not turn a refused tool check into a
 		// generic success just because no job-marked process is left.
 		return model.ActivityUnverified, fmt.Errorf("%w: could not confirm a matching idle Bazel server after group cleanup", ErrToolActivityUnverified)
@@ -329,22 +340,6 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 		return activity, err
 	}
 	return activity, fmt.Errorf("%s: %w", detail, ErrToolActivityUnverified)
-}
-
-// Only known clients can use the built-in server probe. Custom tools and
-// checks retain the ordinary, stricter supervision contract.
-func (s *Supervisor) bazelClient(tools []string) bool {
-	if len(tools) == 0 || len(s.opts.ToolChecks) != 0 {
-		return false
-	}
-	for _, tool := range tools {
-		switch tool {
-		case "bazel", "bazelisk", "steve":
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 func (s *Supervisor) recordLiveTools(loc ports.LogLocation, tools []string, members []procInfo) (model.ProcessActivity, error) {
@@ -388,6 +383,9 @@ func (s *Supervisor) verifyTools(ctx context.Context, tools []string, spec ports
 			}
 		}
 		if !relevant {
+			if server, probe := s.completionProbe(tools); probe != nil {
+				return model.ActivityUnverified, server + " server verification requires a completed client", nil
+			}
 			return model.ActivityUnverified, fmt.Sprintf("%s: no tool check is configured", tool), nil
 		}
 	}

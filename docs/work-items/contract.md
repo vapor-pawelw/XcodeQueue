@@ -116,6 +116,10 @@ working directory from the client event.
   exposes status and specific controls. Capture logs in private bounded files, avoid
   recording credentials or the environment in state, and document that child output
   can itself contain sensitive data. Preserve existing Bazel settings.
+  The worker supplies `XQ_BAZEL_OUTPUT_BASE` as an optional stable path
+  for wrappers. A single builder and the first pool slot share this path.
+  The [completed-client check](../validation/target-mac.md#what-xq-can-verify)
+  uses the existing local server and never launches a replacement.
 - The CLI selects the repository from its current working directory. `xq logs`
   writes its initial bounded tail and any subsequent live output to stdout. Command refusals exit nonzero
   with an actionable diagnostic on stderr. GUI controls use the exit status to

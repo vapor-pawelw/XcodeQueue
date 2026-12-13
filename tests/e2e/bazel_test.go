@@ -15,7 +15,8 @@ import (
 
 // Use an absolute path to a local Bazel binary (no Bazelisk downloads).
 // All servers, caches, Git repositories and gates belong to the fixture.
-func TestBazelIdleServer(t *testing.T) {
+func localBazel(t *testing.T) string {
+	t.Helper()
 	bazel := os.Getenv("XQ_TEST_BAZEL")
 	if bazel == "" {
 		t.Skip("set XQ_TEST_BAZEL to a local macOS Bazel executable")
@@ -23,7 +24,28 @@ func TestBazelIdleServer(t *testing.T) {
 	if !filepath.IsAbs(bazel) {
 		t.Fatal("XQ_TEST_BAZEL must be absolute")
 	}
-	for _, mode := range []string{"direct", "steve", "recheck", "expired", "failed", "cancelled", "upgrade", "replacement"} {
+	return bazel
+}
+
+func installBazelWorkspace(f *fixture, script string) {
+	t := f.t
+	t.Helper()
+	steve := filepath.Join(f.repo, "app", "steve")
+	writeFile(t, steve, script)
+	if err := os.Chmod(steve, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(f.repo, "MODULE.bazel"), "module(name=\"fixture\")\n")
+	writeFile(t, filepath.Join(f.repo, "WORKSPACE"), "workspace(name=\"fixture\")\n")
+	writeFile(t, filepath.Join(f.repo, "BUILD.bazel"), "")
+	f.git(f.repo, "add", "-A")
+	f.git(f.repo, "commit", "-qm", "fixture workspace")
+	f.git(f.task, "merge", "--ff-only", "main")
+}
+
+func TestBazelIdleServer(t *testing.T) {
+	bazel := localBazel(t)
+	for _, mode := range []string{"direct", "steve", "recheck", "no-idle-tasks", "expired", "failed", "cancelled", "upgrade", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)
 			current := f.xq
@@ -33,8 +55,7 @@ func TestBazelIdleServer(t *testing.T) {
 			}
 			// The wrapper waits for real Bazel. A second surviving process
 			// forces the normal blocked path in the recovery test.
-			steve := filepath.Join(f.repo, "app", "steve")
-			writeFile(t, steve, `#!/bin/sh
+			installBazelWorkspace(f, `#!/bin/sh
 set -eu
 [ "$1" = focus ]
 helper=$2
@@ -43,7 +64,7 @@ mode=$4
 shift 4
 "$@"
 case "$mode" in
-    recheck) "$helper" "escape=$gate" ;;
+    recheck|expired) "$helper" "escape=$gate" ;;
     cancelled|warm) exec "$helper" "touch=$gate.pid" "await=$gate" ;;
     leftover|busy-leftover|upgrade|replacement)
         "$helper" "onsignal=$gate.stopped" "touch=$gate.pid" "sleep=30s" &
@@ -54,15 +75,6 @@ case "$mode" in
 esac
 echo 'generated workspace'
 `)
-			if err := os.Chmod(steve, 0755); err != nil {
-				t.Fatal(err)
-			}
-			writeFile(t, filepath.Join(f.repo, "MODULE.bazel"), "module(name=\"fixture\")\n")
-			writeFile(t, filepath.Join(f.repo, "WORKSPACE"), "workspace(name=\"fixture\")\n")
-			writeFile(t, filepath.Join(f.repo, "BUILD.bazel"), "")
-			f.git(f.repo, "add", "-A")
-			f.git(f.repo, "commit", "-qm", "fixture workspace")
-			f.git(f.task, "merge", "--ff-only", "main")
 			if mode == "recheck" {
 				f.initPool()
 			} else {
@@ -72,10 +84,15 @@ echo 'generated workspace'
 			commit := f.commit(f.task, "app/VERSION", "focus\n", "focus")
 			base := f.path("output-base")
 			args := []string{"--ignore_all_rc_files", "--output_user_root=" + f.path("cache"), "--output_base=" + base}
-			if mode == "expired" {
-				// Without the idle executor there is no positive live signal.
+			switch mode {
+			case "expired":
+				// An unrelated survivor keeps the block until the server expires.
 				args = append(args, "--max_idle_secs=5", "--noidle_server_tasks")
-			} else {
+			case "no-idle-tasks":
+				// There is no idle executor to observe. A fresh client with
+				// default startup flags would replace this server.
+				args = append(args, "--max_idle_secs=60", "--noidle_server_tasks", "--host_jvm_args=-Dxq.fixture=custom")
+			default:
 				args = append(args, "--max_idle_secs=60")
 			}
 			pidFile := filepath.Join(base, "server", "server.pid.txt")
@@ -92,7 +109,7 @@ echo 'generated workspace'
 			argv := append([]string{bazel}, args...)
 			argv = append(argv, "info", "--nofetch", "workspace")
 			var release string
-			if mode == "recheck" || mode == "cancelled" || upgrade {
+			if mode == "recheck" || mode == "expired" || mode == "cancelled" || upgrade {
 				release = f.releasePath("extra")
 			}
 			if mode != "direct" {
@@ -181,6 +198,7 @@ echo 'generated workspace'
 				if !alive(server) || f.jobRef(id) != commit {
 					t.Fatal("unverified server was killed or its pin was lost")
 				}
+				f.release(release)
 				f.eventually("server's own idle timeout", func() (bool, string) { return !alive(server), "Bazel still live" })
 				f.ok(f.task, recheck...)
 			case "recheck":
@@ -193,6 +211,20 @@ echo 'generated workspace'
 				f.refuse(f.repo, recheck...)
 				f.release(release)
 				f.eventually("helper stopped", func() (bool, string) { return !alive(child), "helper still alive" })
+
+				// Command-line and PID records still agree, but a missing
+				// command endpoint must prevent clearance of the live server.
+				info := filepath.Join(base, "server", "server_info.rawproto")
+				if err := os.Rename(info, info+".away"); err != nil {
+					t.Fatal(err)
+				}
+				f.refuse(f.task, recheck...)
+				if err := os.Rename(info+".away", info); err != nil {
+					t.Fatal(err)
+				}
+				if !alive(server) || f.jobRef(id) != commit || f.job(id).RecheckToken != job.RecheckToken {
+					t.Fatal("an incomplete server record cleared a live JVM or lost the recovery evidence")
+				}
 
 				// Run an independent command on the exact same server. It is
 				// deliberately outside the submitted process group and has no
@@ -233,7 +265,8 @@ echo 'generated workspace'
 			}
 			next, _ := f.submit(subdir, nil, append([]string{bazel}, append(args, "info", "--nofetch", "server_pid")...))
 			f.waitDone(next)
-			if text := f.ok(f.task, "logs", next).stdout; !strings.Contains(text, fmt.Sprint(server)) || pidFrom(t, pidFile) != server || !alive(server) {
+			if text := f.ok(f.task, "logs", next).stdout; !strings.Contains(text, fmt.Sprint(server)) ||
+				!strings.Contains(text, "verified idle Bazel server") || pidFrom(t, pidFile) != server || !alive(server) {
 				t.Fatalf("expected warm server %d, got %q", server, text)
 			}
 			f.waitRefReleased(next)
@@ -284,6 +317,25 @@ echo 'generated workspace'
 // and permanently block the next job.
 func (f *fixture) checkWarmBazelHelpers(bazel string, args, argv []string, server int, commit string, before checkout) {
 	f.t.Helper()
+	// Complete an independent command during the single automatic retry.
+	// The original worker must keep ownership until the same JVM answers.
+	retry := f.releasePath("transient")
+	argv[3], argv[4] = retry, "warm"
+	ref, _ := f.submit(filepath.Join(f.task, "app"), nil, argv)
+	f.awaitFile(retry + ".pid")
+	log := filepath.Join(f.stateDir, "logs", f.storedJobID(ref)+".log")
+	f.holdBazelCommand(bazel, args, func() {
+		f.release(retry)
+		f.eventually("observed busy Bazel client", func() (bool, string) {
+			text := readFile(f.t, log)
+			return strings.Contains(text, "[xq] Bazel is busy"), text
+		})
+	})
+	if job, r := f.waitDone(ref); job.Outcome != "succeeded" || job.Diagnostic != nil ||
+		!alive(server) || strings.Count(readFile(f.t, log), "[xq] Bazel is busy") != 1 {
+		f.t.Fatalf("transient client was not resolved on the same JVM: %s\n%s", r, readFile(f.t, log))
+	}
+	f.waitRefReleased(ref)
 	for _, kind := range []string{"leftover", "busy-leftover"} {
 		gate := f.releasePath(kind)
 		argv[3], argv[4] = gate, kind
@@ -382,4 +434,86 @@ func (f *fixture) holdBazelCommand(bin string, args []string, check func()) {
 		return r.code == 9 && strings.Contains(r.stderr, want), r.String()
 	})
 	check()
+}
+
+// A wrapper which normally overrides --output_base can keep a warm JVM per
+// slot even across a single-builder upgrade. No Bazel startup flags or working
+// directory are supplied by the supervisor during the actual verification.
+func TestBazelBuilderPool(t *testing.T) {
+	bazel := localBazel(t)
+	f := newFixture(t)
+	f.env = append(f.env, "XQ_BAZEL_OUTPUT_BASE="+f.path("inherited"))
+	installBazelWorkspace(f, `#!/bin/sh
+set -eu
+[ "$1" = focus ]
+exe=$2
+result=$3
+helper=$4
+gate=$5
+shift 5
+pid=$("$exe" "$@" --output_base="$XQ_BAZEL_OUTPUT_BASE" info --nofetch server_pid)
+printf '%s\n%s\n' "$XQ_BAZEL_OUTPUT_BASE" "$pid" > "$result.tmp"
+mv "$result.tmp" "$result"
+if [ -n "$gate" ]; then exec "$helper" "await=$gate"; fi
+`)
+	f.initQueue(f.repo)
+	opts := []string{"--ignore_all_rc_files", "--output_user_root=" + f.path("cache"), "--max_idle_secs=60", "--noidle_server_tasks", "--host_jvm_args=-Dxq.fixture=slots"}
+	submit := func(result, gate string, flags ...string) string {
+		id, _ := f.submit(filepath.Join(f.task, "app"), flags,
+			append([]string{"./steve", "focus", bazel, f.path(result), fixtureBinary, gate}, opts...))
+		return id
+	}
+	base := func(slot string) string { return filepath.Join(f.stateDir, "bazel", slot) }
+	pidFile := func(slot string) string { return filepath.Join(base(slot), "server", "server.pid.txt") }
+	stop := func(slot, builder string) {
+		t.Cleanup(func() {
+			if exists(pidFile(slot)) {
+				if r := f.runBinary(builder, nil, bazel, append(opts, "--output_base="+base(slot), "shutdown")...); r.code != 0 {
+					t.Errorf("shutdown fixture server: %s", r)
+				}
+			}
+		})
+	}
+	check := func(id string) {
+		job, r := f.waitDone(id)
+		if job.Outcome != "succeeded" || job.Diagnostic != nil || job.RecheckToken != "" {
+			t.Fatalf("slot did not return to idle: %s\n%s", r, f.ok(f.task, "logs", id).stdout)
+		}
+		f.waitRefReleased(id)
+	}
+	server := func(slot, result string) int {
+		pid := pidFrom(t, pidFile(slot))
+		if !alive(pid) || readFile(t, f.path(result)) != fmt.Sprintf("%s\n%d\n", base(slot), pid) {
+			t.Fatalf("expected live Bazel server %d on %s for %s", pid, slot, result)
+		}
+		return pid
+	}
+	stop("slot-1", f.builder)
+	check(submit("first", ""))
+	first := server("slot-1", "first")
+	f.waitWorkerExit()
+	f.ok(f.repo, "pause")
+	f.initPool("--if-paused-single")
+	stop("slot-2", f.poolStatus().Builders[1].Path)
+	gate := f.releasePath("slots")
+	t.Cleanup(func() { f.release(gate) })
+	a, b := submit("a", gate, "--isolated"), submit("b", gate, "--isolated")
+	f.ok(f.repo, "resume")
+	f.awaitFile(f.path("a"))
+	f.awaitFile(f.path("b"))
+	if len(f.poolStatus().ActiveJobIDs) != 2 || server("slot-1", "a") != first || server("slot-2", "b") == first {
+		t.Fatal("expected overlap, an unchanged primary JVM and a distinct secondary JVM")
+	}
+	f.release(gate)
+	check(a)
+	check(b)
+	f.ok(f.repo, "pause")
+	if !f.poolStatus().ReadyToEdit || exists(f.path("inherited")) {
+		t.Fatal("pool is still blocked or used the inherited output base")
+	}
+	if preview := f.ok(f.repo, "clean", "--json"); strings.Contains(preview.stdout, base("slot-1")) || strings.Contains(preview.stdout, base("slot-2")) {
+		t.Fatal("slot caches appeared in the cleanup inventory")
+	}
+	server("slot-1", "a")
+	server("slot-2", "b")
 }

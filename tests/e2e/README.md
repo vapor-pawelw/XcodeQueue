@@ -41,6 +41,11 @@ updated CLI can recheck the original block on the same idle JVM. Archives
 and shallow clones skip checks for missing revisions. Use
 [`scripts/check.sh`](../../scripts/check.sh) to include the macOS and adapter suites.
 
+Run `-run '^TestBazel(IdleServer|BuilderPool)$'` with `XQ_TEST_BAZEL` to
+include both server fixtures. They exercise the command lock, missing
+server metadata, a transient client, multiple output bases and an upgrade
+from one builder to two. Only the disposable fixtures ask Bazel to shut down.
+
 ## Isolation
 
 `TestMain` builds `xq` and `fixtureprog` into a temporary directory. Each

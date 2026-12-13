@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"xcodequeue/internal/fileid"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 )
@@ -48,6 +49,10 @@ func TestBazelServerIdentity(t *testing.T) {
 	pidFile := filepath.Join(dir, "server.pid.txt")
 	cmdline := filepath.Join(dir, "cmdline")
 	write(pidFile, "222")
+	matchBazelServer := func(spec ports.ProcessSpec, pid int, executable, cwd string, argv []string) bool {
+		got, ok := bazelServerDirectory(spec, pid, executable, cwd, argv)
+		return ok && got == dir
+	}
 	match := func(argv []string) bool {
 		write(cmdline, strings.Join(argv, "\x00"))
 		return matchBazelServer(spec, 222, java, ws, argv)
@@ -91,12 +96,30 @@ func TestBazelServerIdentity(t *testing.T) {
 		matchBazelServer(spec, 222, "/other/java", ws, args) {
 		t.Fatal("accepted inconsistent server, working directory or JVM")
 	}
+	info, err := os.Stat(builder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.BuilderIdentity, err = fileid.Of(info)
+	if err != nil || !match(args) {
+		t.Fatalf("registered builder rejected: %v", err)
+	}
+	replaced := spec
+	replaced.BuilderIdentity.Inode++
+	if matchBazelServer(replaced, 222, java, ws, args) {
+		t.Fatal("accepted a different checkout at the same path")
+	}
 	other := ports.ProcessSpec{BuilderRoot: builder + "-other"}
 	if matchBazelServer(other, 222, java, ws, args) {
 		t.Fatal("wrong checkout was accepted")
 	}
+	noIdle := slices.Clone(args)
+	noIdle[3] = "--noidle_server_tasks"
+	if !match(noIdle) || !match(slices.Delete(slices.Clone(args), 3, 4)) {
+		t.Error("identifying the server should not require idle tasks")
+	}
 	for i, replacement := range map[int]string{
-		0: "bazel(other)", 1: "-cp", 2: "/other/A-server.jar", 3: "--noidle_server_tasks",
+		0: "bazel(other)", 1: "-cp", 2: "/other/A-server.jar",
 		5: "--output_base=relative", 6: "--workspace_directory=/", 7: "--install_base=/unknown",
 		8: "--product_name=other",
 	} {
@@ -106,7 +129,7 @@ func TestBazelServerIdentity(t *testing.T) {
 			t.Errorf("accepted mismatched startup argument %s", replacement)
 		}
 	}
-	for _, extra := range []string{"--batch", "--idle_server_tasks", "--noidle_server_tasks", args[5], args[6], args[7], args[8]} {
+	for _, extra := range []string{"--batch", args[5], args[6], args[7], args[8]} {
 		if match(append(slices.Clone(args), extra)) {
 			t.Errorf("accepted duplicate or conflicting startup argument %s", extra)
 		}
@@ -131,35 +154,43 @@ func TestBazelRecheckRequiresPositiveEvidence(t *testing.T) {
 	t0 := time.Now()
 	leader := &model.ProcessIdentity{PID: 20, GroupID: 20, StartID: startTimeOf(t0).String()}
 	spec := ports.ProcessSpec{BuilderRoot: t.TempDir()}
+	_, verify := s.completionProbe([]string{"bazel"})
+	if verify == nil {
+		t.Fatal("no Bazel completion probe")
+	}
+	c := clientCompletion{leader: leader, tools: []string{"bazel"}, spec: spec}
 	// Even an empty scan and an observed daemon tool do not establish that
 	// a cancelled or interrupted job completed its work.
-	if s.bazelFinished(t.Context(), spec, leader, []string{"bazel"}, scanResult{}, false) {
+	if verify(t.Context(), c) == nil {
 		t.Fatal("cleared without a successful exit")
 	}
-	spec.ClientExit = &ports.ClientExit{At: t0}
+	c.spec.ClientExit = &ports.ClientExit{At: t0}
 	for _, code := range []int{2, 8, 130, 143} {
-		spec.ClientExit.Code = code
-		if s.bazelFinished(t.Context(), spec, leader, []string{"bazel"}, scanResult{}, false) {
+		c.spec.ClientExit.Code = code
+		if verify(t.Context(), c) == nil {
 			t.Errorf("cleared unsuccessful or interrupted exit %d", code)
 		}
 	}
-	spec.ClientExit.Code = 0
+	c.spec.ClientExit.Code = 0
 	for _, tools := range [][]string{nil, {"steve"}, {"other"}, {"bazel", "other"}} {
-		if s.bazelFinished(t.Context(), spec, leader, tools, scanResult{}, false) {
+		c.tools = tools
+		if _, check := s.completionProbe(tools); check != nil && check(t.Context(), c) == nil {
 			t.Fatalf("cleared without direct Bazel evidence: %q", tools)
 		}
 	}
+	c.tools = []string{"bazel"}
 	for _, scan := range []scanResult{
 		{unknown: []procInfo{{}}},
 		{marked: []procInfo{{}, {}}},
 		{marked: []procInfo{{Comm: "java", Start: startTimeOf(t0.Add(time.Second))}}},
 	} {
-		if s.bazelFinished(t.Context(), spec, leader, []string{"bazel"}, scan, false) {
+		c.scan = scan
+		if verify(t.Context(), c) == nil {
 			t.Fatalf("cleared ambiguous evidence: %+v", scan)
 		}
 	}
 	custom := New(Options{ToolChecks: []ToolCheck{&fakeCheck{tool: "bazel", activity: model.ActivityLive}}})
-	if custom.bazelFinished(t.Context(), spec, leader, []string{"bazel"}, scanResult{}, false) {
+	if _, check := custom.completionProbe([]string{"bazel"}); check != nil {
 		t.Fatal("overrode a custom tool check")
 	}
 }
@@ -171,7 +202,7 @@ func TestPostExitCleanupCannotBeClearedByAnEmptyScan(t *testing.T) {
 	leader := &model.ProcessIdentity{PID: 20, GroupID: 20, StartID: startTimeOf(start).String()}
 	spec.ClientExit = &ports.ClientExit{At: start, RequireIdleServer: true}
 	for _, onExit := range []bool{false, true} {
-		if s.bazelFinished(t.Context(), spec, leader, []string{"bazel"}, scanResult{}, onExit) {
+		if s.checkBazel(t.Context(), clientCompletion{spec: spec, leader: leader, tools: []string{"bazel"}, onExit: onExit}) == nil {
 			t.Errorf("missing JVM cleared the tool block (onExit=%v)", onExit)
 		}
 	}
@@ -184,4 +215,45 @@ func TestPostExitCleanupCannotBeClearedByAnEmptyScan(t *testing.T) {
 			t.Errorf("empty scan for %s: %v, %v", exe, got, err)
 		}
 	}
+}
+
+func TestBazelPrivateServerRecord(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "server")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(dir, "server_info.rawproto")
+	const data = "\x08\x2a\x12\x0e127.0.0.1:8001\x1a\x03req\x22\x03res"
+	if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBazelServerInfo(dir, 42); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(reason string) {
+		t.Helper()
+		if _, err := readBazelServerInfo(dir, 42); err == nil {
+			t.Errorf("accepted %s", reason)
+		}
+	}
+	chmod := func(path string, mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chmod(dir, 0755)
+	refuse("shared directory")
+	chmod(dir, 0700)
+	chmod(name, 0664)
+	refuse("shared writable record")
+	chmod(name, 0600)
+	if err := os.Rename(name, name+".old"); err != nil {
+		t.Fatal(err)
+	}
+	refuse("missing record")
+	if err := os.Symlink(filepath.Base(name)+".old", name); err != nil {
+		t.Fatal(err)
+	}
+	refuse("symlinked record")
 }

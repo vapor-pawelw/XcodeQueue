@@ -27,9 +27,11 @@ type ProcessSpec struct {
 	Log        LogLocation
 	// Complete checkout for process attribution. Only pools export the slot
 	// variables to the child.
-	BuilderSlot   string
-	BuilderRoot   string
-	SlotOutputDir string
+	BuilderSlot     string
+	BuilderRoot     string
+	BuilderIdentity model.FileIdentity
+	SlotOutputDir   string
+	BazelOutputBase string // Optional path for wrappers. Also set for a single builder.
 	// Observed client exit for the daemon check, including a later Inspect
 	// of a blocked checkout. Never inferred from a missing process.
 	ClientExit *ClientExit

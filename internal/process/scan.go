@@ -117,8 +117,10 @@ func scanJob(spec ports.ProcessSpec, since startTime, leader *model.ProcessIdent
 		dir = spec.BuilderRoot
 	}
 	dirs := jobDirs(dir)
-	if spec.SlotOutputDir != "" {
-		dirs = append(dirs, jobDirs(spec.SlotOutputDir)...)
+	for _, output := range []string{spec.SlotOutputDir, spec.BazelOutputBase} {
+		if output != "" {
+			dirs = append(dirs, jobDirs(output)...)
+		}
 	}
 	s := &jobScan{
 		marker: JobEnvVar + "=" + spec.Log.JobID,
