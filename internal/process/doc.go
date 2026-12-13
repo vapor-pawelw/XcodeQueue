@@ -12,11 +12,13 @@
 //
 // The build environment is an allowlist taken from the worker environment:
 // DefaultEnvNames, LC_* and Options.ExtraEnvNames. NSUnbufferedIO=YES is
-// added so Foundation tools flush output promptly, and JobEnvVar (XQ_JOB_ID)
-// carries the job ID. XQ_BAZEL_OUTPUT_BASE gives wrappers a per-builder
-// path for a persistent output base. XQ leaves argv and Bazel settings
-// unchanged. Environment values are never written to state or to
-// supervisor log notes. Child output itself can still contain secrets.
+// added so Foundation tools flush output promptly. IBToolNeverDeque=1 asks
+// ibtool and actool to run without the shared ibtoold pool. If a tool ignores
+// that request, every surviving process still needs verification.
+// JobEnvVar (XQ_JOB_ID) carries the job ID. XQ_BAZEL_OUTPUT_BASE gives
+// wrappers a per-builder path for a persistent output base. XQ leaves argv
+// and Bazel settings unchanged. Environment values are never written to
+// state or supervisor log notes. Child output itself can still contain secrets.
 //
 // # Launch handshake
 //
@@ -105,9 +107,10 @@
 //
 // # Completed clients
 //
-// After success, a short-lived detached helper gets a 250 ms grace period
-// when no daemon tool was observed. Its PID and start time must show it has
-// exited, and a fresh scan must find no remaining activity.
+// After a normal client exit, including a nonzero exit, a detached helper
+// gets a 250 ms grace period if no daemon tool was observed and no signal
+// was needed. Its PID and start time must show it has exited, and a fresh
+// scan must find no remaining activity. The original exit code is preserved.
 //
 // The default macOS supervisor can distinguish an idle Bazel JVM from a
 // build after client completion. It verifies the workspace, embedded JVM,

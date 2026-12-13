@@ -91,7 +91,7 @@ func helperHasExited(p procInfo) (bool, error) {
 }
 
 // A detached helper can finish a little later than the client. Give it one
-// short grace period only after a successful, uninterrupted job. Elapsed time
+// short grace period after a normal exit, including a build failure. Elapsed time
 // and loss of a marker do not prove exit. Check each original PID and start
 // time, then repeat the scan to catch any new descendants.
 func helpersExited(spec ports.ProcessSpec, since startTime, leader *model.ProcessIdentity, helpers []procInfo) bool {

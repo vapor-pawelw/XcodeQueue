@@ -26,8 +26,7 @@ import (
 // so checkBazel requires *no* remaining server on either side of this check.
 func checkRetiredBazel(ctx context.Context, c clientCompletion, since startTime, rescan func() error) error {
 	spec := c.spec
-	launch, err := readLaunchRecord(spec.Log)
-	if err != nil || launch.locked || launch.identity == nil || *launch.identity != *c.leader {
+	if !launchMatches(spec.Log, *c.leader) {
 		return errors.New("could not match the original Bazel job launch")
 	}
 	tools, err := readEvidence(spec.Log)

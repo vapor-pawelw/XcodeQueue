@@ -15,7 +15,7 @@ import (
 // Inspect (it can write evidence), enroll a builder or invoke recovery.
 func (r *Runner) DiagnoseBazel(ctx context.Context, snap model.QueueSnapshot, job model.Job, opts ports.BazelDiagnosticOptions) (ports.BazelReport, error) {
 	index, token := snap.JobRecheck(job)
-	if token == "" {
+	if token == "" || job.Outcome != model.OutcomeSucceeded {
 		return ports.BazelReport{}, errors.New("no current process block for this successful job")
 	}
 	observer, ok := r.deps.Process.(ports.BazelObserver)

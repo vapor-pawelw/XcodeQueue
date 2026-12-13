@@ -41,8 +41,7 @@ func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, l
 		r.Observation = "client_completion"
 		return r
 	}
-	launch, err := readLaunchRecord(spec.Log)
-	r.LaunchMatches = err == nil && !launch.locked && launch.identity != nil && *launch.identity == leader
+	r.LaunchMatches = launchMatches(spec.Log, leader)
 	tools, err := readEvidence(spec.Log)
 	if err != nil {
 		r.Observation = "tool_record_unreadable"

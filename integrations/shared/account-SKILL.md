@@ -41,22 +41,33 @@ Keep the printed job reference, selected commit, and source worktree together. J
 
 A client timeout leaves the job running. Check `status "$JOB" --json` or wait again on the same reference. If the user set a build time limit, pass it to `run` as `--run-timeout DURATION` before `--` when submitting. An expired deadline requests cancellation and still requires process verification. Report the outcome and relevant diagnostics. Avoid sharing sensitive logs.
 
-## If your job succeeded but its builder stayed blocked
+## If Xcode cannot read a file list
 
-Only for a job you submitted, check the same directory, reference, source and commit against the original admission.
+For a missing or unreadable `.xcfilelist`, check the paths in the build log and the target's script phase. Compare them with the pinned inputs and the project's documented generation step. An ignored file in the source worktree does not travel with a snapshot. If generation is required, use the project's wrapper to generate the lists and build in **one queued job** in the same checkout. Do not invent file lists, copy ignored files wholesale or repeat an unchanged failing build.
+
+## If your job finished but its builder stayed blocked
+
+Only for a job you submitted, check the directory, reference, source, commit and command against the original admission.
 
 ```sh
 "$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" status "$JOB" --json
 ```
 
-If `job.outcome` is `succeeded`, `job.exit_code` is 0 and `job.recheck_token` is present, keep that value locally as `TOKEN` and request **one initial recheck**. XQ verifies the processes and checkout. Waiting jobs may start if the queue is unpaused.
+Require `job.recheck_token` and one of these results.
+
+- `job.outcome` is `succeeded` and `job.exit_code` is 0.
+- `job.outcome` is `failed`, `job.exit_code` is positive and `job.diagnostic.code` is `escaped_processes`. A recheck can only restore the checkout once the helpers have exited. Report the original failure even if verification succeeds.
+
+Otherwise report the block and stop. Keep the token locally as `TOKEN` and request **one initial recheck**. XQ verifies the processes and checkout. Waiting jobs may start if the queue is unpaused.
 
 ```sh
 "$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" recheck "$JOB" --if-block "$TOKEN"
 "$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" status --history-limit 0
 ```
 
-If XQ refuses that recheck for a Bazel, Bazelisk or Steve job and the same job is still blocked, collect the read-only report immediately.
+If a failed job's recheck is refused, leave the checkout untouched and report the block. Do not stop a helper or use queue-wide recovery.
+
+If XQ refuses the recheck of a successful Bazel, Bazelisk or Steve job and the same job is still blocked, collect the read-only report immediately.
 
 ```sh
 "$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" doctor --bazel "$JOB" --json

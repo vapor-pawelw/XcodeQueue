@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,6 +20,85 @@ func TestSuccessfulClientHelperDrain(t *testing.T) {
 	if job.Outcome != "succeeded" || job.Diagnostic != nil || job.RecheckToken != "" ||
 		alive(pidFrom(t, f.path("helper.pid"))) || f.checkoutState(f.builder) != before {
 		t.Fatalf("short-lived helper should exit before verified restoration: %s", result)
+	}
+	f.waitRefReleased(id)
+}
+
+func TestRecheckFailedBuildFromReleasedWorker(t *testing.T) {
+	old := releasedBinary(t, "44492de")
+	f := newFixture(t)
+	current := f.xq
+	f.xq = old
+	f.initQueue(f.repo)
+	before := f.checkoutState(f.builder)
+	commit := f.commit(f.task, "app/VERSION", "only in task\n", "task")
+	first, last := f.releasePath("first"), f.releasePath("last")
+	id, _ := f.submit(f.task, nil, fixtureArgv("escape="+first, "escape="+last,
+		"await="+first+".pid", "await="+last+".pid", "exit=65"))
+	job, _ := f.waitDone(id)
+	if job.Outcome != "failed" || job.ExitCode == nil || *job.ExitCode != 65 ||
+		job.Diagnostic == nil || job.Diagnostic.Code != "escaped_processes" || job.RecheckToken != "" {
+		t.Fatalf("released helper did not reproduce the blocked build: %+v", job)
+	}
+	f.waitWorkerExit()
+	f.xq = current
+	f.ok(f.task, "pause")
+	token := f.job(id).RecheckToken
+	if token == "" || !strings.Contains(f.ok(f.task, "status", id).stdout, "--if-block "+token) {
+		t.Fatal("updated helper cannot recheck the original process block")
+	}
+	check := []string{"recheck", id, "--if-block", token}
+	f.refuse(f.task, "doctor", "--bazel", id, "--json")
+	f.refuse(f.task, append(check, "--bazel-output-base", f.home)...)
+	next, _ := f.submit(f.task, nil, fixtureArgv("touch="+f.path("ran")))
+	for _, path := range []string{first, last} {
+		pid := pidFrom(t, path+".pid")
+		f.refuse(f.repo, check...)
+		if !alive(pid) || f.jobRef(id) != commit || f.checkoutState(f.builder).Head != commit ||
+			f.job(id).RecheckToken != token || f.recheckStatus().ReadyToEdit {
+			t.Fatal("a live helper was signalled or its checkout released")
+		}
+		f.release(path)
+		f.eventually("helper exit", func() (bool, string) { return !alive(pid), "still running" })
+	}
+	launch := filepath.Join(f.stateDir, "logs", f.storedJobID(id)+".launch")
+	original := readFile(t, launch)
+	if err := os.Remove(launch); err != nil {
+		t.Fatal(err)
+	}
+	f.refuse(f.task, check...)
+	writeFile(t, launch, "999 999 111.000000\n")
+	f.refuse(f.task, check...)
+	writeFile(t, launch, original)
+	f.refuse(f.task, "recheck", id, "--if-block", "stale")
+	f.ok(f.task, check...)
+	f.waitRefReleased(id)
+	done, result := f.waitDone(id)
+	if done.Outcome != "failed" || done.ExitCode == nil || *done.ExitCode != 65 || result.code != 1 ||
+		done.Diagnostic == nil || *done.Diagnostic != *job.Diagnostic || done.RecheckToken != "" ||
+		f.checkoutState(f.builder) != before || !f.recheckStatus().ReadyToEdit ||
+		f.job(next).Phase != "queued" || exists(f.path("ran")) {
+		t.Fatalf("recheck changed the build result, checkout or pause: %s", result)
+	}
+	f.refuse(f.repo, check...)
+	f.ok(f.task, "resume")
+	if successor, r := f.waitDone(next); successor.Outcome != "succeeded" {
+		t.Fatalf("successor failed after recheck: %s", r)
+	}
+}
+
+func TestFailedClientHelperDrain(t *testing.T) {
+	f := newFixture(t)
+	f.initQueue(f.repo)
+	before := f.checkoutState(f.builder)
+	f.commit(f.task, "app/VERSION", "only in task\n", "task")
+	helper := f.path("short-lived")
+	id, _ := f.submit(f.task, nil, fixtureArgv("drain="+helper, "await="+helper+".pid", "exit=65"))
+	job, result := f.waitDone(id)
+	if job.Outcome != "failed" || job.ExitCode == nil || *job.ExitCode != 65 || result.code != 1 ||
+		job.Diagnostic != nil || job.RecheckToken != "" || alive(pidFrom(t, helper+".pid")) ||
+		f.checkoutState(f.builder) != before || f.recheckStatus().Builder.Health != "healthy" {
+		t.Fatalf("short-lived helper should allow restoration without changing the failure: %s", result)
 	}
 	f.waitRefReleased(id)
 }

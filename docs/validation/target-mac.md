@@ -158,6 +158,42 @@ output base with the content `xq19` followed by a newline.
   after the recorded processes exited. The fixture leaves both disposable
   builders in that state so the report can be reproduced.
 
+## Xcode file lists and Interface Builder
+
+Run the [standalone regression](xcode-filelists.py) with full Xcode and
+the iOS Simulator SDK. It uses a temporary repository, home, builder and
+Derived Data directory. It only compiles and never boots a simulator.
+
+```sh
+go build -trimpath -o ./xq ./cmd/xq
+python3 docs/validation/xcode-filelists.py --xq ./xq
+```
+
+The script creates valid ignored input and output lists in the submitting
+checkout. Xcode must report both missing lists in the dedicated builder and
+exit 65. The worker adds `xcode_file_list_unreadable` only for matching
+errors in the last 200 lines (up to 64 KiB) without a higher-priority
+diagnostic. Build output never grants permission to restore a checkout.
+The next job prepares both lists inside the builder and runs the same
+build. The script checks the copied file, compiled nib, original builder
+commit, health and ref cleanup.
+
+On macOS 27 arm64 with Xcode 27.3 beta 2, a cold build on the old worker
+left an `ibtoold` after the missing-list error. A separate reproduction
+used `44492de`, three concurrent `ibtool --version` calls and the failing
+build in one job. All three helpers survived. The updated recheck refused
+while they were live. They exited about two minutes later. Verification
+then restored that builder and preserved the original failure, code 65 and
+log. No fixed lifetime or process name is used to establish completion.
+
+XQ requests direct execution with `IBToolNeverDeque=1` inside queued jobs.
+This setting depends on the toolchain. On this host, tracing showed direct
+execution for version discovery and each XIB compile. In four alternating
+pairs of clean builds with six XIBs and separate Derived Data directories,
+the median command duration was 1.08 seconds with a warm shared pool and
+2.79 seconds in direct mode. Those are fixture timings. Measure the effect
+on the actual workspace, especially if it has many interface files.
+
 ## Persistent Bazel servers
 
 A later test on macOS arm64 used the official Bazel 7.6.1, 8.4.2 and
@@ -313,7 +349,7 @@ above check correctness without imposing a performance threshold.
 ### Checking a previously blocked checkout
 
 Run the updated binary from the affected repository. `xq doctor` exits
-nonzero on a blocked queue. For an eligible success it identifies the
+nonzero on a blocked queue. For an eligible completed job it identifies the
 numbered job even if the old diagnostic used an internal identifier.
 Run `xq status job-N` with that reference, check the source and commit,
 and use the printed `recheck` command once. An active process, an

@@ -126,6 +126,23 @@ reference, you can keep working without affecting that build.
 Before the first snapshot on an existing queue, check the
 [input limits and upgrade notes](#snapshot-checks-and-upgrades).
 
+### Build a generated Xcode project
+
+If a project needs generated files, use its existing wrapper to prepare
+them and run `xcodebuild` **in the same queued job**. For example, if
+the repository has a script that performs both steps, submit it directly.
+
+```sh
+xq run -- ./scripts/generate-and-build
+```
+
+In particular, Xcode needs the [input and output lists for script phases](https://developer.apple.com/documentation/xcode/running-custom-scripts-during-a-build)
+when it plans the build. If the log says it cannot load a `.xcfilelist`,
+check the resolved path, the pinned files and the project's generator.
+An ignored list in your editing worktree stays there even with `--snapshot`.
+Separate jobs may run on different builders. Empty placeholder lists can
+hide missing dependencies.
+
 ### Find a failed test
 
 Search the sidebar by branch, command, commit or job reference. Use the
@@ -170,9 +187,11 @@ No project files or shell startup files are changed. `xq agents` checks the
 files against the current binary. After upgrading, repeat the install command
 to update the helper and any unmodified integration files.
 
-An agent can request one initial recheck of its own successful job using
-`job.recheck_token` from `xq status JOB --json`. If the original Bazel server
-later exits, the skill allows [one follow-up with the original output base](#after-a-live-server-exits).
+An agent can request one initial recheck of its own completed job using
+`job.recheck_token` from `xq status JOB --json`. A failed job is eligible
+only after a normal exit with `escaped_processes`. Its result stays failed.
+If the original Bazel server later exits, the skill allows
+[one follow-up with the original output base](#after-a-live-server-exits).
 XQ verifies the checkout before releasing it. Queue-wide recovery, stopping
 a daemon and changing the pause state remain operator actions.
 
@@ -363,7 +382,7 @@ The CLI also accepts the exact opaque IDs printed by older versions.
 | `xq resume` | Resume dispatch. Resuming an empty, healthy queue leaves startup to the next submission. |
 | `xq doctor` | Inspect builder health and recovery diagnostics. |
 | `xq doctor --bazel JOB --json` | Diagnose a successful job's process block without contacting Bazel or releasing the builder. |
-| `xq recheck job-12 --if-block TOKEN` | Ask XQ to verify one successful job that left processes behind. Use the command from `xq status job-12`. |
+| `xq recheck job-12 --if-block TOKEN` | Ask XQ to verify one completed job that left processes behind. Use the command from `xq status job-12`. |
 | `xq recover` | Recheck an interrupted or blocked queue after addressing the problem. An unpaused queue can start waiting jobs. |
 
 For a delayed pause or resume, take the `queue_token` from `xq status --json`
@@ -387,6 +406,13 @@ change a live worker's `PATH` or `DEVELOPER_DIR`. For a job that needs a
 specific toolchain, pass it explicitly, for example
 `xq run -- /usr/bin/env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcodebuild -version`.
 See [how the worker chooses its tools](docs/work-items/38-resume-environment.md).
+
+Inside queued commands XQ sets `IBToolNeverDeque=1` to ask `ibtool` and
+`actool` to work without a shared `ibtoold` pool. This [tool-specific
+setting](https://webdevolutions.blob.core.windows.net/blog/pdf/insider-series-chasing-down-the-most-annoying-build-system-issue.pdf#page=2)
+can add startup time for XIBs, storyboards and asset catalogs. It leaves
+your shell and Xcode preferences untouched. If a toolchain ignores it,
+XQ still checks for surviving processes. See the [Xcode regression and timings](docs/validation/target-mac.md#xcode-file-lists-and-interface-builder).
 
 ### Snapshot checks and upgrades
 
@@ -421,11 +447,35 @@ when ready. Older clients reject v3 even for status requests. An interrupted
 activation may leave an admitted job waiting. Keep its reference, inspect
 `xq doctor` and use `xq resume` to restart dispatch when the queue is healthy.
 
-### A job succeeded but the builder stayed blocked
+### A job finished but the builder stayed blocked
 
 The exit code describes the command. XQ also checks whether anything is
 still using the checkout. It gives short-lived helpers a brief chance to
-exit. For a completed Bazel, Bazelisk or Steve command, XQ asks each
+exit. Use the updated `xq` for both status and verification.
+
+1. Run `xq doctor` from the affected repository. Use the job reference it
+   reports, such as `job-12`. Process IDs are separate.
+2. Run `xq status job-12` and check its source, commit and command.
+3. If it offers `xq recheck`, run the printed command once. XQ checks the
+   exact block, processes and checkout before restoring that slot. It keeps
+   a manual pause in place. Waiting jobs can start on an unpaused queue.
+4. Check `xq status --history-limit 0` and the status of any waiting job.
+   A job that hit its queue deadline stays `timed_out`. A timeout on
+   `xq wait` alone stops only that client from waiting.
+
+#### Xcode helpers after a failed build
+
+An older worker can report `escaped_processes` when `ibtoold` outlives
+`xcodebuild`. Let the helpers exit naturally. For a normal nonzero exit,
+the recheck requires a matching launch record, no remaining activity and
+no daemon tool evidence. A refusal leaves the block in place. A successful
+recheck restores the checkout and keeps the original build error, exit
+code and logs. Inspect `xq logs JOB` and fix the build inputs before
+submitting another job. Cancellation and timeouts cannot use this path.
+
+#### Persistent Bazel servers
+
+For a completed Bazel, Bazelisk or Steve command, XQ asks each
 identified Bazel server in the builder for its PID under Bazel's own
 command lock. This works with `--noidle_server_tasks` and keeps the JVM
 warm. A busy server gets one more check after 250 ms, with the slot held.
@@ -440,21 +490,11 @@ processes before restoring the checkout. Jobs with no extra helpers skip
 this wait. A timeout keeps the slot blocked.
 
 Older versions could report `tool_activity_unverified` after a successful
-test if XQ stopped a helper that outlived the test command. **Use the
-updated `xq` for both status and recheck.** It can verify the existing
-block without repeating the test. Leave the builder and Bazel cache alone.
+test if XQ stopped a helper that outlived the test command. The updated
+`xq` can verify the existing block without repeating the test. Leave the
+builder and Bazel cache alone.
 Starting a new server or running `bazel shutdown` can replace the evidence
 XQ needs.
-
-1. Run `xq doctor` from the affected repository. Use the job reference it
-   reports, such as `job-12`. Process IDs are separate.
-2. Run `xq status job-12` and check its source, commit and command.
-3. If it offers `xq recheck`, run the printed command once. XQ checks the
-   exact block, processes and checkout before restoring that slot. It keeps
-   a manual pause in place. Waiting jobs can start on an unpaused queue.
-4. Check `xq status --history-limit 0` and the status of any waiting job.
-   A job that hit its queue deadline stays `timed_out`. A timeout on
-   `xq wait` alone stops only that client from waiting.
 
 If the original Bazel server exited on its own, the job-specific recheck
 can verify the records it left in the output base. If a wrapper chose a

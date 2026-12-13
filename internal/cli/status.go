@@ -86,7 +86,7 @@ func toQueueStatus(snapshot model.QueueSnapshot, historyLimit *int, now time.Tim
 	return status
 }
 
-// Show which successful job is holding the checkout even when its history
+// Show which completed job is holding the checkout even when its history
 // row was filtered out. Show the actionable command only alongside that
 // job's source and commit. Keep the durable diagnostic and evidence intact.
 func withRecheckHints(snapshot model.QueueSnapshot, reviewing string) model.QueueSnapshot {

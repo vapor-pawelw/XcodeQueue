@@ -101,6 +101,12 @@ type launchState struct {
 	locked   bool                   // A process still holds the launch lock.
 }
 
+// A targeted check must agree with the original worker's launch record.
+func launchMatches(loc ports.LogLocation, identity model.ProcessIdentity) bool {
+	st, err := readLaunchRecord(loc)
+	return err == nil && !st.locked && st.identity != nil && *st.identity == identity
+}
+
 func readLaunchRecord(loc ports.LogLocation) (launchState, error) {
 	path, err := launchPath(loc)
 	if err != nil {

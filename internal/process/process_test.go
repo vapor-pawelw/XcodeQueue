@@ -731,8 +731,9 @@ func TestEnvironmentAndDirectArgv(t *testing.T) {
 	opts.Environ = []string{
 		"PATH=/usr/bin:/bin", "HOME=/tmp/home", "SECRET_TOKEN=hunter2",
 		"LC_ALL=C", "DEVELOPER_DIR=/Applications/X.app", "XQ_JOB_ID=spoofed", "CUSTOM=1", "XQ_BAZEL_OUTPUT_BASE=spoofed",
+		"IBToolNeverDeque=spoofed",
 	}
-	opts.ExtraEnvNames = []string{"CUSTOM", "XQ_BAZEL_OUTPUT_BASE"}
+	opts.ExtraEnvNames = []string{"CUSTOM", "XQ_BAZEL_OUTPUT_BASE", "IBToolNeverDeque"}
 	s := New(opts)
 	spec := newSpec(t, fixtureArgv("env"))
 	spec.BazelOutputBase = filepath.Join(spec.Log.StateDir, "bazel", "slot-1")
@@ -741,7 +742,7 @@ func TestEnvironmentAndDirectArgv(t *testing.T) {
 	dir, _ := filepath.EvalSymlinks(spec.Directory)
 	for _, want := range []string{
 		"cwd=" + dir, "env:PATH=/usr/bin:/bin", "env:LC_ALL=C", "env:CUSTOM=1",
-		"env:DEVELOPER_DIR=/Applications/X.app", "env:NSUnbufferedIO=YES",
+		"env:DEVELOPER_DIR=/Applications/X.app", "env:NSUnbufferedIO=YES", "env:IBToolNeverDeque=1\n",
 		"env:XQ_BAZEL_OUTPUT_BASE=" + spec.BazelOutputBase + "\n",
 		"env:" + JobEnvVar + "=" + spec.Log.JobID + "\n",
 	} {
@@ -764,6 +765,56 @@ func TestEnvironmentAndDirectArgv(t *testing.T) {
 	wait(t, start(t, s, spec2))
 	if got := readLog(t, s, spec2); got != "[two words]\n[$HOME]\n[a;b]\n" {
 		t.Fatalf("unexpected argv output %q", got)
+	}
+}
+
+func TestXcodeFileListDiagnostic(t *testing.T) {
+	const message = "error: Unable to load contents of file list: '/private/build data/copy.xcfilelist' (in target 'App')"
+	for _, tc := range []struct {
+		name, output, exit string
+		want               bool
+	}{
+		{"missing list", message, "65", true},
+		{"unreadable list", "error: Unable to read contents of XCFileList '/private/data.xcfilelist'", "65", true},
+		{"successful output", message, "0", false},
+		{"another tool", message, "1", false},
+		{"other Xcode error", "error: build failed\nwarning: file.xcfilelist", "65", false},
+		{"only a warning", strings.Replace(message, "error:", "warning:", 1), "65", false},
+		{"echoed input", "echo " + message, "65", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(fastOptions())
+			spec := newSpec(t, []string{"/bin/sh", "-c", `printf '%s\n' "$1" >&2; exit "$2"`, "probe", tc.output, tc.exit})
+			result := wait(t, start(t, s, spec))
+			if result.Activity != model.ActivityStopped || result.ExitCode == nil ||
+				strconv.Itoa(*result.ExitCode) != tc.exit || (result.Diagnostic != nil) != tc.want {
+				t.Fatalf("unexpected result %+v", result)
+			}
+			if d := result.Diagnostic; d != nil && (d.Code != "xcode_file_list_unreadable" ||
+				!strings.Contains(d.Hint, "same job") || strings.Contains(d.Message+d.Hint, "/private/")) {
+				t.Fatalf("expected a static hint without project data, got %+v", d)
+			}
+		})
+	}
+}
+
+func TestFailedHelperRecheckRequiresNoDaemonEvidence(t *testing.T) {
+	s := New(fastOptions())
+	spec := newSpec(t, []string{"/bin/sh", "-c", "exit 1"})
+	h := start(t, s, spec)
+	result := wait(t, h)
+	id := h.Identity()
+	spec.ClientExit = &ports.ClientExit{At: *result.ExitedAt, Code: 1, Recheck: &ports.ToolRecheck{}}
+	if activity, err := s.Inspect(t.Context(), &id, spec); err != nil || activity != model.ActivityStopped {
+		t.Fatalf("ordinary failure with no surviving processes: %s, %v", activity, err)
+	}
+	if err := writeEvidence(spec.Log, []string{"bazel"}); err != nil {
+		t.Fatal(err)
+	}
+	// No JVM is running. The general recovery check for a completed
+	// Bazel client may allow this, but a failed helper recheck cannot.
+	if activity, err := s.Inspect(t.Context(), &id, spec); !errors.Is(err, ErrToolActivityUnverified) || activity != model.ActivityUnverified {
+		t.Fatalf("daemon evidence was lost: %s, %v", activity, err)
 	}
 }
 

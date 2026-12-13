@@ -179,9 +179,11 @@ XQ_E2E_RACE=1 go test -count=1 ./tests/e2e -run 'Deadline'
 `xq recheck JOB --if-block TOKEN` reuses recovery's worker lock, deadline
 polling, process inspection, checkout restoration and pin release. It
 matches the block before requesting the lock and again after acquisition.
-It skips orphan recovery, maintenance and unrelated slots. The token can
-only be issued for a completed success whose remaining processes could
-not be verified. No signal is sent to those processes. The command keeps
+It skips orphan recovery, maintenance and unrelated slots. A completed
+command with unverified processes may receive a token. A nonzero exit
+requires `escaped_processes`, a matching launch record, no remaining
+processes and no daemon tool evidence. The result remains failed.
+No signal is sent to those processes. The command keeps
 the current pause state. Once the worker lock is released, pending work
 and waiting deadlines can reactivate a worker.
 

@@ -28,9 +28,14 @@ var DefaultEnvNames = []string{
 	"SSH_AUTH_SOCK", // Agent socket path for dependency fetches over SSH.
 }
 
-// fixedEnv is always set for the child. NSUnbufferedIO makes Foundation tools
-// such as xcodebuild flush output to the log pipe as it is produced.
-var fixedEnv = []string{"NSUnbufferedIO=YES"}
+// These settings apply to the job and its wrappers, never to the user's
+// Xcode session. Keep process supervision independent of tool support.
+var fixedEnv = []string{
+	"NSUnbufferedIO=YES", // Flush Foundation output to the log pipe.
+	// Ask ibtool and actool to run directly. A shared ibtoold can otherwise
+	// retain the first job's marker across unrelated builds.
+	"IBToolNeverDeque=1",
+}
 
 func buildEnv(base []string, extra []string, jobID string) []string {
 	allowed := func(name string) bool {

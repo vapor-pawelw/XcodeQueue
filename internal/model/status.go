@@ -55,8 +55,18 @@ func (s QueueSnapshot) DispatchToken() string {
 // and block. Returning a token only permits another verification. The worker
 // must still prove process and checkout safety under exclusive ownership.
 func (s QueueSnapshot) JobRecheck(job Job) (int, string) {
-	if job.Outcome != OutcomeSucceeded || !job.ClientExitWithSurvivors() || s.Maintenance != nil || s.Active != nil {
+	if !job.ClientExitWithSurvivors() || s.Maintenance != nil || s.Active != nil {
 		return -1, ""
+	}
+	// A nonzero wait status describes the build result. It can only request
+	// another check for departed helpers, never an exception for a server.
+	// Keep existing success tokens valid across a CLI update.
+	domain := "xq-recheck-v1"
+	if job.Outcome == OutcomeFailed {
+		if job.Diagnostic.Code != DiagEscapedProcesses || *job.ExitCode > 255 {
+			return -1, ""
+		}
+		domain = "xq-recheck-failed-v1\x00" + strconv.Itoa(*job.ExitCode)
 	}
 	index := -1
 	var block *BuilderBlock
@@ -80,7 +90,7 @@ func (s QueueSnapshot) JobRecheck(job Job) (int, string) {
 	if block == nil {
 		return -1, ""
 	}
-	sum := sha256.Sum256([]byte("xq-recheck-v1\x00" + s.DispatchToken() + "\x00" +
+	sum := sha256.Sum256([]byte(domain + "\x00" + s.DispatchToken() + "\x00" +
 		job.ControlToken(s.Registration.Repository) + "\x00" + SlotID(index) + "\x00" + block.Token))
 	return index, hex.EncodeToString(sum[:])
 }

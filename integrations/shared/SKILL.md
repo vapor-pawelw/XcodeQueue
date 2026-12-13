@@ -39,16 +39,29 @@ xq wait JOB --timeout 2m
 
 Use job status to confirm the pinned commit and see its phase or terminal outcome. If the wait command reaches its client timeout, the job continues independently. Check or wait on the same reference again. Include the terminal outcome in the result, with the exit code or relevant diagnostic when available. Captured command output can contain sensitive data.
 
-## If your job succeeded but its builder stayed blocked
+## If Xcode cannot read a file list
 
-Only for a job you submitted, run `xq status JOB --json` in the same repository. Match the reference, source worktree and commit to the original admission. If `job.outcome` is `succeeded`, `job.exit_code` is 0 and `job.recheck_token` is present, keep that value locally as `TOKEN` and request **one initial recheck**.
+For a missing or unreadable `.xcfilelist`, check the paths in the build log and the target's script phase. Compare them with the pinned inputs and the project's documented generation step. An ignored file in the source worktree does not travel with a snapshot. If generation is required, use the project's wrapper to generate the lists and build in **one queued job** in the same checkout. Do not invent file lists, copy ignored files wholesale or repeat an unchanged failing build.
+
+## If your job finished but its builder stayed blocked
+
+Only for a job you submitted, run `xq status JOB --json` in the same repository. Match the reference, source worktree, commit and command to the original admission.
+
+Require `job.recheck_token` and one of these results.
+
+- `job.outcome` is `succeeded` and `job.exit_code` is 0.
+- `job.outcome` is `failed`, `job.exit_code` is positive and `job.diagnostic.code` is `escaped_processes`. A recheck can only restore the checkout once the helpers have exited. Report the original failure even if verification succeeds.
+
+Otherwise report the block and stop. Keep the token locally as `TOKEN` and request **one initial recheck**. XQ verifies the processes and checkout. Waiting jobs may start if the queue is unpaused.
 
 ```sh
 xq recheck JOB --if-block "$TOKEN"
 xq status --history-limit 0
 ```
 
-XQ verifies the processes and checkout. Waiting jobs may start if the queue is unpaused. If XQ refuses that recheck for a Bazel, Bazelisk or Steve job and the same job is still blocked, immediately run `xq doctor --bazel JOB --json`.
+If a failed job's recheck is refused, leave the checkout untouched and report the block. Do not stop a helper or use queue-wide recovery.
+
+If XQ refuses the recheck of a successful Bazel, Bazelisk or Steve job and the same job is still blocked, immediately run `xq doctor --bazel JOB --json`.
 
 Report the job number, test result and redacted JSON. If XQ included a short diagnostic code such as `[bazel:command_exit]` in the recheck refusal, include that code separately. It describes the original attempt. The later observation may differ. Keep full stderr, ordinary status, logs, tokens and local paths private. Only use `--probe-idle` when the user explicitly asks for a live server check.
 

@@ -253,6 +253,14 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 	if err != nil {
 		return model.ActivityUnverified, err
 	}
+	// A failed job's targeted recheck is strictly about departed helpers.
+	// Require the journal and the original launch record to agree. Never
+	// infer a completed launch from a missing process, or use a server
+	// probe to clear a live survivor on this path.
+	failedRecheck := spec.ClientExit != nil && spec.ClientExit.Recheck != nil && spec.ClientExit.Code != 0
+	if failedRecheck && (identity == nil || !launchMatches(spec.Log, *identity)) {
+		return model.ActivityUnverified, errors.New("could not match the failed job's original launch")
+	}
 	var since startTime
 	if identity == nil {
 		info, err := os.Lstat(path)
@@ -305,6 +313,9 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 	}
 	if tool, ok := s.daemonTool(spec.Argv[0]); ok {
 		tools = addTool(tools, tool)
+	}
+	if failedRecheck && len(tools) > 0 {
+		return model.ActivityUnverified, fmt.Errorf("%w: a failed job's helper recheck cannot verify daemon activity", ErrToolActivityUnverified)
 	}
 	scan, err := scanJob(spec, since, identity)
 	if err != nil {

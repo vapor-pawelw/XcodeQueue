@@ -66,7 +66,6 @@ func TestRecheckRequiresUnambiguousTerminalEvidence(t *testing.T) {
 		"no checkout":     func(s *QueueSnapshot, j *Job) { s.Slots[1].Block.Active.Journal.SavedCheckout = nil },
 		"running":         func(s *QueueSnapshot, j *Job) { j.Phase = PhaseRunning },
 		"failed":          func(s *QueueSnapshot, j *Job) { j.Outcome = OutcomeFailed },
-		"build error":     func(s *QueueSnapshot, j *Job) { j.Outcome = OutcomeFailed; *j.ExitCode = 1 },
 		"timeout":         func(s *QueueSnapshot, j *Job) { j.Outcome = OutcomeTimedOut },
 		"cancelled":       func(s *QueueSnapshot, j *Job) { j.Outcome = OutcomeCancelled },
 		"late cancel":     func(s *QueueSnapshot, j *Job) { j.CancelRequestedAt = j.ExitedAt },
@@ -79,6 +78,33 @@ func TestRecheckRequiresUnambiguousTerminalEvidence(t *testing.T) {
 		modify(&s, &j)
 		if i, token := s.JobRecheck(j); i != -1 || token != "" {
 			t.Errorf("recheck offered after %s", name)
+		}
+	}
+}
+
+func TestFailedRecheckRequiresNormalExitAndEscapedProcesses(t *testing.T) {
+	s, j := recheckExample()
+	_, successful := s.JobRecheck(j)
+	j.Outcome, *j.ExitCode = OutcomeFailed, 65
+	if i, token := s.JobRecheck(j); i != 1 || token == "" || token == successful {
+		t.Fatal("expected a distinct token for the completed build failure")
+	}
+	for name, modify := range map[string]func(*Job){
+		"cancelled":    func(j *Job) { j.Outcome = OutcomeCancelled },
+		"late cancel":  func(j *Job) { j.CancelRequestedAt = j.ExitedAt },
+		"expired":      func(j *Job) { j.Outcome = OutcomeTimedOut },
+		"signal":       func(j *Job) { j.ExitCode = nil },
+		"no exit":      func(j *Job) { j.ExitedAt = nil },
+		"invalid code": func(j *Job) { *j.ExitCode = 256 },
+		"server":       func(j *Job) { j.Diagnostic.Code = DiagServerUnverified },
+		"interrupted":  func(j *Job) { j.Diagnostic.Code = DiagToolUnverified },
+		"other error":  func(j *Job) { j.Diagnostic.Code = "process_inspection_failed" },
+	} {
+		s, j := recheckExample()
+		j.Outcome, *j.ExitCode = OutcomeFailed, 65
+		modify(&j)
+		if _, token := s.JobRecheck(j); token != "" {
+			t.Errorf("%s unexpectedly permits a recheck", name)
 		}
 	}
 }

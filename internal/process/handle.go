@@ -275,8 +275,8 @@ wait:
 		spec.ClientExit = &ports.ClientExit{At: exitedAt, Code: *result.ExitCode, RequireIdleServer: signalledMembers}
 		server, probe := h.s.completionProbe(tools)
 		switch {
-		case !signalledMembers && len(escaped) != 0 && *result.ExitCode == 0 && len(tools) == 0 && helpersExited(spec, since, leader, escaped):
-			h.log.note("verified helper exit after successful client exit")
+		case !signalledMembers && len(escaped) != 0 && len(tools) == 0 && helpersExited(spec, since, leader, escaped):
+			h.log.note("verified helper exit after client exit %d", *result.ExitCode)
 			escaped = nil
 		case probe != nil && (!signalledMembers || *result.ExitCode == 0):
 			// A warm server still carries the job marker from its first
@@ -352,6 +352,9 @@ wait:
 	}
 	if signaled {
 		setDiag(DiagTerminatedSignal, "the process was terminated by a signal")
+	}
+	if diag == nil && reason == "" && result.ExitCode != nil && *result.ExitCode == 65 {
+		diag = xcodeFileListDiagnostic(h.spec.Log)
 	}
 
 	result.LastOutputAt = h.LastOutputAt()

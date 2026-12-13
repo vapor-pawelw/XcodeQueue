@@ -35,7 +35,7 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 		return errors.New("job not found in this queue")
 	}
 	_, token := snap.JobRecheck(*job)
-	if token == "" {
+	if token == "" || job.Outcome != model.OutcomeSucceeded {
 		return errors.New("no eligible process block for this job. Check its current status locally")
 	}
 	worker, ok := c.worker.(ports.BazelDiagnostics)
@@ -58,7 +58,7 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 	if current == nil {
 		return errors.New("job changed during observation")
 	}
-	if _, now := after.JobRecheck(*current); now != token {
+	if _, now := after.JobRecheck(*current); now != token || current.Outcome != model.OutcomeSucceeded {
 		return errors.New("the block changed during observation. Check the current status locally")
 	}
 	if cmd.json {
