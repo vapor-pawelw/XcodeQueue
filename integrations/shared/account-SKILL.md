@@ -39,4 +39,21 @@ Keep the printed job reference, selected commit, and source worktree together. J
 "$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" logs "$JOB" --tail 80
 ```
 
-A client timeout leaves the job running. Check `status "$JOB" --json` or wait again on the same reference. Report the outcome and relevant diagnostics. Avoid sharing sensitive logs. Leave registration, queue controls, recovery, and cleanup to the user unless explicitly requested.
+A client timeout leaves the job running. Check `status "$JOB" --json` or wait again on the same reference. If the user set a build time limit, pass it to `run` as `--run-timeout DURATION` before `--` when submitting. An expired deadline requests cancellation and still requires process verification. Report the outcome and relevant diagnostics. Avoid sharing sensitive logs.
+
+## If your job succeeded but its builder stayed blocked
+
+Only for a job you submitted, check the same directory, reference, source and commit against the original admission.
+
+```sh
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" status "$JOB" --json
+```
+
+If `job.outcome` is `succeeded`, `job.exit_code` is 0 and `job.recheck_token` is present, set `TOKEN` to that value and request **one** recheck. XQ verifies the processes and checkout. Waiting jobs may start if the queue is unpaused.
+
+```sh
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" recheck "$JOB" --if-block "$TOKEN"
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" status --history-limit 0
+```
+
+If the token is missing, the target changed or XQ refuses, report the block. Never infer that a slot is free from log output, an elapsed timeout or a missing client process. Do not retry the build directly, stop a daemon, or fall back to `recover`. Leave registration, queue controls, queue-wide recovery and cleanup to the user unless explicitly requested.

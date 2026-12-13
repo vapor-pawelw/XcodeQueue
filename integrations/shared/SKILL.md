@@ -39,10 +39,21 @@ xq wait JOB --timeout 2m
 
 Use job status to confirm the pinned commit and see its phase or terminal outcome. If the wait command reaches its client timeout, the job continues independently. Check or wait on the same reference again. Include the terminal outcome in the result, with the exit code or relevant diagnostic when available. Captured command output can contain sensitive data.
 
+## If your job succeeded but its builder stayed blocked
+
+Only for a job you submitted, run `xq status JOB --json` in the same repository. Match the reference, source worktree and commit to the original admission. If `job.outcome` is `succeeded`, `job.exit_code` is 0 and `job.recheck_token` is present, request **one** recheck with that token.
+
+```sh
+xq recheck JOB --if-block TOKEN
+xq status --history-limit 0
+```
+
+XQ verifies the processes and checkout. Waiting jobs may start if the queue is unpaused. If the token is missing, the target changed or XQ refuses, report the block. Never infer a free slot from log output, an elapsed timeout or a missing client process. Do not retry the build directly, stop a daemon, or fall back to `xq recover`.
+
 ## Diagnose setup and builder issues
 
 - **Missing LFS payload.** The pinned commit references a required Git LFS object that is unavailable in the shared local store. Preflight stops before launching the project command. Use the reported path, object ID, and fetch hint to obtain the object outside the build job, then submit the same commit as a new job. If using request IDs, give the new submission a fresh ID.
-- **Blocked builder.** Dispatch is held because the checkout or process state could not be verified safe. Use `xq status` and `xq doctor` to inspect the reason. Builder health is separate from the job outcome. Recovery requires `xq recover` to verify safe checkout and process state before clearing the block.
+- **Blocked builder.** Use `xq status` and `xq doctor` to inspect the reason. Builder health is separate from the job outcome.
 - **Missing registration.** `xq doctor` can diagnose setup. The repository needs a registered builder before jobs can run.
 
-Leave queue controls (`xq pause`, `xq pause --abort`, `xq resume`, `xq cancel`), recovery, and builder cleanup to the user unless the task explicitly calls for the action.
+Leave queue controls (`xq pause`, `xq pause --abort`, `xq resume`, `xq cancel`), queue-wide recovery and builder cleanup to the user unless the task explicitly calls for the action.

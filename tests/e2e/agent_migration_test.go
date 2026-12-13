@@ -96,11 +96,16 @@ await assert.rejects(run("git diff && swift test"), /XcodeQueue hook error.*My a
 }
 
 func TestMigrateReleasedOpenCodeWithoutTerminalPath(t *testing.T) {
-	const oldPlugin = "ed4381979ed0006e46fc00745f95454a4b9e8b3e:integrations/opencode/xcodequeue.js"
+	const released = "ed4381979ed0006e46fc00745f95454a4b9e8b3e:integrations/"
+	const oldPlugin = released + "opencode/xcodequeue.js"
 	if exec.CommandContext(t.Context(), "git", "cat-file", "-e", oldPlugin).Run() != nil {
 		t.Skip("the old OpenCode integration requires Git history containing ed43819")
 	}
 	old, err := exec.CommandContext(t.Context(), "git", "show", oldPlugin).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSkill, err := exec.CommandContext(t.Context(), "git", "show", released+"shared/SKILL.md").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +117,8 @@ func TestMigrateReleasedOpenCodeWithoutTerminalPath(t *testing.T) {
 	f.initQueue(f.repo)
 	project := filepath.Join(f.task, ".opencode/plugins/xcodequeue.js")
 	writeFile(t, project, string(old))
+	skill := filepath.Join(f.task, ".opencode/skills/xcodequeue/SKILL.md")
+	writeFile(t, skill, string(oldSkill))
 	env := []string{"PATH=/usr/bin:/bin"}
 	before := f.runBinary(f.task, env, node, "--input-type=module", "-e", `
 import assert from "node:assert/strict"
@@ -143,9 +150,21 @@ await assert.rejects(hooks["tool.execute.before"]({tool: "bash"}, {args: {comman
 	if err != nil || len(backups) != 1 || readFile(t, backups[0]) != string(old) || exists(project) {
 		t.Fatalf("old plugin was not backed up exactly once: %v, %v", backups, err)
 	}
+	backups, err = filepath.Glob(filepath.Join(f.home, ".local/share/xcodequeue/agents/backups/opencode-*/.opencode/skills/xcodequeue/SKILL.md"))
+	if err != nil || len(backups) != 1 || readFile(t, backups[0]) != string(oldSkill) || exists(skill) {
+		t.Fatalf("old skill was not backed up exactly once: %v, %v", backups, err)
+	}
 	f.env = append(f.env, env...)
+	installed := readFile(t, filepath.Join(f.home, ".config/opencode/skills/xcodequeue/SKILL.md"))
+	helper := filepath.Join(f.home, ".local/share/xcodequeue/agents/xq")
+	help := f.runBinary(f.task, env, helper, "help", "recheck")
+	if !strings.Contains(installed, "job.recheck_token") || !strings.Contains(installed, "--if-block") ||
+		help.code != 0 || !strings.Contains(help.stdout, "--if-block") {
+		t.Fatalf("expected the new skill and matching standalone helper: %s", help)
+	}
 	f.openCodePlugin(filepath.Join(f.home, ".config/opencode/plugins/xcodequeue.js"), []hookCase{
 		{"git status", "git status", f.task, false},
+		{"recheck", `"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" recheck "$JOB" --if-block "$TOKEN"`, f.task, false},
 		{"linked worktree", "xcodebuild test", f.task, true},
 		{"main worktree", "xcodebuild build", f.repo, true},
 		{"unregistered repo", "xcodebuild build", f.other, false},

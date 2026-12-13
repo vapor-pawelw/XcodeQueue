@@ -162,6 +162,7 @@ activation may leave an admitted job waiting. Keep its reference, inspect
 | `xq pause --abort --if-active job-12` | Pause and stop this job in one operation if it is still active and cancellable. |
 | `xq resume` | Resume dispatch. Resuming an empty, healthy queue leaves startup to the next submission. |
 | `xq doctor` | Inspect builder health and recovery diagnostics. |
+| `xq recheck job-12 --if-block TOKEN` | Ask XQ to verify one successful job that left processes behind. Use the command from `xq status job-12`. |
 | `xq recover` | Recheck an interrupted or blocked queue after addressing the problem. An unpaused queue can start waiting jobs. |
 
 For a delayed pause or resume, take the `queue_token` from `xq status --json`
@@ -185,6 +186,25 @@ change a live worker's `PATH` or `DEVELOPER_DIR`. For a job that needs a
 specific toolchain, pass it explicitly, for example
 `xq run -- /usr/bin/env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcodebuild -version`.
 See [how the worker chooses its tools](docs/work-items/38-resume-environment.md).
+
+### A job succeeded but the builder stayed blocked
+
+The exit code describes the command. XQ also checks whether anything is
+still using the checkout. It gives short-lived helpers a brief chance to
+exit and can recognize an idle Bazel server left by a command such as
+`steve focus`. A verified server stays warm for the next build.
+
+1. Run `xq doctor` from the affected repository. Use the job reference it
+   reports, such as `job-12`. Process IDs are separate.
+2. Run `xq status job-12` and check its source, commit and command.
+3. If it offers `xq recheck`, run the printed command once. XQ checks the
+   exact block, processes and checkout before restoring that slot. It keeps
+   a manual pause in place. Waiting jobs can start on an unpaused queue.
+
+If verification fails, keep the builder untouched and review the diagnostic.
+An interrupted build, a busy or unrecognized server, another surviving helper
+or a tracked edit can still prevent restoration. See the
+[Bazel checks and their limits](docs/validation/target-mac.md#persistent-bazel-servers).
 
 ## Run parallel builds
 
@@ -254,6 +274,11 @@ agent uses a shared copy of `xq` at `~/.local/share/xcodequeue/agents/xq`.
 No project files or shell startup files are changed. `xq agents` checks the
 files against the current binary. After upgrading, repeat the install command
 to update the helper and any unmodified integration files.
+
+The updated skill lets an agent request one recheck of its own successful
+job using `job.recheck_token` from `xq status JOB --json`. XQ decides whether
+to release the checkout. The skill leaves queue-wide recovery, stopping a
+daemon and changing the pause state to the operator.
 
 | Client | After installation |
 | --- | --- |
@@ -368,6 +393,8 @@ the Swift tests against the current and older CLIs. Add `--race` to enable
 the Go race detector, including in the CLI used by end-to-end tests.
 The checks use temporary repositories and require no Accessibility access.
 Use `go test ./...` for just the Go suite.
+Set `XQ_TEST_BAZEL` to an absolute path to a local macOS Bazel binary to
+include the [persistent server tests](docs/validation/target-mac.md#persistent-bazel-servers).
 
 The [GUI guide](gui/README.md) covers native window tests.
 [Try parallel Xcode builds](docs/validation/parallel-xcode.md) in a disposable
