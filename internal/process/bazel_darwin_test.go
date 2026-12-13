@@ -85,6 +85,9 @@ func TestBazelReportOnlyEmitsFixedCategories(t *testing.T) {
 		"original failure: " + bazelrpc.ErrIdentity.Error(): "identity_unspecified",
 		"original failure: " + checkServerInfo.Error():      "server_info_file",
 		bazelrpc.ErrBusy.Error():                            "client_connected",
+		bazelrpc.ErrReply.Error():                           "command_reply",
+		bazelrpc.ErrReply.Error() + " [bazel:private]":      "command_reply",
+		bazelrpc.ErrReply.Error() + " [bazel:command_pid]":  "command_pid",
 	} {
 		if got := bazelExitReason(message); got != want {
 			t.Fatalf("exit check = %q, want %q", got, want)

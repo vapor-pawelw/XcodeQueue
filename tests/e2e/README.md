@@ -44,7 +44,9 @@ and shallow clones skip checks for missing revisions. Use
 Run `-run '^TestBazel(IdleServer|BuilderPool)$'` with `XQ_TEST_BAZEL` to
 include both server fixtures. They exercise the command lock, missing
 server metadata, a transient client, multiple output bases and an upgrade
-from one builder to two. The `draining` and `draining-relay` cases check
+from one builder to two. The `recheck` case also verifies that optional
+live probes preserve the block, admission, checkout and JVM, and skip
+busy connections and workers. The `draining` and `draining-relay` cases check
 that two detached helpers can finish naturally and that a new descendant
 still prevents checkout restoration. The `retired` and `retired-wrapper` cases let
 the original JVM exit on its idle timeout after a successful legacy job

@@ -476,11 +476,24 @@ recorded reason. `observation` and `candidates` describe what XQ sees now.
 For example, the JVM can match while a separate helper still holds the
 job open. A matching record alone never authorizes checkout restoration.
 
-For support, share only the JSON from **this** command. It omits paths,
-arguments, log text, PIDs and control tokens. Ordinary `doctor` and
-`status` include local details. See the
+For support, share the JSON from **this** command. It omits paths,
+arguments, log text, PIDs and control tokens. If the refused recheck
+printed a code such as `[bazel:command_exit]`, include just that code
+alongside the report. It describes the earlier attempt. Keep the full
+error, ordinary `doctor` and `status` output local. See the
 [report guide](docs/validation/target-mac.md#diagnosing-a-successful-job-without-contacting-bazel)
 and [Bazel checks and their limits](docs/validation/target-mac.md#persistent-bazel-servers).
+
+If `observation` says `live_records_match` after a refused recheck, you can
+test the running server separately. This can update Bazel's own command log.
+
+```sh
+xq doctor --bazel job-12 --probe-idle --json
+```
+
+`idle_probe: "idle_confirmed"` means the same servers answered the
+nonblocking check at that moment. The checkout stays blocked. This
+diagnostic cannot start a server, restore files or dispatch a job.
 
 ## State, logs, and cleanup
 

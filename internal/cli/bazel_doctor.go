@@ -22,9 +22,7 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 	if err != nil {
 		return errors.New("cannot read the registered queue for this report")
 	}
-	state, ok := q.store.(interface {
-		DiagnosticSnapshot(context.Context) (model.QueueSnapshot, error)
-	})
+	state, ok := q.store.(ports.DiagnosticStore)
 	if !ok {
 		return errors.New("the queue does not support passive diagnostics")
 	}
@@ -44,7 +42,9 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 	if !ok {
 		return errors.New("this worker does not support Bazel diagnostics")
 	}
-	report, err := worker.DiagnoseBazel(ctx, snap, *job, cmd.bazelOutputBase)
+	report, err := worker.DiagnoseBazel(ctx, snap, *job, ports.BazelDiagnosticOptions{
+		OutputBase: cmd.bazelOutputBase, ProbeIdle: cmd.probeIdle,
+	})
 	if err != nil {
 		return err
 	}
@@ -89,7 +89,12 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 	if report.OutputBase != "" {
 		fmt.Fprintf(&text, "Output base: %s\n", report.OutputBase)
 	}
-	fmt.Fprintln(&text, "Read-only observation. No command was sent to Bazel. This does not clear a block or confirm idle activity.")
+	if cmd.probeIdle {
+		fmt.Fprintf(&text, "Live server check: %s\n", report.IdleProbe)
+		fmt.Fprintln(&text, "The builder remains blocked. Only a separate recheck can verify the checkout and restore it.")
+	} else {
+		fmt.Fprintln(&text, "Read-only observation. No command was sent to Bazel. This does not clear a block or confirm idle activity.")
+	}
 	_, err = io.WriteString(out, text.String())
 	return err
 }

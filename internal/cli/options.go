@@ -36,6 +36,7 @@ type command struct {
 
 	historyLimit    *int // nil includes all completed jobs.
 	bazelOutputBase string
+	probeIdle       bool
 }
 
 func parse(args []string) (command, error) {
@@ -120,6 +121,13 @@ func parse(args []string) (command, error) {
 		})
 	case "doctor":
 		flags.BoolVar(&cmd.json, "json", false, "")
+		flags.BoolFunc("probe-idle", "", func(value string) error {
+			if value != "true" || cmd.probeIdle {
+				return errors.New("use --probe-idle once without a value")
+			}
+			cmd.probeIdle = true
+			return nil
+		})
 		flags.Func("bazel", "", func(ref string) error {
 			if ref == "" || ref[0] == '-' || cmd.jobRef != "" {
 				return errors.New("expected one job reference")
@@ -192,6 +200,8 @@ func parse(args []string) (command, error) {
 		return command{}, errors.New("xq status: --history-limit cannot be used with a job reference")
 	case cmd.name == "doctor" && cmd.bazelOutputBase != "" && cmd.jobRef == "":
 		return command{}, errors.New("xq doctor: --bazel-output-base requires --bazel JOB")
+	case cmd.probeIdle && (cmd.jobRef == "" || cmd.bazelOutputBase != ""):
+		return command{}, errors.New("xq doctor: --probe-idle requires --bazel JOB and does not accept a replacement output base")
 	case cmd.name == "recheck" && cmd.ifBlock == "":
 		return command{}, errors.New("xq recheck requires --if-block TOKEN from xq status JOB --json")
 	case cmd.ifQueue != "" && cmd.abort:

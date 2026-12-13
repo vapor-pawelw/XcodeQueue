@@ -26,6 +26,12 @@ import (
 // Require a completed, nonblocking info request from each original server
 // and repeat the process and server checks before returning the checkout.
 func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
+	return s.verifyBazel(ctx, c, nil)
+}
+
+// An explicit diagnostic can only check the nonempty set of servers it
+// just observed. Losing that set must never select batch or retired mode.
+func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expected map[procInfo]bazelrpc.Server) error {
 	spec, leader, scan := c.spec, c.leader, c.scan
 	if spec.ClientExit == nil || leader == nil || leader.PID <= 1 || leader.GroupID != leader.PID ||
 		len(scan.unknown) != 0 {
@@ -46,7 +52,7 @@ func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
 	// A successful test can leave both the warm JVM and short-lived
 	// helpers. Wait only in the supervising worker, before any RPC. A
 	// recheck or recovery must still give an immediate verdict on survivors.
-	var original map[procInfo]bazelrpc.Server
+	original := expected
 	if hasHelpers && c.onExit && spec.ClientExit.Code == 0 {
 		scan, original, err = s.awaitBazelHelpers(ctx, c, since)
 		if err != nil {
@@ -59,7 +65,7 @@ func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
 	if err != nil && (!errors.Is(err, bazelrpc.ErrBusy) || len(before) == 0) {
 		return err
 	}
-	if original != nil && !maps.Equal(original, before) {
+	if original != nil && (len(original) == 0 || !maps.Equal(original, before)) {
 		return checkServerChanged
 	}
 	code := spec.ClientExit.Code
@@ -98,14 +104,14 @@ func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
 	rescan := func() error {
 		again, err := scanJob(spec, since, leader)
 		if err != nil || len(again.unknown) != 0 || !slices.Equal(again.marked, scan.marked) {
-			return errors.New("the job processes changed during the Bazel check")
+			return checkRescan
 		}
 		after, err := s.bazelServers(ctx, spec, again.marked)
 		if err != nil {
 			return err
 		}
 		if !maps.Equal(before, after) {
-			return errors.New("the Bazel servers changed during verification")
+			return checkServerSet
 		}
 		return nil
 	}

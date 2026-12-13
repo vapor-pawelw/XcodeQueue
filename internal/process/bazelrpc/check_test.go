@@ -112,6 +112,28 @@ func TestCommandResult(t *testing.T) {
 	}
 }
 
+func TestReplyDiagnosticDoesNotIncludePayloads(t *testing.T) {
+	s, err := Parse(testRecord("127.0.0.1:6001"), 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for raw, code := range map[string]string{
+		"":                                     "command_incomplete",
+		"not a message":                        "command_frame",
+		frame("\x0a\x07private" + pid + done):  "command_identity",
+		frame(auth + "\x12\x07private" + done): "command_pid",
+		frame(auth + done + "\x28\x01" + "\x1a\x07private"): "command_exit",
+	} {
+		err := s.result([]byte(raw))
+		if !errors.Is(err, ErrReply) || ReplyCode(err) != code || RecordedReplyCode(err.Error()) != code || strings.Contains(err.Error(), "private") {
+			t.Errorf("expected a redacted %s refusal, got %v", code, err)
+		}
+	}
+	if got := RecordedReplyCode(ErrReply.Error() + " [bazel:private-path]"); got != "command_reply" {
+		t.Fatalf("unexpected stored category %q", got)
+	}
+}
+
 func localCommandServer(t *testing.T, handler http.HandlerFunc) (Server, net.Conn) {
 	t.Helper()
 	h := httptest.NewUnstartedServer(handler)
@@ -136,14 +158,14 @@ func TestOnlyOneFixedNonblockingCommand(t *testing.T) {
 	for _, test := range []struct {
 		name, status string
 		code         int
-		want         bool
+		failure      string
 	}{
-		{"success", "0", http.StatusOK, true},
-		{"no trailers", "", http.StatusOK, false},
-		{"rpc error", "7", http.StatusOK, false},
-		{"redirect", "0", http.StatusTemporaryRedirect, false},
-		{"http error", "0", http.StatusNotFound, false},
-		{"oversize", "0", http.StatusOK, false},
+		{"success", "0", http.StatusOK, ""},
+		{"no trailers", "", http.StatusOK, "command_status"},
+		{"rpc error", "7", http.StatusOK, "command_status"},
+		{"redirect", "0", http.StatusTemporaryRedirect, "command_headers"},
+		{"http error", "0", http.StatusNotFound, "command_headers"},
+		{"oversize", "0", http.StatusOK, "command_size"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s, conn := localCommandServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -170,8 +192,8 @@ func TestOnlyOneFixedNonblockingCommand(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
-			if err := s.Check(ctx, conn); (err == nil) != test.want {
-				t.Fatalf("accepted=%v, expected=%v", err == nil, test.want)
+			if err := s.Check(ctx, conn); (err == nil) != (test.failure == "") || err != nil && (!errors.Is(err, ErrReply) || ReplyCode(err) != test.failure) {
+				t.Fatalf("got %v, expected %q", err, test.failure)
 			}
 		})
 	}

@@ -54,6 +54,7 @@ working directory from the client event.
 | `xq pause --abort --if-active JOB [--if-job TOKEN]` | Atomically pause and request cancellation of a matching active job. A refusal leaves pause and the jobs unchanged. |
 | `xq recheck JOB --if-block TOKEN [--bazel-output-base PATH]` | Revalidate a successful job's process block and restore the corresponding checkout if verified. Preserve pause and all other blocks. |
 | `xq doctor --bazel JOB [--bazel-output-base PATH] [--json]` | Observe a successful job's existing process block on macOS. Report fixed diagnostic categories without contacting the server or changing the queue. Exit 0 confirms report collection only. |
+| `xq doctor --bazel JOB --probe-idle [--json]` | Optionally contact the same live server set using the nonblocking command check. May update Bazel's own log. Reports `idle_probe` without restoring files or changing the queue. Exit 0 confirms report collection only. |
 | `xq doctor [--json]` / `xq recover` | Inspect diagnostics or explicitly recover interrupted work. Recovery preserves pause, rechecks pending deadlines and can dispatch work if unpaused. |
 | `xq route [--json]` | Read-only check of the actual build directory. Return `queue` for registered Git repositories or `direct` for unrelated folders. An unresolved registration is an error. |
 | `xq agents [--json]` | Compare account integration files with this binary. Client-side trust is separate. |

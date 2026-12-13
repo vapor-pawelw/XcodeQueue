@@ -48,7 +48,9 @@ xq recheck JOB --if-block TOKEN
 xq status --history-limit 0
 ```
 
-XQ verifies the processes and checkout. Waiting jobs may start if the queue is unpaused. If XQ refuses that recheck for a Bazel, Bazelisk or Steve job and the same job is still blocked, immediately run `xq doctor --bazel JOB --json`. Include only this redacted JSON with the blocked job number and test result. Keep ordinary status, logs, tokens and local paths private.
+XQ verifies the processes and checkout. Waiting jobs may start if the queue is unpaused. If XQ refuses that recheck for a Bazel, Bazelisk or Steve job and the same job is still blocked, immediately run `xq doctor --bazel JOB --json`.
+
+Report the job number, test result and redacted JSON. If XQ included a short diagnostic code such as `[bazel:command_exit]` in the recheck refusal, include that code separately. It describes the original attempt. The later observation may differ. Keep full stderr, ordinary status, logs, tokens and local paths private. Only use `--probe-idle` when the user explicitly asks for a live server check.
 
 A report never authorizes release. If the command is unavailable, the token is missing or the target changed, report the block and stop. Never infer a free slot from log output, an elapsed timeout or a missing client process. Do not retry the build directly, stop a daemon, or fall back to `xq recover`.
 

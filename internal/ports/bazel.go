@@ -26,6 +26,19 @@ type BazelReport struct {
 	Candidates     []BazelCandidate `json:"candidates,omitempty"`
 	Omitted        int              `json:"omitted,omitempty"`
 	OutputBase     string           `json:"output_base,omitempty"`
+	IdleProbe      string           `json:"idle_probe,omitempty"`
+}
+
+// ProbeIdle is an explicit request to contact already verified live servers.
+// The zero value and the retired-server path are always passive.
+type BazelDiagnosticOptions struct {
+	OutputBase string
+	ProbeIdle  bool
+}
+
+// DiagnosticStore reads an immutable revision without creating lock files.
+type DiagnosticStore interface {
+	DiagnosticSnapshot(context.Context) (model.QueueSnapshot, error)
 }
 
 type BazelCandidate struct {
@@ -37,12 +50,12 @@ type BazelCandidate struct {
 	Check       string `json:"check"`
 }
 
-// Only the runner selects the builder. The supervisor never touches queue
-// state and must not send a command to any server for this report.
+// Only the runner selects the builder and serializes an optional live probe.
+// The supervisor must never restore a checkout or update queue evidence.
 type BazelDiagnostics interface {
-	DiagnoseBazel(context.Context, model.QueueSnapshot, model.Job, string) (BazelReport, error)
+	DiagnoseBazel(context.Context, model.QueueSnapshot, model.Job, BazelDiagnosticOptions) (BazelReport, error)
 }
 
 type BazelObserver interface {
-	ObserveBazel(context.Context, ProcessSpec, model.ProcessIdentity, string, string) BazelReport
+	ObserveBazel(context.Context, ProcessSpec, model.ProcessIdentity, string, BazelDiagnosticOptions) BazelReport
 }

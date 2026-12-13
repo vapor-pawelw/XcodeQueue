@@ -20,6 +20,10 @@ func TestDoctorBazelUsage(t *testing.T) {
 		{"--bazel", "job-6", "--bazel-output-base", "/"},
 		{"--bazel", "job-6", "--bazel-output-base", "/one", "--bazel-output-base", "/two"},
 		{"--bazel", "job-6", "--if-block", "token"},
+		{"--probe-idle"}, {"--probe-idle", "--json"},
+		{"--probe-idle", "--bazel", "job-6", "--bazel-output-base", "/base"},
+		{"--bazel", "job-6", "--probe-idle", "--probe-idle"},
+		{"--bazel", "job-6", "--probe-idle=false"},
 		{"--bazel", "job-6", "job-7"},
 	} {
 		if got := invoke(t.Context(), &CLI{}, ".", append([]string{"doctor"}, args...)...); got.code != 2 || got.stdout != "" {
@@ -43,9 +47,13 @@ type diagnosticWorker struct {
 	onObserve func()
 }
 
-func (w *diagnosticWorker) DiagnoseBazel(_ context.Context, _ model.QueueSnapshot, job model.Job, hint string) (ports.BazelReport, error) {
+func (w *diagnosticWorker) DiagnoseBazel(_ context.Context, _ model.QueueSnapshot, job model.Job, opts ports.BazelDiagnosticOptions) (ports.BazelReport, error) {
 	w.onObserve()
-	return ports.BazelReport{SchemaVersion: 1, Job: model.JobReference(job.Sequence), Observation: "live_records_match"}, nil
+	r := ports.BazelReport{SchemaVersion: 1, Job: model.JobReference(job.Sequence), Observation: "live_records_match"}
+	if opts.ProbeIdle {
+		r.IdleProbe = "command_result"
+	}
+	return r, nil
 }
 
 func TestDoctorBazelOnlyReportsTheObservedBlock(t *testing.T) {
@@ -70,7 +78,16 @@ func TestDoctorBazelOnlyReportsTheObservedBlock(t *testing.T) {
 	run := func() result {
 		return invoke(t.Context(), c, ".", "doctor", "--json", "--bazel", "job-6", "--bazel-output-base", "/private/base")
 	}
-	if got := run(); got.code != 0 || !json.Valid([]byte(got.stdout)) || strings.Contains(got.stdout, "private") || got.stderr != "" {
+	if got := run(); got.code != 0 || !json.Valid([]byte(got.stdout)) || strings.Contains(got.stdout, "idle_probe") || strings.Contains(got.stdout, "private") || got.stderr != "" {
+		t.Fatal(got)
+	}
+	probe := func() result {
+		return invoke(t.Context(), c, ".", "doctor", "--json", "--bazel", "job-6", "--probe-idle")
+	}
+	if got := probe(); got.code != 0 || !strings.Contains(got.stdout, `"idle_probe":"command_result"`) || strings.Contains(got.stdout, "private") || got.stderr != "" {
+		t.Fatal(got)
+	}
+	if got := invoke(t.Context(), c, ".", "doctor", "--bazel", "job-6", "--probe-idle"); got.code != 0 || !strings.Contains(got.stdout, "Live server check: command_result") || strings.Contains(got.stdout, "No command was sent") {
 		t.Fatal(got)
 	}
 	w.onObserve = func() { block.Token, block.Active.Token = "replacement", "replacement" }

@@ -62,6 +62,8 @@ If XQ refuses that recheck for a Bazel, Bazelisk or Steve job and the same job i
 "$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" doctor --bazel "$JOB" --json
 ```
 
-Include only this redacted JSON with the blocked job number and test result. Keep ordinary status, logs, tokens and local paths private. A report never authorizes release. If the command is unavailable, the token is missing or the target changed, report the block and stop.
+Report the job number, test result and redacted JSON. If XQ included a short diagnostic code such as `[bazel:command_exit]` in the recheck refusal, include that code separately. It describes the original attempt. The later observation may differ. Keep full stderr, ordinary status, logs, tokens and local paths private. Only use `--probe-idle` when the user explicitly asks for a live server check.
+
+A report never authorizes release. If the command is unavailable, the token is missing or the target changed, report the block and stop.
 
 Never infer that a slot is free from log output, an elapsed timeout or a missing client process. Do not retry the build directly, stop a daemon, or fall back to `recover`. Leave registration, queue controls, queue-wide recovery and cleanup to the user unless explicitly requested.

@@ -19,6 +19,10 @@ func (m bazelMismatch) Error() string {
 		message = "XQ could not confirm that all extra job processes exited"
 	case checkProcessesChanged:
 		message = "The job processes changed while XQ waited for helpers to exit"
+	case checkRescan:
+		message = "The job processes changed during the Bazel check"
+	case checkServerSet:
+		message = "The Bazel servers changed during verification"
 	}
 	return message + " [bazel:" + string(m) + "]"
 }
@@ -38,7 +42,7 @@ func bazelReason(err error) string {
 	case errors.Is(err, bazelrpc.ErrBusy):
 		return "client_connected"
 	case errors.Is(err, bazelrpc.ErrReply):
-		return "command_reply"
+		return bazelrpc.ReplyCode(err)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return "interrupted"
 	case errors.Is(err, bazelrpc.ErrIdentity):
@@ -55,7 +59,10 @@ func bazelExitReason(message string) string {
 			return string(m)
 		}
 	}
-	for _, err := range []error{bazelrpc.ErrBusy, bazelrpc.ErrReply, bazelrpc.ErrIdentity} {
+	if strings.Contains(message, bazelrpc.ErrReply.Error()) {
+		return bazelrpc.RecordedReplyCode(message)
+	}
+	for _, err := range []error{bazelrpc.ErrBusy, bazelrpc.ErrIdentity} {
 		if strings.Contains(message, err.Error()) {
 			return bazelReason(err)
 		}
@@ -80,6 +87,8 @@ var (
 	checkBuilder          = identityCheck("builder_identity")
 	checkProcessList      = identityCheck("process_list")
 	checkProcessesChanged = identityCheck("processes_changed")
+	checkRescan           = identityCheck("processes_changed_after_command")
+	checkServerSet        = identityCheck("servers_changed_after_command")
 	checkProcessCwd       = identityCheck("process_cwd")
 	checkNonJava          = identityCheck("marked_non_java")
 	checkServerParent     = identityCheck("jvm_parent")

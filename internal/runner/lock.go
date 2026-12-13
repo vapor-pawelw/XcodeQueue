@@ -59,11 +59,17 @@ func tryLock(stateDir string) (*workerLock, bool, error) {
 }
 
 func tryNamedLock(stateDir, name string) (*workerLock, bool, error) {
+	return tryOpenLock(stateDir, name, os.O_RDWR|os.O_CREATE)
+}
+
+// A diagnostic can coordinate with an existing worker without creating
+// any files, even when an older installation has no startup lock.
+func tryOpenLock(stateDir, name string, flags int) (*workerLock, bool, error) {
 	if !filepath.IsAbs(stateDir) {
 		return nil, false, fmt.Errorf("state directory %q is not absolute", stateDir)
 	}
 	path := filepath.Join(stateDir, name)
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(path, flags|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, false, fmt.Errorf("open worker lock %s: %w", path, err)
 	}

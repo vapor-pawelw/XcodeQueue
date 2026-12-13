@@ -360,6 +360,39 @@ logs, command lines and server records local. If the job is ineligible or its
 block changes during collection, the command refuses without printing a
 partial report.
 
+#### Testing a live command lock while keeping the builder blocked
+
+When a refused recheck is followed by `live_records_match`, the earlier
+reason may be unavailable. An operator can explicitly test the command
+lock against the **currently observed** JVMs.
+
+```sh
+xq -C /path/to/worktree doctor --bazel job-12 --probe-idle --json
+```
+
+The report includes the passive fields above and the optional `idle_probe`
+field. This mode can update Bazel's own command log. It uses existing XQ
+coordination files, verifies the same block under worker ownership and
+never asks a worker to stop. It sends at most one nonblocking
+`info --nofetch server_pid` request per matched JVM. There is no client
+launch, retired-server fallback, checkout restoration or queue update.
+The output-base option is mutually exclusive with the live probe.
+
+| `idle_probe` | Interpretation |
+| --- | --- |
+| `idle_confirmed` | Each original JVM answered and the process checks still matched. This point-in-time result cannot authorize restoration or explain a past refusal by itself. |
+| `not_attempted` | Inspect `observation` and the candidates. A surviving process, visible client or missing server can prevent the request. |
+| `worker_busy`, `coordination_unavailable` | XQ did not obtain exclusive access using the existing locks. It left the worker and queue alone. |
+| `client_connected` | Another client or an occupied command lock prevented verification. |
+| `command_disabled`, `command_deadline`, `command_transport` | The request was disabled, exceeded its deadline or could not complete the exchange. |
+| Other `command_*` codes | A named response check failed. The report excludes server text, headers and raw response data. |
+| A changed process, launch, JVM or record | Keep the block. The original observation could not be confirmed. |
+
+Keep the same limits on sharing as for the passive report. Only a
+separately authorized, job-specific recheck can release the checkout,
+and it repeats all of its checks. The report itself is never an input
+to that decision.
+
 #### When the original JVM has already exited
 
 After a successful command with `tool_activity_unverified`, only

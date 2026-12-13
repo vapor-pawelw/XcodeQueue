@@ -214,6 +214,9 @@ echo 'generated workspace'
 						t.Fatal(r)
 					}
 					replacement := pidFrom(t, pidFile)
+					if got := f.bazelReport(id, base, "--probe-idle"); got.Observation != "replacement_server" || got.IdleProbe != "not_attempted" {
+						t.Fatal("diagnostic accepted a replacement server", got)
+					}
 					f.refuse(f.task, check...)
 					if replacement == server || !alive(replacement) || f.jobRef(id) != commit ||
 						f.checkoutState(f.builder).Head != commit || f.job(id).RecheckToken != token {
@@ -247,6 +250,7 @@ echo 'generated workspace'
 				f.ok(f.task, recheck...)
 			case "recheck":
 				f.awaitFile(release + ".pid")
+				f.waitWorkerExit()
 				child := pidFrom(t, release+".pid")
 				if job.RecheckToken == "" || f.jobRef(id) != commit {
 					t.Fatalf("extra helper did not hold checkout: %s", result)
@@ -254,6 +258,9 @@ echo 'generated workspace'
 				recheck := []string{"recheck", id, "--if-block", job.RecheckToken}
 				if report := f.bazelReport(id, base); report.AtExit != "marked_non_java" || report.Observation != "marked_non_java" || len(report.Candidates) != 2 || len(report.LogSurvivors) != 2 {
 					t.Fatalf("did not distinguish a surviving helper from its server: %+v", report)
+				}
+				if got := f.bazelReport(id, base, "--probe-idle"); got.IdleProbe != "not_attempted" {
+					t.Fatal("probed despite a surviving helper", got)
 				}
 				if got := f.refuse(f.repo, recheck...); !strings.Contains(got.stderr, "[bazel:marked_non_java]") {
 					t.Fatal("live survivor hid the failed check", got)
@@ -283,12 +290,16 @@ echo 'generated workspace'
 				if report := f.bazelReport(id, base); report.Observation != "live_records_match" || len(report.Candidates) != 1 {
 					t.Fatalf("server records should now agree: %+v", report)
 				}
+				f.checkLiveBazelReport(id, base, commit, job.RecheckToken, server)
 				// Run an independent command on the exact same server. It is
 				// deliberately outside the submitted process group and has no
 				// job marker. The server must not count as idle until it ends.
 				f.holdBazelCommand(bazel, args, func() {
 					if report := f.bazelReport(id, base); report.Observation != "client_connected" && report.Observation != "client_present" {
 						t.Fatalf("missed busy client: %+v", report)
+					}
+					if got := f.bazelReport(id, base, "--probe-idle"); got.IdleProbe != "not_attempted" {
+						t.Fatal("probed while the server was busy", got)
 					}
 					f.refuse(f.repo, recheck...)
 					f.refuse(f.repo, "recover")
@@ -391,6 +402,9 @@ func (f *fixture) checkRetiredBazel(id, token, base, commit string, server int, 
 	}
 	if report := f.bazelReport(id, base, hint...); report.Observation != "no_live_candidates" || report.OutputBase != "retired_records_match" {
 		t.Fatalf("retired server was not recognized: %+v", report)
+	}
+	if got := f.bazelReport(id, base, "--probe-idle"); got.IdleProbe != "not_attempted" || exists(pidFile) {
+		t.Fatal("probed a retired server", got)
 	}
 	f.refuse(f.task, "recover")
 	f.refuse(f.task, "recheck", id, "--if-block", "old-"+token)

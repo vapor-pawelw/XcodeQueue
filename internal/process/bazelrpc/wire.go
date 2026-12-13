@@ -112,16 +112,18 @@ func (s Server) result(raw []byte) error {
 	finished := false
 	for len(raw) > 0 {
 		if finished || len(raw) < 5 || raw[0] != 0 {
-			return ErrReply
+			return commandFrame
 		}
 		size := binary.BigEndian.Uint32(raw[1:5])
 		raw = raw[5:]
 		var f fields
 		if uint64(size) > uint64(len(raw)) ||
 			!f.parse(raw[:size], blob, blob, blob, varint, varint, blob, varint, blob, blob) ||
-			subtle.ConstantTimeCompare(f.data[1], []byte(s.response)) != 1 ||
 			f.number[4] > 1 || f.number[7] != 0 || f.data[8] != nil {
-			return ErrReply
+			return commandFrame
+		}
+		if subtle.ConstantTimeCompare(f.data[1], []byte(s.response)) != 1 {
+			return commandIdentity
 		}
 		finished = f.number[4] == 1
 		if finished && f.number[5] == 9 {
@@ -129,14 +131,20 @@ func (s Server) result(raw []byte) error {
 		}
 		// A FailureDetail may accompany the busy exit above. Never
 		// interpret a response containing one as a success.
-		if f.number[5] != 0 || f.data[9] != nil || !bytes.HasPrefix(want, f.data[2]) {
-			return ErrReply
+		if f.number[5] != 0 || f.data[9] != nil {
+			return commandExit
+		}
+		if !bytes.HasPrefix(want, f.data[2]) {
+			return commandPID
 		}
 		want = want[len(f.data[2]):]
 		raw = raw[size:]
 	}
-	if !finished || len(want) != 0 {
-		return ErrReply
+	if !finished {
+		return commandIncomplete
+	}
+	if len(want) != 0 {
+		return commandPID
 	}
 	return nil
 }

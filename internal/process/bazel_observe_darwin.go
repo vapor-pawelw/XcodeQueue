@@ -16,13 +16,16 @@ import (
 
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
+	"xcodequeue/internal/process/bazelrpc"
 )
 
-// ObserveBazel is deliberately separate from Inspect. It can read the
-// server's records and check the recorded listener in the process table.
-// It never dials a socket, queries the command lock or updates tool evidence.
-func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, leader model.ProcessIdentity, message, hint string) ports.BazelReport {
+// ObserveBazel never updates tool evidence. The default report checks
+// only local records. Contacting live servers requires explicit opt-in.
+func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, leader model.ProcessIdentity, message string, opts ports.BazelDiagnosticOptions) ports.BazelReport {
 	r := ports.BazelReport{AtExit: bazelExitReason(message), Platform: "darwin/" + runtime.GOARCH}
+	if opts.ProbeIdle {
+		r.IdleProbe = "not_attempted"
+	}
 	// Older workers stored one generic mismatch. Their log may still
 	// distinguish an extra process from a JVM after both have exited.
 	if tail, err := (Logs{MaxBytes: 64 << 10}).Tail(ctx, spec.Log, 200); err == nil {
@@ -71,26 +74,61 @@ func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, l
 	r.Marked, r.Unknown = len(scan.marked), len(scan.unknown)
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	s.observeBazelCandidates(ctx, spec, since, scan.marked, &r)
+	servers := s.observeBazelCandidates(ctx, spec, since, scan.marked, &r)
 	switch {
 	case r.GroupMembers != 0:
 		r.Observation = "group_active"
 	case r.Unknown != 0:
 		r.Observation = "unattributed_process"
 	case r.Observation == "no_live_candidates" && spec.ClientExit.RequireIdleServer:
-		r.OutputBase = observeBazelBase(spec, since, hint)
-	case hint != "":
+		r.OutputBase = observeBazelBase(spec, since, opts.OutputBase)
+	case opts.OutputBase != "":
 		r.OutputBase = "not_used"
+	}
+	if opts.ProbeIdle && r.Observation == "live_records_match" && opts.OutputBase == "" {
+		c := clientCompletion{spec: spec, leader: &leader, tools: tools, scan: scan}
+		r.IdleProbe = s.probeObservedBazel(ctx, c, since, r.LaunchMatches, servers)
 	}
 	return r
 }
 
+// Do not contact a later JVM, fall back to another output base, retry a
+// busy command or take a retired server's startup lock. A positive result
+// is only a point-in-time diagnosis, never authority to restore a slot.
+func (s *Supervisor) probeObservedBazel(ctx context.Context, c clientCompletion, since startTime, launchMatches bool, servers map[procInfo]bazelrpc.Server) string {
+	if !launchMatches || c.leader == nil {
+		return "launch_mismatch"
+	}
+	exit := c.spec.ClientExit
+	if exit == nil || exit.Code != 0 || exit.Recheck != nil || c.onExit || len(servers) == 0 {
+		return "not_attempted"
+	}
+	for proc := range servers {
+		if startTimeOf(exit.At).before(proc.Start) {
+			return "replacement_server"
+		}
+	}
+	// Candidate inspection can be slow. Refresh process evidence before
+	// the command instead of relying on the earlier passive report.
+	if members, err := liveMembers(c.leader); err != nil || len(members) != 0 {
+		return "group_changed"
+	}
+	scan, err := scanJob(c.spec, since, c.leader)
+	if err != nil || len(scan.unknown) != 0 || !slices.Equal(scan.marked, c.scan.marked) {
+		return "processes_changed"
+	}
+	if err := s.verifyBazel(ctx, c, servers); err != nil {
+		return bazelReason(err)
+	}
+	return "idle_confirmed"
+}
+
 // Continue after a mismatch to distinguish a rejected server from an
 // additional helper. A parent relationship is context, never a clearance.
-func (s *Supervisor) observeBazelCandidates(ctx context.Context, spec ports.ProcessSpec, since startTime, marked []procInfo, r *ports.BazelReport) {
+func (s *Supervisor) observeBazelCandidates(ctx context.Context, spec ports.ProcessSpec, since startTime, marked []procInfo, r *ports.BazelReport) map[procInfo]bazelrpc.Server {
 	const limit = 16
 	var parents []int
-	servers := make(map[int]bool)
+	servers := make(map[procInfo]bazelrpc.Server)
 	exited := startTimeOf(spec.ClientExit.At)
 	err := s.visitBazelProcesses(ctx, spec, marked, func(p procInfo, marked bool) error {
 		if len(r.Candidates) >= limit {
@@ -112,7 +150,7 @@ func (s *Supervisor) observeBazelCandidates(ctx context.Context, spec ports.Proc
 		} else {
 			server, err := bazelServer(spec, p)
 			if err == nil {
-				servers[p.PID] = true
+				servers[p] = server
 				_, err = bazelSockets(p, server.Address(), netip.AddrPort{})
 			}
 			c.Check = bazelReason(err)
@@ -135,13 +173,18 @@ func (s *Supervisor) observeBazelCandidates(ctx context.Context, spec ports.Proc
 		return nil
 	})
 	for i, pid := range parents {
-		r.Candidates[i].ServerChild = servers[pid]
+		for server := range servers {
+			if server.PID == pid {
+				r.Candidates[i].ServerChild = true
+				break
+			}
+		}
 	}
 	if err != nil {
 		r.Observation = bazelReason(err)
 	}
 	if r.Observation != "" {
-		return
+		return nil
 	}
 	switch {
 	case r.Omitted != 0:
@@ -151,6 +194,7 @@ func (s *Supervisor) observeBazelCandidates(ctx context.Context, spec ports.Proc
 	default:
 		r.Observation = "live_records_match"
 	}
+	return servers
 }
 
 // Only known categories leave this process. A name or flag is a hint for

@@ -24,12 +24,15 @@ func (s Server) Check(ctx context.Context, conn net.Conn) error {
 	if !ok || !s.address.IsValid() || remote.AddrPort() != s.address {
 		return ErrIdentity
 	}
-	if traceFrames || ctx.Err() != nil {
-		return ErrReply
+	if traceFrames {
+		return requestDisabled
+	}
+	if ctx.Err() != nil {
+		return commandDeadline
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetDeadline(deadline); err != nil {
-			return ErrReply
+			return commandTransport
 		}
 	}
 
@@ -51,24 +54,34 @@ func (s Server) Check(ctx context.Context, conn net.Conn) error {
 	url := "http://" + s.address.String() + "/command_server.CommandServer/Run"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(s.requestFrame()))
 	if err != nil {
-		return ErrReply
+		return commandTransport
 	}
 	req.Header.Set("Content-Type", "application/grpc")
 	req.Header.Set("Te", "trailers")
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return ErrReply
+		if ctx.Err() != nil {
+			return commandDeadline
+		}
+		return commandTransport
 	}
 	defer resp.Body.Close()
 	if resp.ProtoMajor != 2 || resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/grpc" ||
 		len(resp.Header.Values("Grpc-Status")) != 0 {
-		return ErrReply
+		return commandHeaders
 	}
 	const limit = 64 << 10
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	status := resp.Trailer.Values("Grpc-Status")
-	if err != nil || len(raw) > limit || len(status) != 1 || status[0] != "0" || ctx.Err() != nil {
-		return ErrReply
+	switch {
+	case ctx.Err() != nil:
+		return commandDeadline
+	case err != nil:
+		return commandRead
+	case len(raw) > limit:
+		return commandLimit
+	case len(status) != 1 || status[0] != "0":
+		return commandStatus
 	}
 	return s.result(raw)
 }
