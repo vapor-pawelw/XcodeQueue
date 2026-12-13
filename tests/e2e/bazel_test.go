@@ -23,9 +23,14 @@ func TestBazelIdleServer(t *testing.T) {
 	if !filepath.IsAbs(bazel) {
 		t.Fatal("XQ_TEST_BAZEL must be absolute")
 	}
-	for _, mode := range []string{"direct", "steve", "recheck", "expired", "failed", "cancelled"} {
+	for _, mode := range []string{"direct", "steve", "recheck", "expired", "failed", "cancelled", "upgrade", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)
+			current := f.xq
+			upgrade := mode == "upgrade" || mode == "replacement"
+			if upgrade {
+				f.xq = releasedBinary(t, "9cf4d1b")
+			}
 			// The wrapper waits for real Bazel. A second surviving process
 			// forces the normal blocked path in the recovery test.
 			steve := filepath.Join(f.repo, "app", "steve")
@@ -40,6 +45,11 @@ shift 4
 case "$mode" in
     recheck) "$helper" "escape=$gate" ;;
     cancelled|warm) exec "$helper" "touch=$gate.pid" "await=$gate" ;;
+    leftover|busy-leftover|upgrade|replacement)
+        "$helper" "onsignal=$gate.stopped" "touch=$gate.pid" "sleep=30s" &
+        "$helper" "await=$gate.pid"
+        if [ "$mode" = busy-leftover ]; then "$helper" "await=$gate"; fi
+        ;;
     failed) exit 1 ;;
 esac
 echo 'generated workspace'
@@ -82,7 +92,7 @@ echo 'generated workspace'
 			argv := append([]string{bazel}, args...)
 			argv = append(argv, "info", "--nofetch", "workspace")
 			var release string
-			if mode == "recheck" || mode == "cancelled" {
+			if mode == "recheck" || mode == "cancelled" || upgrade {
 				release = f.releasePath("extra")
 			}
 			if mode != "direct" {
@@ -114,6 +124,54 @@ echo 'generated workspace'
 				}
 			}
 			switch mode {
+			case "upgrade", "replacement":
+				// Old workers classified cleanup of the helper as an
+				// interrupted tool even when the command succeeded.
+				if job.Diagnostic == nil || job.Diagnostic.Code != "tool_activity_unverified" ||
+					job.RecheckToken != "" || !exists(release+".stopped") || f.jobRef(id) != commit {
+					t.Fatalf("released worker did not reproduce the blocked success: %s", result)
+				}
+				f.waitWorkerExit()
+				f.xq = current
+				f.ok(f.task, "pause")
+				token := f.job(id).RecheckToken
+				if token == "" || !strings.Contains(f.ok(f.task, "status", id).stdout, "--if-block "+token) {
+					t.Fatal("upgrade did not offer to recheck the original successful job")
+				}
+				check := []string{"recheck", id, "--if-block", token}
+				if mode == "replacement" {
+					// A later JVM, even in the same workspace and output base,
+					// cannot establish what happened to the previous client.
+					if r := f.runBinary(f.builder, nil, bazel, append(args, "shutdown")...); r.code != 0 {
+						t.Fatal(r)
+					}
+					f.eventually("original fixture JVM exited", func() (bool, string) {
+						return !alive(server), "original JVM still live"
+					})
+					f.refuse(f.task, check...)
+					if r := f.runBinary(f.builder, nil, bazel, append(args, "info", "--nofetch", "workspace")...); r.code != 0 {
+						t.Fatal(r)
+					}
+					replacement := pidFrom(t, pidFile)
+					f.refuse(f.task, check...)
+					if replacement == server || !alive(replacement) || f.jobRef(id) != commit ||
+						f.checkoutState(f.builder).Head != commit || f.job(id).RecheckToken != token {
+						t.Fatal("a missing or replacement JVM cleared the original block")
+					}
+					return
+				}
+				f.holdBazelCommand(bazel, args, func() {
+					f.refuse(f.task, check...)
+					if f.jobRef(id) != commit || f.checkoutState(f.builder).Head != commit || f.recheckStatus().ReadyToEdit {
+						t.Fatal("upgrade restored a builder while its server was busy")
+					}
+				})
+				f.ok(f.task, check...)
+				f.refuse(f.task, check...)
+				if q := f.recheckStatus(); !q.Paused || !q.ReadyToEdit || f.job(id).RecheckToken != "" || !alive(server) {
+					t.Fatal("recheck failed to preserve the pause and idle server, or left the old token valid")
+				}
+				f.ok(f.task, "resume")
 			case "expired":
 				if job.RecheckToken == "" || job.Diagnostic == nil || job.Diagnostic.Code != "escaped_processes" {
 					t.Fatalf("server lacking idle evidence was accepted: %s", result)
@@ -214,8 +272,57 @@ echo 'generated workspace'
 				if got := f.checkoutState(f.builder); got != before || !alive(server) {
 					t.Fatalf("warm server was lost or checkout not restored: %+v", got)
 				}
+
+				f.checkWarmBazelHelpers(bazel, args, argv, server, commit, before)
 			}
 		})
+	}
+}
+
+// The wrapper finishes successfully but leaves an unrelated member in
+// the job group. Stopping that member used to skip the idle-server probe
+// and permanently block the next job.
+func (f *fixture) checkWarmBazelHelpers(bazel string, args, argv []string, server int, commit string, before checkout) {
+	f.t.Helper()
+	for _, kind := range []string{"leftover", "busy-leftover"} {
+		gate := f.releasePath(kind)
+		argv[3], argv[4] = gate, kind
+		id, _ := f.submit(filepath.Join(f.task, "app"), nil, argv)
+		f.awaitFile(gate + ".pid")
+		pid := pidFrom(f.t, gate+".pid")
+		var job jobStatus
+		finish := func() {
+			f.release(gate)
+			var r result
+			job, r = f.waitDone(id)
+			if job.Outcome != "succeeded" || job.ExitCode == nil || *job.ExitCode != 0 ||
+				!exists(gate+".stopped") || alive(pid) || !alive(server) {
+				f.t.Fatalf("expected a successful client and a stopped helper: %s", r)
+			}
+		}
+		if kind == "leftover" {
+			finish()
+			if job.Diagnostic != nil || job.RecheckToken != "" {
+				f.t.Fatalf("cleanup of a helper hid the idle Bazel server: %+v\n%s", job.Diagnostic, f.ok(f.task, "logs", id).stdout)
+			}
+		} else {
+			f.holdBazelCommand(bazel, args, func() {
+				finish()
+				if job.RecheckToken == "" || job.Diagnostic == nil || job.Diagnostic.Code != "tool_activity_unverified" ||
+					f.recheckStatus().Builder.Health != "blocked" || f.jobRef(id) != commit {
+					f.t.Fatalf("busy server after helper cleanup should keep a recheckable block: %+v", job)
+				}
+				f.refuse(f.task, "recheck", id, "--if-block", job.RecheckToken)
+				if f.jobRef(id) != commit || f.checkoutState(f.builder).Head != commit {
+					f.t.Fatal("busy server lost its pin or checkout")
+				}
+			})
+			f.ok(f.task, "recheck", id, "--if-block", job.RecheckToken)
+		}
+		f.waitRefReleased(id)
+		if got := f.checkoutState(f.builder); got != before || !alive(server) || f.recheckStatus().Builder.Health != "healthy" {
+			f.t.Fatalf("warm server was lost or checkout not restored after stopping a helper: %+v", got)
+		}
 	}
 }
 

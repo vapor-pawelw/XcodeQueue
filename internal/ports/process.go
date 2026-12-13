@@ -30,14 +30,17 @@ type ProcessSpec struct {
 	BuilderSlot   string
 	BuilderRoot   string
 	SlotOutputDir string
-	// Inspect only. The supervisor observed the client's exit but held
-	// the checkout because a process survived outside its session.
+	// Observed client exit for the daemon check, including a later Inspect
+	// of a blocked checkout. Never inferred from a missing process.
 	ClientExit *ClientExit
 }
 
 type ClientExit struct {
 	At   time.Time
 	Code int
+	// XQ had to stop a group member after the client exited successfully.
+	// An empty scan alone cannot clear the tool's outstanding work.
+	RequireIdleServer bool
 }
 
 // Process is owned by internal/process (XQ-04). The implementation provides

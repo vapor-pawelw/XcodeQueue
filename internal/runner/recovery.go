@@ -115,7 +115,10 @@ func (w *worker) verifyLease(ctx context.Context, job model.Job, j model.Recover
 		id := *j.Process
 		spec := w.processSpec(job)
 		if !j.LaunchPending && j.StageStarted && j.SavedCheckout != nil && job.ClientExitWithSurvivors() {
-			spec.ClientExit = &ports.ClientExit{At: *job.ExitedAt, Code: *job.ExitCode}
+			spec.ClientExit = &ports.ClientExit{
+				At: *job.ExitedAt, Code: *job.ExitCode,
+				RequireIdleServer: job.Diagnostic.Code == model.DiagToolUnverified,
+			}
 		}
 		activity, inspectErr = w.deps().Process.Inspect(ctx, &id, spec)
 	case j.LaunchPending:

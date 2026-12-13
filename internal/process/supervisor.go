@@ -317,6 +317,10 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 			return model.ActivityUnverified, err
 		}
 		return model.ActivityUnverified, fmt.Errorf("processes that may belong to the job are running: %s", scan.describeUnknown())
+	case spec.ClientExit != nil && spec.ClientExit.RequireIdleServer && (len(tools) == 0 || s.bazelClient(tools)):
+		// A lost evidence file must not turn a refused tool check into a
+		// generic success just because no job-marked process is left.
+		return model.ActivityUnverified, fmt.Errorf("%w: could not confirm a matching idle Bazel server after group cleanup", ErrToolActivityUnverified)
 	case len(tools) == 0:
 		return model.ActivityStopped, nil
 	}

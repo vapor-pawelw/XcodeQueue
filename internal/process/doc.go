@@ -72,9 +72,11 @@
 // reason. The supervisor then closes Stopping and sends SIGINT, SIGTERM and
 // SIGKILL to every process group in the child's session, waiting
 // GracePeriod, TermPeriod and KillPeriod for the session and group to empty.
-// After a natural leader exit, leftover members are stopped the same way
-// without a stop reason. The exit code is kept whenever the leader exited
-// normally, including a successful exit after SIGINT.
+// After a natural leader exit, the supervisor samples the remaining
+// members for up to 250 ms before signalling any that are still present.
+// Cancellation and timeout skip this grace period. The exit code is kept
+// whenever the leader exited normally, including a successful exit after
+// SIGINT.
 //
 // # Uncertain termination
 //
@@ -110,9 +112,12 @@
 // output base and server records and observes the idle executor twice around
 // a fresh scan. A server from an earlier job may retain that earlier job's
 // marker, so the probe also checks JVMs and clients in the builder.
-// Any unidentified survivor prevents clearance. Inspect may
-// repeat this check only with recorded client exit evidence. Missing command
-// results, cancellations and timeouts cannot use this path. See
+// Any unidentified survivor prevents clearance. If the leader succeeded
+// but XQ had to stop a remaining group member, the built-in check requires
+// at least one verified idle server. All observed servers must predate the
+// leader's exit. Inspect can repeat this check on an older block with
+// recorded client exit evidence. Missing command results, cancellations
+// and timeouts cannot use this path. See
 // docs/validation/target-mac.md for the tested versions and limitations.
 //
 // # Logs

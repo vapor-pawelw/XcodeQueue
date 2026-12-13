@@ -89,12 +89,15 @@ working directory from the client event.
   sample, a count and the local path to the complete report.
 - Only `status JOB --json` can include `job.recheck_token`. This optional
   stale-action guard identifies the queue, admission, slot and exact block.
-  A successful exit with an `escaped_processes` or `server_activity_unverified`
-  diagnostic and complete launch and checkout evidence is required.
+  A successful exit with code 0, no cancellation, and complete launch and
+  checkout evidence is required. Eligible diagnostics are `escaped_processes`,
+  `server_activity_unverified` and `tool_activity_unverified`. For the last
+  case the built-in check requires positive evidence of an idle Bazel
+  server that existed at client exit. An empty scan cannot clear it.
   Active leases or maintenance preclude a recheck. Under exclusive ownership
   the worker verifies the target again and repeats the normal process and
-  checkout checks. An unpaused queue
-  can dispatch pending jobs after the block clears.
+  checkout checks. An unpaused queue can dispatch pending jobs after the
+  block clears.
 - Use a short OS-locked transaction for state mutations and atomic replacement for
   durable state. The same mutation that claims a job checks pause and builder health.
   Abort-and-pause sets pause and records cancellation for the requested active job

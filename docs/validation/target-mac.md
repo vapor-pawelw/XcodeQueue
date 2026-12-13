@@ -186,6 +186,24 @@ The warm-server case runs another command while a wrapper exits successfully.
 XQ keeps the staged checkout and ref until the server becomes idle and
 the job-specific recheck succeeds.
 
+The upgrade case starts a worker from `9cf4d1b` in a full clone. Its
+wrapper exits 0 but leaves a helper in the process group. Stopping that
+helper produced `tool_activity_unverified` without a recheck token. The
+updated CLI offers a token for the existing block, refuses the recheck
+while the JVM is busy, then restores the checkout once it can verify idle
+activity. Pause survives, the token expires and a subsequent job uses the
+same JVM. New workers can verify the idle server at the original exit.
+The replacement case shuts down the fixture JVM and starts another in
+the same output base. Both the empty scan and the new server leave the
+block and the original job ref intact.
+
+A separate Bazel 9.0.0 fixture ran the same sequence in a dedicated builder
+and a two-builder pool. It put the installation under `/var/tmp`, where
+macOS can report the Java path through `/private/var/tmp`. Resolving both
+spellings fixed the first block. The following test wrapper reused the
+server and reproduced the helper block independently. These fixtures use
+real Bazel with local wrappers, without the target app or its Steve binary.
+
 A separate Bazel 7.6.1 run used two local `genrule` targets. The first
 wrote the expected file. The second failed deliberately with exit 1,
 kept its failed job outcome and left the checkout available.
@@ -193,8 +211,9 @@ kept its failed job outcome and left the checkout available.
 ### What XQ can verify
 
 - The supervisor waits for the client and checks the session, process
-  group and surviving job processes. A successful command with short-lived
-  helpers gets a bounded recheck. The elapsed time alone never clears a slot.
+  group and surviving job processes. After a natural exit it allows up
+  to 250 ms for the remaining group members to exit before sending signals.
+  The elapsed time alone never clears a slot.
 - For a completed Bazel client XQ checks the macOS session and process
   identity, workspace inside the selected builder, embedded JDK, install
   link, server PID and command record. Each matching server must show the
@@ -210,8 +229,12 @@ kept its failed job outcome and left the checkout available.
   can already be free while a command runs.
 - The supervisor preserves ordinary [Bazel build and test failures](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/java/com/google/devtools/build/lib/util/ExitCode.java)
   (1 and 3) when it can independently verify the server. An interrupted,
-  cancelled or timed-out client cannot use this exception. A server that
-  has since exited requires a recorded Bazel client and clean process scans.
+  cancelled or timed-out client cannot use this exception. After XQ has
+  signalled a leftover group member, this check requires exit 0 and a
+  verified idle server. All servers must have existed when the client
+  exited. An empty scan or a replacement JVM leaves the block in place.
+  For an ordinary uninterrupted exit, a server that has since exited
+  requires a recorded Bazel client and clean process scans.
   XQ cannot exclude a new command started outside the queue after its
   final observation. Keep the builder reserved for queued work.
 

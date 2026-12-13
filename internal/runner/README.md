@@ -185,6 +185,12 @@ not be verified. No signal is sent to those processes. The command keeps
 the current pause state. Once the worker lock is released, pending work
 and waiting deadlines can reactivate a worker.
 
+An older worker may have recorded `tool_activity_unverified` after stopping
+a helper left by a successful command. For this diagnostic the built-in
+check requires a verified idle Bazel server that was running at client
+exit, even if the job has no surviving marked processes. The original job
+outcome and diagnostic remain in history.
+
 ### Pending target-Mac validation (XQ-19)
 
 - The [persistent Bazel check](../../docs/validation/target-mac.md#persistent-bazel-servers)

@@ -18,6 +18,7 @@ type JobOutcome string
 const (
 	DiagEscapedProcesses = "escaped_processes"
 	DiagServerUnverified = "server_activity_unverified"
+	DiagToolUnverified   = "tool_activity_unverified"
 )
 
 const (
@@ -79,12 +80,23 @@ type Job struct {
 }
 
 // ClientExitWithSurvivors identifies a completed client, never an
-// interrupted launch or an exit inferred from a missing process.
+// interrupted launch or an exit inferred from a missing process. Older
+// supervisors also reported tool_activity_unverified after a successful
+// client when they had to signal a leftover member of its group. That
+// case requires a positive server check, even on an otherwise empty scan.
 func (j Job) ClientExitWithSurvivors() bool {
-	return j.Phase == "" && j.CancelRequestedAt == nil &&
-		j.StartedAt != nil && j.ExitedAt != nil && j.FinishedAt != nil &&
-		!j.StartedAt.IsZero() && !j.ExitedAt.Before(*j.StartedAt) && !j.FinishedAt.Before(*j.ExitedAt) &&
-		j.ExitCode != nil && ((j.Outcome == OutcomeSucceeded && *j.ExitCode == 0) ||
-		(j.Outcome == OutcomeFailed && *j.ExitCode > 0)) &&
-		j.Diagnostic != nil && (j.Diagnostic.Code == DiagEscapedProcesses || j.Diagnostic.Code == DiagServerUnverified)
+	if j.Phase != "" || j.CancelRequestedAt != nil || j.Diagnostic == nil || j.ExitCode == nil ||
+		j.StartedAt == nil || j.ExitedAt == nil || j.FinishedAt == nil ||
+		j.StartedAt.IsZero() || j.ExitedAt.Before(*j.StartedAt) || j.FinishedAt.Before(*j.ExitedAt) {
+		return false
+	}
+	success := j.Outcome == OutcomeSucceeded && *j.ExitCode == 0
+	switch j.Diagnostic.Code {
+	case DiagEscapedProcesses, DiagServerUnverified:
+		return success || j.Outcome == OutcomeFailed && *j.ExitCode > 0
+	case DiagToolUnverified:
+		return success
+	default:
+		return false
+	}
 }

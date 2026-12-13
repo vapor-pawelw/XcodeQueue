@@ -34,10 +34,12 @@ If either is missing, that check is skipped and the skip is logged. Git LFS
 and network access are not needed. On other platforms the package exits
 without running.
 
-Use a full Git clone to include checks against the previously released
-worker at `5ea0939`. Source archives and shallow clones that lack this
-revision skip those cases. Use [`scripts/check.sh`](../../scripts/check.sh)
-to include the macOS and adapter suites.
+Use a full Git clone to include the released-worker checks at `5ea0939`
+and the optional Bazel upgrade check at `9cf4d1b`. The latter reproduces
+a successful command that left a helper running, then verifies that the
+updated CLI can recheck the original block on the same idle JVM. Archives
+and shallow clones skip checks for missing revisions. Use
+[`scripts/check.sh`](../../scripts/check.sh) to include the macOS and adapter suites.
 
 ## Isolation
 

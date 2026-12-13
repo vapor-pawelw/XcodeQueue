@@ -20,7 +20,7 @@ import (
 const (
 	DiagGroupAlive       = "process_group_alive"
 	DiagEscapedProcesses = model.DiagEscapedProcesses
-	DiagToolUnverified   = "tool_activity_unverified"
+	DiagToolUnverified   = model.DiagToolUnverified
 	DiagInspectionFailed = "process_inspection_failed"
 	DiagIdentityFailed   = "process_identity_failed"
 	DiagLogWriteFailed   = "log_write_failed"
@@ -265,23 +265,32 @@ wait:
 	if tool, ok := h.s.daemonTool(h.spec.Argv[0]); ok {
 		tools = addTool(tools, tool)
 	}
-	interrupted := stoppedLive || signaled || signalledMembers
-	if len(unknown) == 0 && !interrupted && reason == "" && diag == nil &&
+	// Sending a signal to a leftover helper does not mean the leader was
+	// interrupted. It does mean we need a positive tool verdict even when
+	// no marked process remains, e.g. a warm JVM started by an earlier job.
+	needsToolCheck := stoppedLive || signaled || signalledMembers
+	if len(unknown) == 0 && !stoppedLive && !signaled && reason == "" && diag == nil &&
 		h.evidenceErr == nil && leader != nil && result.ExitCode != nil {
 		spec := h.spec
-		spec.ClientExit = &ports.ClientExit{At: exitedAt, Code: *result.ExitCode}
+		spec.ClientExit = &ports.ClientExit{At: exitedAt, Code: *result.ExitCode, RequireIdleServer: signalledMembers}
 		switch {
-		case len(escaped) != 0 && *result.ExitCode == 0 && len(tools) == 0 && helpersExited(spec, since, leader, escaped):
+		case !signalledMembers && len(escaped) != 0 && *result.ExitCode == 0 && len(tools) == 0 && helpersExited(spec, since, leader, escaped):
 			h.log.note("verified helper exit after successful client exit")
 			escaped = nil
-		case h.s.bazelClient(tools):
+		case h.s.bazelClient(tools) && (!signalledMembers || *result.ExitCode == 0):
 			// A warm server still carries the job marker from its first
 			// invocation, even if the new client used it for this build.
+			needsToolCheck = false // Use the built-in verdict for this case.
 			if h.s.bazelFinished(context.Background(), spec, leader, tools, scan, true) {
 				if len(escaped) > 0 {
 					h.log.note("verified idle Bazel server activity after client exit %d: %s", *result.ExitCode, describe(escaped))
 					escaped = nil
+				} else if signalledMembers {
+					h.log.note("verified idle Bazel server after stopping leftover group members")
 				}
+			} else if signalledMembers {
+				unverified(DiagToolUnverified, "the command succeeded, but XQ stopped remaining group members and could not verify an idle Bazel server")
+				h.log.note("%s", diag.Message)
 			} else if len(escaped) == 0 {
 				unverified(model.DiagServerUnverified, "could not verify that all Bazel clients and servers in the builder are idle")
 			}
@@ -305,7 +314,7 @@ wait:
 	}
 	// A daemon client that ran to completion means its server finished the
 	// command. One that was stopped, killed or left behind may not have.
-	if len(tools) > 0 && interrupted {
+	if len(tools) > 0 && needsToolCheck {
 		ctx, cancel := context.WithTimeout(context.Background(), opts.TermPeriod)
 		toolActivity, detail, err := h.s.verifyTools(ctx, tools, h.spec)
 		cancel()
@@ -412,9 +421,23 @@ func (h *handle) terminate() ([]procInfo, bool, error) {
 		return nil, false, nil
 	}
 	h.mu.Lock()
-	leftovers := h.exited
+	leftovers := h.exited && h.reason == "" && h.abortMsg == ""
 	h.mu.Unlock()
 	if leftovers && lastErr == nil {
+		// Give short-lived helpers a chance to exit normally. Never defer
+		// an explicit stop or timeout. Only a fresh empty group scan
+		// eliminates the need for signals.
+		until := time.Now().Add(helperExitGrace)
+		for lastErr == nil && time.Now().Before(until) {
+			h.recordDaemons(live)
+			time.Sleep(min(opts.PollPeriod, time.Until(until)))
+			live, empty = check()
+			if empty {
+				h.log.note("remaining group members exited without signals")
+				return nil, false, nil
+			}
+		}
+		h.recordDaemons(live)
 		h.log.note("stopping %d processes left after exit: %s", len(live), describe(live))
 	}
 	for _, step := range steps {

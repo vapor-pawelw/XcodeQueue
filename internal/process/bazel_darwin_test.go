@@ -3,6 +3,7 @@
 package process
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,6 +55,9 @@ func TestBazelServerIdentity(t *testing.T) {
 	if !match(args) {
 		t.Fatal("expected a matching embedded JVM, builder, server and kernel record")
 	}
+	// The kernel can keep the exec spelling (/var/tmp/...), while the
+	// installation path resolves through /private/var/tmp. Only the same
+	// existing embedded Java executable can match across the alias.
 	installAlias := filepath.Join(root, "install-alias")
 	if err := os.Symlink(install, installAlias); err != nil {
 		t.Fatal(err)
@@ -62,8 +66,26 @@ func TestBazelServerIdentity(t *testing.T) {
 	aliasArgs[2] = filepath.Join(installAlias, "A-server.jar")
 	aliasArgs[7] = "--install_base=" + installAlias
 	write(cmdline, strings.Join(aliasArgs, "\x00"))
-	if !matchBazelServer(spec, 222, filepath.Join(installAlias, "embedded_tools/jdk/bin/java"), ws, aliasArgs) {
+	spelling := filepath.Join(installAlias, "embedded_tools/jdk/bin/java")
+	if !matchBazelServer(spec, 222, spelling, ws, aliasArgs) {
 		t.Fatal("expected equivalent symlinked JVM and install paths to match")
+	}
+	write(cmdline, strings.Join(args, "\x00"))
+	if !matchBazelServer(spec, 222, spelling, ws, args) {
+		t.Error("kernel spelling of the same Java executable was rejected")
+	}
+	if err := os.Remove(installAlias); err != nil {
+		t.Fatal(err)
+	}
+	if matchBazelServer(spec, 222, spelling, ws, args) {
+		t.Error("accepted a missing executable alias")
+	}
+	write(filepath.Join(root, "other-java"), "")
+	if err := os.Symlink(filepath.Join(root, "other-java"), installAlias); err != nil {
+		t.Fatal(err)
+	}
+	if matchBazelServer(spec, 222, installAlias, ws, args) {
+		t.Error("a different executable was accepted after resolving an alias")
 	}
 	if matchBazelServer(spec, 223, java, ws, args) || matchBazelServer(spec, 222, java, builder, args) ||
 		matchBazelServer(spec, 222, "/other/java", ws, args) {
@@ -139,5 +161,27 @@ func TestBazelRecheckRequiresPositiveEvidence(t *testing.T) {
 	custom := New(Options{ToolChecks: []ToolCheck{&fakeCheck{tool: "bazel", activity: model.ActivityLive}}})
 	if custom.bazelFinished(t.Context(), spec, leader, []string{"bazel"}, scanResult{}, false) {
 		t.Fatal("overrode a custom tool check")
+	}
+}
+
+func TestPostExitCleanupCannotBeClearedByAnEmptyScan(t *testing.T) {
+	s := New(Options{})
+	spec := newSpec(t, []string{"bazel", "test"})
+	start := time.Now()
+	leader := &model.ProcessIdentity{PID: 20, GroupID: 20, StartID: startTimeOf(start).String()}
+	spec.ClientExit = &ports.ClientExit{At: start, RequireIdleServer: true}
+	for _, onExit := range []bool{false, true} {
+		if s.bazelFinished(t.Context(), spec, leader, []string{"bazel"}, scanResult{}, onExit) {
+			t.Errorf("missing JVM cleared the tool block (onExit=%v)", onExit)
+		}
+	}
+	// Also check the recovery fallback. If the launcher was a wrapper
+	// and its daemon evidence is missing, never default to stopped.
+	for _, exe := range []string{"bazel", "wrapper"} {
+		spec.Argv[0] = exe
+		got, err := s.Inspect(t.Context(), leader, spec)
+		if got != model.ActivityUnverified || !errors.Is(err, ErrToolActivityUnverified) {
+			t.Errorf("empty scan for %s: %v, %v", exe, got, err)
+		}
 	}
 }

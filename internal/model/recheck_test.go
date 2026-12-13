@@ -73,12 +73,40 @@ func TestRecheckRequiresUnambiguousTerminalEvidence(t *testing.T) {
 		"missing exit":    func(s *QueueSnapshot, j *Job) { j.ExitedAt = nil },
 		"missing code":    func(s *QueueSnapshot, j *Job) { j.ExitCode = nil },
 		"nonzero":         func(s *QueueSnapshot, j *Job) { *j.ExitCode = 1 },
-		"interruption":    func(s *QueueSnapshot, j *Job) { j.Diagnostic.Code = "tool_activity_unverified" },
+		"unknown result":  func(s *QueueSnapshot, j *Job) { j.Diagnostic.Code = "process_inspection_failed" },
 	} {
 		s, j := recheckExample()
 		modify(&s, &j)
 		if i, token := s.JobRecheck(j); i != -1 || token != "" {
 			t.Errorf("recheck offered after %s", name)
+		}
+	}
+}
+
+func TestPostExitToolBlockRequiresCompletedSuccess(t *testing.T) {
+	s, j := recheckExample()
+	// This is the diagnostic emitted by older workers when stopping a
+	// leftover helper after a zero exit. It was also used for real stops.
+	j.Diagnostic.Code = DiagToolUnverified
+	if i, token := s.JobRecheck(j); i != 1 || token == "" {
+		t.Fatal("successful client could not request an idle-server check")
+	}
+	for name, modify := range map[string]func(*Job){
+		"cancelled despite zero exit": func(j *Job) { j.Outcome = OutcomeCancelled },
+		"timeout despite zero exit":   func(j *Job) { j.Outcome = OutcomeTimedOut },
+		"late cancel":                 func(j *Job) { j.CancelRequestedAt = j.ExitedAt },
+		"interrupted":                 func(j *Job) { j.Outcome = OutcomeFailed; *j.ExitCode = 8 },
+		"nonzero":                     func(j *Job) { j.Outcome = OutcomeFailed; *j.ExitCode = 1 },
+		"no observed exit":            func(j *Job) { j.ExitedAt = nil },
+		"no result":                   func(j *Job) { j.ExitCode = nil },
+		"no start":                    func(j *Job) { j.StartedAt = nil },
+		"no finish":                   func(j *Job) { j.FinishedAt = nil },
+	} {
+		s, j := recheckExample()
+		j.Diagnostic.Code = DiagToolUnverified
+		modify(&j)
+		if _, token := s.JobRecheck(j); token != "" || j.ClientExitWithSurvivors() {
+			t.Errorf("%s could use the post-exit exception", name)
 		}
 	}
 }

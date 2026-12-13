@@ -194,6 +194,12 @@ still using the checkout. It gives short-lived helpers a brief chance to
 exit and can recognize an idle Bazel server left by a command such as
 `steve focus`. A verified server stays warm for the next build.
 
+Older versions could report `tool_activity_unverified` after a successful
+test if XQ stopped a helper that outlived the test command. **Use the
+updated `xq` for both status and recheck.** It can verify an existing block
+without rerunning the test. In this case it needs to find an idle Bazel
+server that was already running when the command finished.
+
 1. Run `xq doctor` from the affected repository. Use the job reference it
    reports, such as `job-12`. Process IDs are separate.
 2. Run `xq status job-12` and check its source, commit and command.

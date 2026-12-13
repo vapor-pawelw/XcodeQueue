@@ -43,6 +43,20 @@ func (s *Supervisor) bazelFinished(ctx context.Context, spec ports.ProcessSpec, 
 	if !ok {
 		return false
 	}
+	// If XQ stopped a member of the client's group, an empty process
+	// scan cannot establish that the work it handed off was completed.
+	// Require a real server that already existed when the client exited.
+	// A later JVM in the checkout cannot vouch for the previous one.
+	if spec.ClientExit.RequireIdleServer {
+		if spec.ClientExit.Code != 0 || len(before) == 0 {
+			return false
+		}
+		for server := range before {
+			if startTimeOf(exited).before(server.Start) {
+				return false
+			}
+		}
+	}
 	// A client that just exited without any survivors (including batch
 	// mode) needs no exception. When revisiting an existing block, require
 	// a recorded Bazel client or an independently identified server.
@@ -217,6 +231,11 @@ func matchBazelServer(spec ports.ProcessSpec, pid int, executable, cwd string, a
 	}
 	ws, err := filepath.EvalSymlinks(workspace)
 	if err != nil || ws != cwd || (ws != root && !strings.HasPrefix(ws, root+"/")) {
+		return false
+	}
+	// Darwin can report the exec path with its original /var spelling
+	// while the installation resolves through /private/var.
+	if !filepath.IsAbs(executable) {
 		return false
 	}
 	java, err := filepath.EvalSymlinks(filepath.Join(install, "embedded_tools/jdk/bin/java"))

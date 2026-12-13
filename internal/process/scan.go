@@ -75,12 +75,14 @@ func (r scanResult) describeUnknown() string {
 	return strings.Join(r.reasons, ", ")
 }
 
+const helperExitGrace = 250 * time.Millisecond
+
 // A detached helper can finish a little later than the client. Give it one
 // short grace period only after a successful, uninterrupted job. Elapsed time
 // and loss of a marker do not prove exit. Check each original PID and start
 // time, then repeat the scan to catch any new descendants.
 func helpersExited(spec ports.ProcessSpec, since startTime, leader *model.ProcessIdentity, helpers []procInfo) bool {
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(helperExitGrace)
 	for _, p := range helpers {
 		now, err := readProc(p.PID)
 		if errors.Is(err, errNoProcess) {

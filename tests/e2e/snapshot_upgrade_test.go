@@ -16,12 +16,17 @@ const releasedV1 = "5ea0939"
 
 func releasedV1Binary(t *testing.T) string {
 	t.Helper()
+	return releasedBinary(t, releasedV1)
+}
+
+func releasedBinary(t *testing.T, revision string) string {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	if err := exec.CommandContext(ctx, "git", "cat-file", "-e", releasedV1+"^{commit}").Run(); err != nil {
-		t.Skipf("legacy worker test requires Git history containing %s", releasedV1)
+	if err := exec.CommandContext(ctx, "git", "cat-file", "-e", revision+"^{commit}").Run(); err != nil {
+		t.Skipf("legacy worker test requires Git history containing %s", revision)
 	}
-	out, err := exec.CommandContext(ctx, "git", "-C", "../..", "archive", releasedV1).Output()
+	out, err := exec.CommandContext(ctx, "git", "-C", "../..", "archive", revision).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +36,7 @@ func releasedV1Binary(t *testing.T) string {
 	if out, err := extract.CombinedOutput(); err != nil {
 		t.Fatalf("extract released source: %v\n%s", err, out)
 	}
-	binary := filepath.Join(t.TempDir(), "xq-v1")
+	binary := filepath.Join(t.TempDir(), "xq-"+revision)
 	build := exec.CommandContext(ctx, goTool(), "build", "-o", binary, "./cmd/xq")
 	build.Dir = src
 	if out, err := build.CombinedOutput(); err != nil {

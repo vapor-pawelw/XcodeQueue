@@ -326,6 +326,22 @@ func TestLeftoverGroupMembersAreStopped(t *testing.T) {
 	}
 }
 
+func TestShortLivedGroupHelperCanFinishNormally(t *testing.T) {
+	opts := fastOptions()
+	opts.DaemonTools = []string{"sh"}
+	s := New(opts)
+	spec := newSpec(t, []string{"/bin/sh", "-c", `(sleep 0.08 && echo drained > finished) & exit 0`})
+	res := wait(t, start(t, s, spec))
+	log := readLog(t, s, spec)
+	if res.ExitCode == nil || *res.ExitCode != 0 || res.Activity != model.ActivityStopped ||
+		res.Diagnostic != nil || strings.Contains(log, "sending interrupt") {
+		t.Fatalf("short-lived helper was interrupted: %+v\n%s", res, log)
+	}
+	if data, err := os.ReadFile(filepath.Join(spec.Directory, "finished")); err != nil || string(data) != "drained\n" {
+		t.Fatalf("helper did not finish: %q, %v", data, err)
+	}
+}
+
 func TestEscapedDaemonIsUnverified(t *testing.T) {
 	s := New(fastOptions())
 	spec := newSpec(t, fixtureArgv("daemon"))
