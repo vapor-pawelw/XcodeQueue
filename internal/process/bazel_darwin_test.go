@@ -54,6 +54,17 @@ func TestBazelServerIdentity(t *testing.T) {
 	if !match(args) {
 		t.Fatal("expected a matching embedded JVM, builder, server and kernel record")
 	}
+	installAlias := filepath.Join(root, "install-alias")
+	if err := os.Symlink(install, installAlias); err != nil {
+		t.Fatal(err)
+	}
+	aliasArgs := slices.Clone(args)
+	aliasArgs[2] = filepath.Join(installAlias, "A-server.jar")
+	aliasArgs[7] = "--install_base=" + installAlias
+	write(cmdline, strings.Join(aliasArgs, "\x00"))
+	if !matchBazelServer(spec, 222, filepath.Join(installAlias, "embedded_tools/jdk/bin/java"), ws, aliasArgs) {
+		t.Fatal("expected equivalent symlinked JVM and install paths to match")
+	}
 	if matchBazelServer(spec, 223, java, ws, args) || matchBazelServer(spec, 222, java, builder, args) ||
 		matchBazelServer(spec, 222, "/other/java", ws, args) {
 		t.Fatal("accepted inconsistent server, working directory or JVM")

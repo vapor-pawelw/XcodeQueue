@@ -220,7 +220,8 @@ func matchBazelServer(spec ports.ProcessSpec, pid int, executable, cwd string, a
 		return false
 	}
 	java, err := filepath.EvalSymlinks(filepath.Join(install, "embedded_tools/jdk/bin/java"))
-	if err != nil || java != executable {
+	runningJava, runningJavaErr := filepath.EvalSymlinks(executable)
+	if err != nil || runningJavaErr != nil || java != runningJava {
 		return false
 	}
 	base, err := filepath.EvalSymlinks(install)
