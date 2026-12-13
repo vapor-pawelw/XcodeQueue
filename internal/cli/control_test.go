@@ -462,6 +462,10 @@ func TestRejectInvalidDispatchGuards(t *testing.T) {
 		{"resume", "--if-queue", "a", "--if-queue", "a"},
 		{"pause", "--if-queue", "a", "--abort"},
 		{"cancel", "job-1", "--if-queue", "a"},
+		{"recheck"}, {"recheck", "job-1"}, {"recheck", "--if-block", "a"},
+		{"recheck", "--if-block", "a", "job-1", "--if-block", "b"},
+		{"recheck", "job-1", "--if-block="}, {"recheck", "job-1", "--if-block", "a", "job-2"},
+		{"recover", "--if-block", "a"}, {"recheck", "job-1", "--force"},
 	} {
 		if _, err := parse(args); err == nil {
 			t.Fatalf("accepted invalid dispatch guard: %q", args)

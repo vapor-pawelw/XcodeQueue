@@ -74,6 +74,7 @@ func (c *CLI) doctor(ctx context.Context, loc model.Location, discoverErr error,
 }
 
 func (report *doctorReport) record(snapshot model.QueueSnapshot) {
+	snapshot = withRecheckHints(snapshot, "")
 	builder := toBuilderStatus(snapshot)
 	report.Builder = &builder
 	report.CheckoutVerified = &snapshot.CheckoutVerified
@@ -114,6 +115,9 @@ func (report doctorReport) write(out io.Writer, asJSON bool) error {
 		}
 	}
 	for _, diagnostic := range report.Diagnostics {
+		if report.Builder != nil && report.Builder.BlockReason != nil && *report.Builder.BlockReason == diagnostic {
+			continue // Already shown with the affected builder.
+		}
 		describeDiagnostic(&text, diagnostic)
 	}
 	_, err := io.WriteString(out, text.String())

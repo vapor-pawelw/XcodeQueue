@@ -158,6 +158,73 @@ output base with the content `xq19` followed by a newline.
   after the recorded processes exited. The fixture leaves both disposable
   builders in that state so the report can be reproduced.
 
+## Persistent Bazel servers
+
+A later test on macOS arm64 used the official Bazel 7.6.1, 8.4.2 and
+9.0.0 binaries in server mode. At `aa9db1f`, a wrapper around Bazel 7.6.1
+returned exit 0 and left a marked JVM in a separate session. The job
+succeeded, but the builder stayed blocked with `process_unverified`.
+The original `recover` still refused after the JVM's own idle timeout.
+
+Run the regression from the XcodeQueue root. Point `XQ_TEST_BAZEL` at a
+local binary named `bazel` or `bazel-VERSION`. Use the actual executable.
+The [test](../../tests/e2e/bazel_test.go) uses temporary homes, Git
+worktrees, caches and output bases. Only the test fixture sends `shutdown`
+to its own servers during cleanup.
+
+```sh
+XQ_TEST_BAZEL="$tools_dir/bazel" XQ_E2E_RACE=1 \
+  go test -race -count=1 -run '^TestBazelIdleServer$' -v ./tests/e2e
+```
+
+The test submits `info --nofetch workspace` directly and through a local
+`steve focus` stand-in. The next job reads `server_pid` from the same
+running server after the original checkout has been restored. Separate
+cases cover a second marked helper, a busy server, two output bases,
+disabled idle tasks, natural server exit, a failed wrapper and cancellation.
+The warm-server case runs another command while a wrapper exits successfully.
+XQ keeps the staged checkout and ref until the server becomes idle and
+the job-specific recheck succeeds.
+
+A separate Bazel 7.6.1 run used two local `genrule` targets. The first
+wrote the expected file. The second failed deliberately with exit 1,
+kept its failed job outcome and left the checkout available.
+
+### What XQ can verify
+
+- The supervisor waits for the client and checks the session, process
+  group and surviving job processes. A successful command with short-lived
+  helpers gets a bounded recheck. The elapsed time alone never clears a slot.
+- For a completed Bazel client XQ checks the macOS session and process
+  identity, workspace inside the selected builder, embedded JDK, install
+  link, server PID and command record. Each matching server must show the
+  same idle executor across two observations 75 ms apart. A second JVM in
+  the workspace must pass independently. No production probe starts a
+  client, reads RPC cookies or shuts down a server.
+- Bazel's [CommandManager](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/java/com/google/devtools/build/lib/server/CommandManager.java#L125-L150)
+  switches out of the idle state before registering a command.
+  [IdleTaskManager](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/java/com/google/devtools/build/lib/server/IdleTaskManager.java#L59-L129)
+  stops its executor and waits for termination. The macOS JVM thread name
+  is an implementation detail. An unrecognized JVM or missing signal keeps
+  the block. The [client lock](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/cpp/blaze.cc#L1853-L1864)
+  can already be free while a command runs.
+- The supervisor preserves ordinary [Bazel build and test failures](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/java/com/google/devtools/build/lib/util/ExitCode.java)
+  (1 and 3) when it can independently verify the server. An interrupted,
+  cancelled or timed-out client cannot use this exception. A server that
+  has since exited requires a recorded Bazel client and clean process scans.
+  XQ cannot exclude a new command started outside the queue after its
+  final observation. Keep the builder reserved for queued work.
+
+### Checking a previously blocked checkout
+
+Run the updated binary from the affected repository. `xq doctor` exits
+nonzero on a blocked queue. For an eligible success it identifies the
+numbered job even if the old diagnostic used an internal identifier.
+Run `xq status job-N` with that reference, check the source and commit,
+and use the printed `recheck` command once. An active process, an
+unverified checkout or a stale block prevents release. Check
+`xq status --history-limit 0` for current builder health. The original
+job diagnostic remains part of history.
 
 ## Agent hooks
 
@@ -313,14 +380,14 @@ xq wait "$a" --timeout 12s
 
 ## Remaining findings and coverage
 
-- **Daemon-tool cancellation can leave the builder blocked.** See the
-  cancellation results above. Tool-specific process verification remains
-  pending.
+- **Daemon-tool cancellation can leave the builder blocked.** The server
+  check requires a completed client. Cancellation and other interruptions
+  still require separate evidence of termination.
 - The buyers repository's Xcode and Bazel entry points, Vendor assets,
   generated inputs, local configuration, cache and timing behavior remain
   pending. The synthetic timing measurements apply to `Probe`.
 - Model-issued shell events, Claude and Codex trust behavior, OpenCode
   plugin activation and actual enforcement in a model session, and
   authenticated client or login-session exit remain pending. Real Steve
-  generation and cancellation and long-lived Bazel server behavior also
-  remain pending.
+  generation and cancellation with the target project's Bazel configuration
+  also remain pending.

@@ -16,6 +16,11 @@ const (
 type JobOutcome string
 
 const (
+	DiagEscapedProcesses = "escaped_processes"
+	DiagServerUnverified = "server_activity_unverified"
+)
+
+const (
 	OutcomeSucceeded JobOutcome = "succeeded"
 	OutcomeFailed    JobOutcome = "failed"
 	OutcomeCancelled JobOutcome = "cancelled"
@@ -71,4 +76,15 @@ type Job struct {
 	ExitCode          *int
 	Diagnostic        *Diagnostic
 	AssetDiagnostics  []AssetDiagnostic
+}
+
+// ClientExitWithSurvivors identifies a completed client, never an
+// interrupted launch or an exit inferred from a missing process.
+func (j Job) ClientExitWithSurvivors() bool {
+	return j.Phase == "" && j.CancelRequestedAt == nil &&
+		j.StartedAt != nil && j.ExitedAt != nil && j.FinishedAt != nil &&
+		!j.StartedAt.IsZero() && !j.ExitedAt.Before(*j.StartedAt) && !j.FinishedAt.Before(*j.ExitedAt) &&
+		j.ExitCode != nil && ((j.Outcome == OutcomeSucceeded && *j.ExitCode == 0) ||
+		(j.Outcome == OutcomeFailed && *j.ExitCode > 0)) &&
+		j.Diagnostic != nil && (j.Diagnostic.Code == DiagEscapedProcesses || j.Diagnostic.Code == DiagServerUnverified)
 }

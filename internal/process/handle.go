@@ -19,7 +19,7 @@ import (
 // Diagnostic codes reported in model.ProcessResult.
 const (
 	DiagGroupAlive       = "process_group_alive"
-	DiagEscapedProcesses = "escaped_processes"
+	DiagEscapedProcesses = model.DiagEscapedProcesses
 	DiagToolUnverified   = "tool_activity_unverified"
 	DiagInspectionFailed = "process_inspection_failed"
 	DiagIdentityFailed   = "process_identity_failed"
@@ -258,6 +258,35 @@ wait:
 			unknown = append(unknown, p)
 		}
 	}
+	// A detached client can appear only in the final marker scan. Keep
+	// its tool evidence even if it exits before the next inspection.
+	h.recordDaemons(escaped)
+	tools := slices.Clone(h.daemonTools)
+	if tool, ok := h.s.daemonTool(h.spec.Argv[0]); ok {
+		tools = addTool(tools, tool)
+	}
+	interrupted := stoppedLive || signaled || signalledMembers
+	if len(unknown) == 0 && !interrupted && reason == "" && diag == nil &&
+		h.evidenceErr == nil && leader != nil && result.ExitCode != nil {
+		spec := h.spec
+		spec.ClientExit = &ports.ClientExit{At: exitedAt, Code: *result.ExitCode}
+		switch {
+		case len(escaped) != 0 && *result.ExitCode == 0 && len(tools) == 0 && helpersExited(spec, since, leader, escaped):
+			h.log.note("verified helper exit after successful client exit")
+			escaped = nil
+		case h.s.bazelClient(tools):
+			// A warm server still carries the job marker from its first
+			// invocation, even if the new client used it for this build.
+			if h.s.bazelFinished(context.Background(), spec, leader, tools, scan, true) {
+				if len(escaped) > 0 {
+					h.log.note("verified idle Bazel server activity after client exit %d: %s", *result.ExitCode, describe(escaped))
+					escaped = nil
+				}
+			} else if len(escaped) == 0 {
+				unverified(model.DiagServerUnverified, "could not verify that all Bazel clients and servers in the builder are idle")
+			}
+		}
+	}
 	if len(escaped) > 0 {
 		// Independently observed activity; no tool verdict can clear it.
 		unverified(DiagEscapedProcesses, "processes left the process group and are still running: %s", describe(escaped))
@@ -269,19 +298,23 @@ wait:
 	}
 	if h.evidenceErr != nil {
 		errs = append(errs, h.evidenceErr)
+		if diag != nil && diag.Code == DiagEscapedProcesses {
+			diag = nil
+		}
 		unverified(DiagInspectionFailed, "could not record daemon tool evidence: %v", h.evidenceErr)
-	}
-	tools := slices.Clone(h.daemonTools)
-	if tool, ok := h.s.daemonTool(h.spec.Argv[0]); ok {
-		tools = addTool(tools, tool)
 	}
 	// A daemon client that ran to completion means its server finished the
 	// command. One that was stopped, killed or left behind may not have.
-	if len(tools) > 0 && (stoppedLive || signaled || signalledMembers) {
+	if len(tools) > 0 && interrupted {
 		ctx, cancel := context.WithTimeout(context.Background(), opts.TermPeriod)
 		toolActivity, detail, err := h.s.verifyTools(ctx, tools, h.spec)
 		cancel()
 		if toolActivity != model.ActivityStopped {
+			// A normally exiting wrapper may still have left a client that
+			// needed a signal. Preserve that stronger uncertainty on disk.
+			if diag != nil && diag.Code == DiagEscapedProcesses {
+				diag = nil
+			}
 			if err != nil {
 				unverified(DiagToolUnverified, "daemon tool interrupted, %s: %v", detail, err)
 			} else {
@@ -421,6 +454,10 @@ func (h *handle) sampleDaemons() {
 	if err != nil {
 		return
 	}
+	h.recordDaemons(live)
+}
+
+func (h *handle) recordDaemons(live []procInfo) {
 	added := false
 	for _, p := range live {
 		if tool, ok := h.s.daemonTool(p.Comm); ok && !slices.Contains(h.daemonTools, tool) {

@@ -249,7 +249,17 @@ func (r *Runner) serve(ctx context.Context, stateDir string, lock *workerLock, b
 }
 
 // Recover implements ports.Worker.
-func (r *Runner) Recover(ctx context.Context, reg model.Registration) (err error) {
+func (r *Runner) Recover(ctx context.Context, reg model.Registration) error {
+	return r.recover(ctx, reg, nil)
+}
+
+// Recheck retries only the selected successful job's process block. It
+// never removes a pause, recovers an orphan or visits another slot's block.
+func (r *Runner) Recheck(ctx context.Context, reg model.Registration, jobID, token string) error {
+	return r.recover(ctx, reg, &recheckTarget{jobID, token})
+}
+
+func (r *Runner) recover(ctx context.Context, reg model.Registration, target *recheckTarget) (err error) {
 	dir := reg.Repository.StateDir
 	st, err := r.deps.OpenStore(dir)
 	if err != nil {
@@ -261,6 +271,11 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) (err error
 	}
 	if snap.Registration != reg {
 		return fmt.Errorf("%w: queue state at %s differs from the builder registration", ports.ErrRegistrationConflict, dir)
+	}
+	if target != nil {
+		if _, err := target.slot(snap); err != nil {
+			return err
+		}
 	}
 	active, blocked := false, false
 	for _, slot := range snap.BuilderSlots() {
@@ -347,10 +362,17 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) (err error
 			return err
 		}
 		if !ok {
+			if target != nil {
+				return fmt.Errorf("%w: the queue worker is still running. Check xq status", ports.ErrRecoveryUnsafe)
+			}
 			return fmt.Errorf("%w: the queue worker is still running; retry xq recover when it is idle", ports.ErrRecoveryUnsafe)
 		}
 	}
 	defer lock.release()
+
+	if target != nil {
+		return w.recheckBlock(ctx, *target)
+	}
 
 	// Registration can involve slow Git checks while new admissions
 	// already see our lock. Keep the timer's registration immutable while

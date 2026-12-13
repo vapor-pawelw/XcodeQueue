@@ -373,6 +373,7 @@ type builderStatus struct {
 
 type jobStatus struct {
 	ID           string      `json:"id"`
+	RecheckToken string      `json:"recheck_token"`
 	Sequence     uint64      `json:"sequence"`
 	Phase        string      `json:"phase"`
 	Outcome      string      `json:"outcome"`

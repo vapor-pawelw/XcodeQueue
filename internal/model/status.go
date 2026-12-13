@@ -51,6 +51,40 @@ func (s QueueSnapshot) DispatchToken() string {
 	return hex.EncodeToString(sum[:])
 }
 
+// JobRecheck binds a one-job retry to the original queue, admission, slot
+// and block. Returning a token only permits another verification. The worker
+// must still prove process and checkout safety under exclusive ownership.
+func (s QueueSnapshot) JobRecheck(job Job) (int, string) {
+	if job.Outcome != OutcomeSucceeded || !job.ClientExitWithSurvivors() || s.Maintenance != nil || s.Active != nil {
+		return -1, ""
+	}
+	index := -1
+	var block *BuilderBlock
+	for i, slot := range s.BuilderSlots() {
+		if slot.Active != nil {
+			return -1, ""
+		}
+		b := slot.Block
+		if b == nil || b.Active == nil || b.Active.JobID != job.ID {
+			continue
+		}
+		j := b.Active.Journal
+		if index >= 0 || slot.CheckoutVerified || b.Diagnostic.Code != "process_unverified" ||
+			b.Token == "" || b.Active.Token != b.Token || b.Maintenance != nil ||
+			!j.StageStarted || j.SavedCheckout == nil || j.Process == nil || j.ProcessStopped || j.LaunchPending ||
+			j.Process.PID <= 1 || j.Process.GroupID != j.Process.PID || j.Process.StartID == "" {
+			return -1, ""
+		}
+		index, block = i, b
+	}
+	if block == nil {
+		return -1, ""
+	}
+	sum := sha256.Sum256([]byte("xq-recheck-v1\x00" + s.DispatchToken() + "\x00" +
+		job.ControlToken(s.Registration.Repository) + "\x00" + SlotID(index) + "\x00" + block.Token))
+	return index, hex.EncodeToString(sum[:])
+}
+
 type QueueStatus struct {
 	QueueToken    string              `json:"queue_token,omitempty"`
 	GuardedAbort  bool                `json:"guarded_abort,omitempty"`
@@ -95,6 +129,7 @@ type SingleJobStatus struct {
 type JobStatus struct {
 	ID               string            `json:"id"`
 	ControlToken     string            `json:"control_token,omitempty"`
+	RecheckToken     string            `json:"recheck_token,omitempty"`
 	Isolated         bool              `json:"isolated,omitempty"`
 	Sequence         uint64            `json:"sequence"`
 	Phase            JobPhase          `json:"phase,omitempty"`

@@ -14,12 +14,10 @@ import (
 	"xcodequeue/internal/ports"
 )
 
-// Daemon evidence is the durable, per-job record of daemon tools observed in a
-// job's process group. It is kept beside the log as <JobID>.daemons, is never
-// rotated, and is replaced atomically and synced as soon as a new tool is
-// observed. A later supervisor's Inspect reads it, so detected daemon
-// involvement survives a worker restart and log rotation and is cleared only
-// by a relevant ToolCheck.
+// The supervisor records daemon tools observed in the job's group or among
+// marked survivors in <JobID>.daemons beside the log. It atomically replaces
+// and syncs the file as soon as a new tool is observed. Inspect reads this
+// evidence even after a worker restart or log rotation.
 
 const evidenceSuffix = ".daemons"
 

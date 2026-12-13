@@ -1,0 +1,278 @@
+//go:build darwin
+
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Use an absolute path to a local Bazel binary (no Bazelisk downloads).
+// All servers, caches, Git repositories and gates belong to the fixture.
+func TestBazelIdleServer(t *testing.T) {
+	bazel := os.Getenv("XQ_TEST_BAZEL")
+	if bazel == "" {
+		t.Skip("set XQ_TEST_BAZEL to a local macOS Bazel executable")
+	}
+	if !filepath.IsAbs(bazel) {
+		t.Fatal("XQ_TEST_BAZEL must be absolute")
+	}
+	for _, mode := range []string{"direct", "steve", "recheck", "expired", "failed", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t)
+			// The wrapper waits for real Bazel. A second surviving process
+			// forces the normal blocked path in the recovery test.
+			steve := filepath.Join(f.repo, "app", "steve")
+			writeFile(t, steve, `#!/bin/sh
+set -eu
+[ "$1" = focus ]
+helper=$2
+gate=$3
+mode=$4
+shift 4
+"$@"
+case "$mode" in
+    recheck) "$helper" "escape=$gate" ;;
+    cancelled|warm) exec "$helper" "touch=$gate.pid" "await=$gate" ;;
+    failed) exit 1 ;;
+esac
+echo 'generated workspace'
+`)
+			if err := os.Chmod(steve, 0755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(f.repo, "MODULE.bazel"), "module(name=\"fixture\")\n")
+			writeFile(t, filepath.Join(f.repo, "WORKSPACE"), "workspace(name=\"fixture\")\n")
+			writeFile(t, filepath.Join(f.repo, "BUILD.bazel"), "")
+			f.git(f.repo, "add", "-A")
+			f.git(f.repo, "commit", "-qm", "fixture workspace")
+			f.git(f.task, "merge", "--ff-only", "main")
+			if mode == "recheck" {
+				f.initPool()
+			} else {
+				f.initQueue(f.repo)
+			}
+			before := f.checkoutState(f.builder)
+			commit := f.commit(f.task, "app/VERSION", "focus\n", "focus")
+			base := f.path("output-base")
+			args := []string{"--ignore_all_rc_files", "--output_user_root=" + f.path("cache"), "--output_base=" + base}
+			if mode == "expired" {
+				// Without the idle executor there is no positive live signal.
+				args = append(args, "--max_idle_secs=5", "--noidle_server_tasks")
+			} else {
+				args = append(args, "--max_idle_secs=60")
+			}
+			pidFile := filepath.Join(base, "server", "server.pid.txt")
+			stopAfterTest := func(pid string, options []string) {
+				t.Cleanup(func() {
+					if exists(pid) {
+						if x := f.runBinary(f.builder, nil, bazel, append(options, "shutdown")...); x.code != 0 {
+							t.Errorf("stop fixture server: %s", x)
+						}
+					}
+				})
+			}
+			stopAfterTest(pidFile, args)
+			argv := append([]string{bazel}, args...)
+			argv = append(argv, "info", "--nofetch", "workspace")
+			var release string
+			if mode == "recheck" || mode == "cancelled" {
+				release = f.releasePath("extra")
+			}
+			if mode != "direct" {
+				argv = append([]string{"./steve", "focus", fixtureBinary, release, mode}, argv...)
+			}
+			subdir := filepath.Join(f.task, "app")
+			id, _ := f.submit(subdir, nil, argv)
+			if mode == "cancelled" {
+				f.awaitFile(release + ".pid")
+				f.ok(f.task, "cancel", id)
+			}
+			job, result := f.waitDone(id)
+			server := pidFrom(t, pidFile)
+			switch mode {
+			case "cancelled":
+				f.refuse(f.task, "recover")
+				if job.Outcome != "cancelled" || job.RecheckToken != "" || !alive(server) ||
+					f.jobRef(id) != commit || f.recheckStatus().Builder.Health != "blocked" {
+					t.Fatalf("interrupted client was treated as successful: %s", result)
+				}
+				return
+			case "failed":
+				if job.Outcome != "failed" || job.ExitCode == nil || *job.ExitCode != 1 {
+					t.Fatalf("failed client lost its outcome: %s", result)
+				}
+			default:
+				if job.Outcome != "succeeded" {
+					t.Fatalf("Bazel failed: %s", result)
+				}
+			}
+			switch mode {
+			case "expired":
+				if job.RecheckToken == "" || job.Diagnostic == nil || job.Diagnostic.Code != "escaped_processes" {
+					t.Fatalf("server lacking idle evidence was accepted: %s", result)
+				}
+				recheck := []string{"recheck", id, "--if-block", job.RecheckToken}
+				f.refuse(f.repo, recheck...)
+				if !alive(server) || f.jobRef(id) != commit {
+					t.Fatal("unverified server was killed or its pin was lost")
+				}
+				f.eventually("server's own idle timeout", func() (bool, string) { return !alive(server), "Bazel still live" })
+				f.ok(f.task, recheck...)
+			case "recheck":
+				f.awaitFile(release + ".pid")
+				child := pidFrom(t, release+".pid")
+				if job.RecheckToken == "" || f.jobRef(id) != commit {
+					t.Fatalf("extra helper did not hold checkout: %s", result)
+				}
+				recheck := []string{"recheck", id, "--if-block", job.RecheckToken}
+				f.refuse(f.repo, recheck...)
+				f.release(release)
+				f.eventually("helper stopped", func() (bool, string) { return !alive(child), "helper still alive" })
+
+				// Run an independent command on the exact same server. It is
+				// deliberately outside the submitted process group and has no
+				// job marker. The server must not count as idle until it ends.
+				f.holdBazelCommand(bazel, args, func() {
+					f.refuse(f.repo, recheck...)
+					f.refuse(f.repo, "recover")
+					if !alive(server) || f.jobRef(id) != commit || f.checkoutState(f.builder).Head != commit || !f.poolStatus().DispatchHeld {
+						t.Fatal("busy server lost its block")
+					}
+				})
+				// A second output base in the same workspace has no job
+				// marker. Both servers must be verified idle together.
+				peerBase := f.path("other-output-base")
+				peer := append([]string(nil), args...)
+				peer[2] = "--output_base=" + peerBase
+				peerPID := filepath.Join(peerBase, "server", "server.pid.txt")
+				stopAfterTest(peerPID, peer)
+				if r := f.runBinary(f.builder, nil, bazel, append(peer, "info", "--nofetch", "workspace")...); r.code != 0 {
+					t.Fatal(r)
+				}
+				f.holdBazelCommand(bazel, peer, func() { f.refuse(f.repo, recheck...) })
+				f.ok(f.task, recheck...)
+				if !alive(pidFrom(t, peerPID)) {
+					t.Fatal("recheck stopped an independent server")
+				}
+			default:
+				if job.Diagnostic != nil || job.RecheckToken != "" || !strings.Contains(f.ok(f.repo, "logs", id).stdout, "verified idle Bazel server") {
+					t.Fatalf("idle server not verified: %s", result)
+				}
+			}
+			f.waitRefReleased(id)
+			if got := f.checkoutState(f.builder); got.Head != before.Head || got.Branch != before.Branch || f.recheckStatus().Builder.Health != "healthy" {
+				t.Fatalf("unrestored builder: %+v", got)
+			}
+			if mode == "expired" {
+				return
+			}
+			next, _ := f.submit(subdir, nil, append([]string{bazel}, append(args, "info", "--nofetch", "server_pid")...))
+			f.waitDone(next)
+			if text := f.ok(f.task, "logs", next).stdout; !strings.Contains(text, fmt.Sprint(server)) || pidFrom(t, pidFile) != server || !alive(server) {
+				t.Fatalf("expected warm server %d, got %q", server, text)
+			}
+			f.waitRefReleased(next)
+			if mode == "failed" {
+				// A warm query can complete between daemon samples. A build
+				// failure must still preserve the real exit status and release
+				// the checkout only after verifying the server.
+				failed, _ := f.submit(subdir, nil, argv)
+				done, r := f.waitDone(failed)
+				if done.Outcome != "failed" || done.ExitCode == nil || *done.ExitCode != 1 ||
+					done.RecheckToken != "" || f.recheckStatus().Builder.Health != "healthy" {
+					t.Fatalf("warm failure mishandled: %s", r)
+				}
+				f.waitRefReleased(failed)
+			}
+			if mode == "steve" {
+				// The warm JVM carries the first job's marker. A successful
+				// wrapper exit does not prove that the workspace is free.
+				gate := f.releasePath("warm")
+				argv[3], argv[4] = gate, "warm"
+				third, _ := f.submit(subdir, nil, argv)
+				f.awaitFile(gate + ".pid")
+				var token string
+				f.holdBazelCommand(bazel, args, func() {
+					f.release(gate)
+					done, r := f.waitDone(third)
+					token = done.RecheckToken
+					if done.Outcome != "succeeded" || token == "" || f.jobRef(third) != commit ||
+						f.checkoutState(f.builder).Head != commit || f.recheckStatus().Builder.Health != "blocked" {
+						t.Fatalf("restored a checkout with a busy warm server: %s", r)
+					}
+					f.refuse(f.task, "recheck", third, "--if-block", token)
+				})
+				f.ok(f.task, "recheck", third, "--if-block", token)
+				f.waitRefReleased(third)
+				if got := f.checkoutState(f.builder); got != before || !alive(server) {
+					t.Fatalf("warm server was lost or checkout not restored: %+v", got)
+				}
+			}
+		})
+	}
+}
+
+// A profile FIFO holds a real info command without fetching external
+// modules. In this disposable output base only, use a second client to
+// independently confirm Bazel's own command lock before testing XQ.
+func (f *fixture) holdBazelCommand(bin string, args []string, check func()) {
+	f.t.Helper()
+	gate := f.path(fmt.Sprintf("profile-%d", time.Now().UnixNano()))
+	if err := syscall.Mkfifo(gate, 0600); err != nil {
+		f.t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), stepTimeout)
+	defer cancel()
+	cmd := f.command(ctx, f.builder, nil, bin, append(args, "info", "--nofetch", "--profile="+gate, "workspace")...)
+	if err := cmd.Start(); err != nil {
+		f.t.Fatal(err)
+	}
+	defer func() {
+		// Release the server even when check fails. Never block opening an
+		// unconnected FIFO on a failed launch.
+		fd, err := syscall.Open(gate, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			cancel()
+			cmd.Wait()
+			f.t.Fatal(err)
+		}
+		defer syscall.Close(fd)
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		var buf [32 << 10]byte
+		for {
+			select {
+			case err := <-done:
+				if err != nil {
+					f.t.Errorf("fixture info: %v", err)
+				}
+				return
+			default:
+				// Darwin's FIFOs do not support os.File deadlines. Keep
+				// the read nonblocking even if Bazel leaves a writer open.
+				n, err := syscall.Read(fd, buf[:])
+				if err != nil && err != syscall.EAGAIN && err != syscall.EINTR {
+					cancel()
+					<-done
+					f.t.Fatal(err)
+				}
+				if n <= 0 {
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+		}
+	}()
+	want := fmt.Sprintf("pid=%d", cmd.Process.Pid)
+	f.eventually("Bazel command lock", func() (bool, string) {
+		r := f.runBinary(f.builder, nil, bin, append(args, "--noblock_for_lock", "info", "--nofetch", "workspace")...)
+		return r.code == 9 && strings.Contains(r.stderr, want), r.String()
+	})
+	check()
+}

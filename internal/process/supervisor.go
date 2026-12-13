@@ -229,7 +229,7 @@ func validateSpec(spec ports.ProcessSpec) error {
 // Inspect looks for the identified session and process group, for processes
 // that carry the job's environment marker or may belong to the job (see
 // scanJob), and, for daemon tools named by argv[0] or recorded in the job's
-// daemon evidence, for a ToolCheck verdict. With a nil identity it uses the
+// daemon evidence, for a tool-specific verdict. With a nil identity it uses the
 // identity from the launch record; a launch lock that is still held proves a
 // live launch, and otherwise the scan is bounded by the record's or the log's
 // creation. A missing log verifies that nothing was launched.
@@ -307,6 +307,8 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 	switch {
 	case err != nil:
 		return model.ActivityUnverified, err
+	case spec.ClientExit != nil && s.bazelFinished(ctx, spec, identity, tools, scan, false):
+		return model.ActivityStopped, nil
 	case len(scan.marked) > 0:
 		// Independently observed activity; no tool verdict can clear it.
 		return s.recordLiveTools(spec.Log, tools, scan.marked)
@@ -323,6 +325,22 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 		return activity, err
 	}
 	return activity, fmt.Errorf("%s: %w", detail, ErrToolActivityUnverified)
+}
+
+// Only known clients can use the built-in server probe. Custom tools and
+// checks retain the ordinary, stricter supervision contract.
+func (s *Supervisor) bazelClient(tools []string) bool {
+	if len(tools) == 0 || len(s.opts.ToolChecks) != 0 {
+		return false
+	}
+	for _, tool := range tools {
+		switch tool {
+		case "bazel", "bazelisk", "steve":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Supervisor) recordLiveTools(loc ports.LogLocation, tools []string, members []procInfo) (model.ProcessActivity, error) {

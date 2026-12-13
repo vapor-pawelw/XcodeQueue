@@ -161,24 +161,9 @@ func argMax() (int, error) {
 // processEnv returns the environment a process received at exec. The kernel
 // reads it from the strings area, so later setenv calls do not hide it.
 func processEnv(pid int, buf []byte) ([]string, error) {
-	n, err := sysctl([]int32{ctlKern, kernProcArgs2, int32(pid)}, buf)
+	data, argc, err := execStrings(pid, buf)
 	if err != nil {
 		return nil, err
-	}
-	data := buf[:n]
-	if len(data) < 4 {
-		return nil, syscall.EINVAL
-	}
-	argc := int(int32(binary.LittleEndian.Uint32(data)))
-	data = data[4:]
-	// Skip exec path and its NUL padding.
-	i := bytes.IndexByte(data, 0)
-	if i < 0 {
-		return nil, nil
-	}
-	data = data[i:]
-	for len(data) > 0 && data[0] == 0 {
-		data = data[1:]
 	}
 	var env []string
 	for idx := 0; len(data) > 0; idx++ {
@@ -199,6 +184,31 @@ func processEnv(pid int, buf []byte) ([]string, error) {
 		data = data[end+1:]
 	}
 	return env, nil
+}
+
+// execStrings returns the kernel's argv followed by the exec environment.
+// Neither the buffer nor its contents are included in diagnostics.
+func execStrings(pid int, buf []byte) ([]byte, int, error) {
+	n, err := sysctl([]int32{ctlKern, kernProcArgs2, int32(pid)}, buf)
+	if err != nil {
+		return nil, 0, err
+	}
+	data := buf[:n]
+	if len(data) < 4 {
+		return nil, 0, syscall.EINVAL
+	}
+	argc := int(int32(binary.LittleEndian.Uint32(data)))
+	data = data[4:]
+	// Skip exec path and its NUL padding.
+	i := bytes.IndexByte(data, 0)
+	if i < 0 || argc < 0 || argc > len(data) {
+		return nil, 0, syscall.EINVAL
+	}
+	data = data[i:]
+	for len(data) > 0 && data[0] == 0 {
+		data = data[1:]
+	}
+	return data, argc, nil
 }
 
 // waitExit blocks until pid has exited without reaping it. Keeping the zombie

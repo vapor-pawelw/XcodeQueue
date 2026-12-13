@@ -25,6 +25,7 @@ type command struct {
 	ifActive string
 	ifJob    string
 	ifQueue  string
+	ifBlock  string
 	tail     int
 	follow   bool
 	timeout  time.Duration
@@ -125,6 +126,14 @@ func parse(args []string) (command, error) {
 		})
 	case "cancel":
 		flags.BoolVar(&cmd.ifQueued, "if-queued", false, "")
+	case "recheck":
+		flags.Func("if-block", "", func(token string) error {
+			if token == "" || cmd.ifBlock != "" {
+				return errors.New("expected one nonempty recheck token")
+			}
+			cmd.ifBlock = token
+			return nil
+		})
 	case "resume", "recover":
 	default:
 		return command{}, fmt.Errorf("unknown command %q. Run xq --help", cmd.name)
@@ -135,7 +144,7 @@ func parse(args []string) (command, error) {
 	}
 	rest := flags.Args()
 	switch cmd.name {
-	case "status", "logs", "wait", "cancel":
+	case "status", "logs", "wait", "cancel", "recheck":
 		// Accept options before or after the single job reference.
 		if len(rest) > 0 {
 			cmd.jobRef = rest[0]
@@ -163,6 +172,8 @@ func parse(args []string) (command, error) {
 		return command{}, errors.New("xq run: --include requires --snapshot")
 	case cmd.historyLimit != nil && cmd.jobRef != "":
 		return command{}, errors.New("xq status: --history-limit cannot be used with a job reference")
+	case cmd.name == "recheck" && cmd.ifBlock == "":
+		return command{}, errors.New("xq recheck requires --if-block TOKEN from xq status JOB --json")
 	case cmd.ifQueue != "" && cmd.abort:
 		return command{}, errors.New("xq pause: use --if-active JOB and --if-job TOKEN to guard an abort")
 	case cmd.ifActive != "" && !cmd.abort:

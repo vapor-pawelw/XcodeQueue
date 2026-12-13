@@ -113,7 +113,11 @@ func (w *worker) verifyLease(ctx context.Context, job model.Job, j model.Recover
 	case j.ProcessStopped:
 	case j.Process != nil:
 		id := *j.Process
-		activity, inspectErr = w.deps().Process.Inspect(ctx, &id, w.processSpec(job))
+		spec := w.processSpec(job)
+		if !j.LaunchPending && j.StageStarted && j.SavedCheckout != nil && job.ClientExitWithSurvivors() {
+			spec.ClientExit = &ports.ClientExit{At: *job.ExitedAt, Code: *job.ExitCode}
+		}
+		activity, inspectErr = w.deps().Process.Inspect(ctx, &id, spec)
 	case j.LaunchPending:
 		activity, inspectErr = w.deps().Process.Inspect(ctx, nil, w.processSpec(job))
 	}
@@ -231,6 +235,43 @@ func (w *worker) verifyCheckout(ctx context.Context, builder model.Builder) erro
 	return err
 }
 
+type recheckTarget struct {
+	jobID string
+	token string
+}
+
+func (t recheckTarget) slot(s model.QueueSnapshot) (int, error) {
+	if j := findJob(s, t.jobID); j != nil && t.token != "" {
+		if i, token := s.JobRecheck(*j); token == t.token {
+			return i, nil
+		}
+	}
+	return -1, fmt.Errorf("%w: this job no longer matches an eligible process block. Check xq status", ports.ErrRecoveryUnsafe)
+}
+
+// Called with worker.lock held. Never enter general recovery on a stale
+// request. Registration and restore use the same checks as operator recovery.
+func (w *worker) recheckBlock(ctx context.Context, target recheckTarget) error {
+	snap, err := w.store.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	i, err := target.slot(snap)
+	if err != nil {
+		return err
+	}
+	timer := *w
+	defer timer.pollWaiting(ctx)()
+	if err := w.checkRegistration(ctx); err != nil {
+		return err
+	}
+	owner := w
+	if len(snap.Slots) != 0 {
+		owner = w.forSlot(i)
+	}
+	return owner.verifyAndClearBlock(ctx, snap, snap.BuilderSlots()[i].Block, &target)
+}
+
 // recoverBlock clears a builder block after verifying its evidence again.
 func (w *worker) recoverBlock(ctx context.Context, snap model.QueueSnapshot) error {
 	defer w.pollWaiting(ctx)()
@@ -243,7 +284,7 @@ func (w *worker) recoverBlock(ctx context.Context, snap model.QueueSnapshot) err
 		if len(snap.Slots) != 0 {
 			owner = w.forSlot(i)
 		}
-		result = errors.Join(result, owner.verifyAndClearBlock(ctx, snap, slot.Block))
+		result = errors.Join(result, owner.verifyAndClearBlock(ctx, snap, slot.Block, nil))
 	}
 	return result
 }
@@ -263,7 +304,7 @@ func (w *worker) verifyMaintenanceCheckouts(ctx context.Context) error {
 	return result
 }
 
-func (w *worker) verifyAndClearBlock(ctx context.Context, snap model.QueueSnapshot, b *model.BuilderBlock) error {
+func (w *worker) verifyAndClearBlock(ctx context.Context, snap model.QueueSnapshot, b *model.BuilderBlock, target *recheckTarget) error {
 	var job *model.Job
 	activity := model.ActivityStopped
 	safety := ports.SafetyResult{CheckoutVerified: true}
@@ -300,6 +341,16 @@ func (w *worker) verifyAndClearBlock(ctx context.Context, snap model.QueueSnapsh
 	}
 	if !safety.CheckoutVerified {
 		d := safety.BlockReason
+		if target != nil && job != nil {
+			// A refused agent request must not recommend broader recovery,
+			// signalling a daemon or changing the checkout.
+			ref := model.JobReference(job.Sequence)
+			msg := d.Message
+			if activity == model.ActivityLive {
+				msg = fmt.Sprintf("A process from %s is still running and XQ could not verify it is idle.", ref)
+			}
+			return fmt.Errorf("%w: %s Leave the checkout untouched and inspect xq status %s.", ports.ErrRecoveryUnsafe, msg, ref)
+		}
 		if b.Shared && b.Diagnostic.Code == "checkout_activity_unverified" && !safety.HoldPool &&
 			activity == model.ActivityStopped && (job == nil || job.Request.Isolated) {
 			dctx, cancel := w.durable(ctx)

@@ -78,10 +78,10 @@
 //
 // # Uncertain termination
 //
-// The result is ActivityUnverified when members survive SIGKILL, when
-// processes carrying the job marker, or opaque processes the scan cannot rule
-// out, remain outside the session, when process state cannot be read, or when a daemon tool was involved and the job was
-// stopped, killed by a signal or left group members that had to be signalled.
+// The result is ActivityUnverified when members survive SIGKILL, a marked
+// or opaque survivor outside the session cannot be cleared, or process
+// state cannot be read. Stopping a daemon client, losing it to a signal or
+// having to signal leftover group members also requires a tool verdict.
 // Daemon tools (DefaultDaemonTools: bazel, bazelisk, steve) are matched on
 // argv[0] and by sampling session and group members while the job runs and
 // once more before stopping. Natural exit is determined from the leader's
@@ -94,13 +94,26 @@
 // before any external signal. Inspect records live daemon tools it finds, so
 // a later inspection does not lose that information if the client exits.
 // A wrapped client that exits before a worker sample or recovery inspection
-// may still be missed. Inspect, including from a new Supervisor, treats a tool
-// named by argv[0] or by the evidence as involved and reports
-// ActivityUnverified (wrapping ErrToolActivityUnverified) until every such
-// tool has at least one ToolCheck that applies to it and all applicable
-// checks report stopped. A check never clears a live process carrying the job
-// marker, an opaque process the scan could not rule out, or unreadable
-// process state.
+// may still be missed. Inspect treats a tool named by argv[0] or by the
+// evidence as involved. For interrupted or unknown outcomes it requires
+// at least one applicable ToolCheck per tool and a stopped verdict from
+// each applicable check. External checks cannot clear a live marked process.
+//
+// # Completed clients
+//
+// After success, a short-lived detached helper gets a 250 ms grace period
+// when no daemon tool was observed. Its PID and start time must show it has
+// exited, and a fresh scan must find no remaining activity.
+//
+// The default macOS supervisor can distinguish an idle Bazel JVM from a
+// build after client completion. It verifies the workspace, embedded JVM,
+// output base and server records and observes the idle executor twice around
+// a fresh scan. A server from an earlier job may retain that earlier job's
+// marker, so the probe also checks JVMs and clients in the builder.
+// Any unidentified survivor prevents clearance. Inspect may
+// repeat this check only with recorded client exit evidence. Missing command
+// results, cancellations and timeouts cannot use this path. See
+// docs/validation/target-mac.md for the tested versions and limitations.
 //
 // # Logs
 //

@@ -52,6 +52,7 @@ working directory from the client event.
 | `xq pause [--if-queue TOKEN]` / `xq resume [--if-queue TOKEN]` | Pause or resume dispatch. The optional guard requires the registration from the displayed queue. |
 | `xq pause --abort` | Pause and request cancellation of the only active job. Multiple active jobs require a target. |
 | `xq pause --abort --if-active JOB [--if-job TOKEN]` | Atomically pause and request cancellation of a matching active job. A refusal leaves pause and the jobs unchanged. |
+| `xq recheck JOB --if-block TOKEN` | Revalidate a successful job's process block and restore the corresponding checkout if verified. Preserve pause and all other blocks. |
 | `xq doctor [--json]` / `xq recover` | Inspect diagnostics or explicitly recover interrupted work. Recovery preserves pause, rechecks pending deadlines and can dispatch work if unpaused. |
 | `xq route [--json]` | Read-only check of the actual build directory. Return `queue` for registered Git repositories or `direct` for unrelated folders. An unresolved registration is an error. |
 | `xq agents [--json]` | Compare account integration files with this binary. Client-side trust is separate. |
@@ -67,7 +68,7 @@ working directory from the client event.
   deadlines. Run timeout starts at child launch.
 - A public job reference has the form `job-N`, where `N` is the durable
   admission sequence in decimal. Linked worktrees share the repository's
-  counter. `status`, `logs`, `wait` and `cancel` accept both the numbered
+  counter. `status`, `logs`, `wait`, `cancel` and `recheck` accept both the numbered
   reference and an exact match for a previously printed opaque ID. CLI job
   IDs, including `id` and `active_job_id` in JSON, use the public reference.
 - Phases are `queued`, `staging`, `checking_assets`, `running`, `stopping` and
@@ -86,6 +87,14 @@ working directory from the client event.
   `omitted_history` when they exclude completed jobs. The durable history
   stays intact. [Large asset reports](32-large-diagnostics.md) include a
   sample, a count and the local path to the complete report.
+- Only `status JOB --json` can include `job.recheck_token`. This optional
+  stale-action guard identifies the queue, admission, slot and exact block.
+  A successful exit with an `escaped_processes` or `server_activity_unverified`
+  diagnostic and complete launch and checkout evidence is required.
+  Active leases or maintenance preclude a recheck. Under exclusive ownership
+  the worker verifies the target again and repeats the normal process and
+  checkout checks. An unpaused queue
+  can dispatch pending jobs after the block clears.
 - Use a short OS-locked transaction for state mutations and atomic replacement for
   durable state. The same mutation that claims a job checks pause and builder health.
   Abort-and-pause sets pause and records cancellation for the requested active job

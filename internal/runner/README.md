@@ -174,12 +174,23 @@ repositories.
 XQ_E2E_RACE=1 go test -count=1 ./tests/e2e -run 'Deadline'
 ```
 
+### Job-scoped process rechecks
+
+`xq recheck JOB --if-block TOKEN` reuses recovery's worker lock, deadline
+polling, process inspection, checkout restoration and pin release. It
+matches the block before requesting the lock and again after acquisition.
+It skips orphan recovery, maintenance and unrelated slots. The token can
+only be issued for a completed success whose remaining processes could
+not be verified. No signal is sent to those processes. The command keeps
+the current pause state. Once the worker lock is released, pending work
+and waiting deadlines can reactivate a worker.
+
 ### Pending target-Mac validation (XQ-19)
 
-- No real Bazel/Steve `ToolCheck` exists. A cancelled, killed or interrupted job
-  that involved a daemon tool remains `process_unverified` until a tool-specific
-  check is configured in `process.Options.ToolChecks`. `xq recover` cannot clear
-  it before then.
+- The [persistent Bazel check](../../docs/validation/target-mac.md#persistent-bazel-servers)
+  applies to observed client completion. Cancellation, signal termination
+  and interrupted launches still require a separate tool verdict. The
+  default configuration keeps such uncertain activity blocked.
 - Real Git LFS materialization and restoration under the runner, plus
   `xcodebuild` cancellation behavior, have only been tested with fixtures.
 - Detached worker behavior across terminal, agent-client and login-session

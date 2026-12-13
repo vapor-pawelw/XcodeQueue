@@ -1,0 +1,84 @@
+package model
+
+import (
+	"testing"
+	"time"
+)
+
+func recheckExample() (QueueSnapshot, Job) {
+	now := time.Unix(100, 0)
+	exit := 0
+	j := Job{
+		ID: "original", Sequence: 1, Outcome: OutcomeSucceeded, ExitCode: &exit,
+		AdmittedAt: now, StartedAt: &now, ExitedAt: &now, FinishedAt: &now,
+		Diagnostic: &Diagnostic{Code: DiagEscapedProcesses},
+	}
+	b := &BuilderBlock{
+		Token: "lease", Diagnostic: Diagnostic{Code: "process_unverified"}, Shared: true,
+		Active: &ActiveLease{Token: "lease", JobID: j.ID, Journal: RecoveryJournal{
+			SavedCheckout: &SavedCheckout{}, StageStarted: true,
+			Process: &ProcessIdentity{PID: 20, GroupID: 20, StartID: "100.000000"},
+		}},
+	}
+	return QueueSnapshot{Registration: Registration{Repository: Repository{ID: "repo"}},
+		Slots: []BuilderSlot{{CheckoutVerified: true}, {Block: b}}}, j
+}
+
+func TestRecheckBindsAdmissionAndBlock(t *testing.T) {
+	s, j := recheckExample()
+	i, original := s.JobRecheck(j)
+	if i != 1 || original == "" {
+		t.Fatal("expected second slot to have a recheck token")
+	}
+	s.Paused = true
+	if _, got := s.JobRecheck(j); got != original {
+		t.Fatal("changing the pause flag invalidated the process evidence")
+	}
+	for name, modify := range map[string]func(*QueueSnapshot, *Job){
+		"repository": func(s *QueueSnapshot, j *Job) { s.Registration.Repository.ID = "other" },
+		"admission":  func(s *QueueSnapshot, j *Job) { j.AdmittedAt = j.AdmittedAt.Add(time.Nanosecond) },
+		"slot":       func(s *QueueSnapshot, j *Job) { s.Slots[0], s.Slots[1] = s.Slots[1], s.Slots[0] },
+		"block": func(s *QueueSnapshot, j *Job) {
+			b := s.Slots[1].Block
+			b.Token, b.Active.Token = "replacement", "replacement"
+		},
+	} {
+		s, j := recheckExample()
+		modify(&s, &j)
+		if _, got := s.JobRecheck(j); got == original || got == "" {
+			t.Errorf("%s change did not yield a distinct token", name)
+		}
+	}
+}
+
+func TestRecheckRequiresUnambiguousTerminalEvidence(t *testing.T) {
+	for name, modify := range map[string]func(*QueueSnapshot, *Job){
+		"maintenance":     func(s *QueueSnapshot, j *Job) { s.Maintenance = &MaintenanceLease{} },
+		"active peer":     func(s *QueueSnapshot, j *Job) { s.Slots[0].Active = &ActiveLease{} },
+		"duplicate block": func(s *QueueSnapshot, j *Job) { s.Slots[0] = s.Slots[1] },
+		"other job":       func(s *QueueSnapshot, j *Job) { j.ID = "other" },
+		"released":        func(s *QueueSnapshot, j *Job) { s.Slots[1].Block = nil },
+		"restoration":     func(s *QueueSnapshot, j *Job) { s.Slots[1].Block.Diagnostic.Code = "restore_failed" },
+		"wrong lease":     func(s *QueueSnapshot, j *Job) { s.Slots[1].Block.Active.Token = "other" },
+		"pending launch":  func(s *QueueSnapshot, j *Job) { s.Slots[1].Block.Active.Journal.LaunchPending = true },
+		"missing PID":     func(s *QueueSnapshot, j *Job) { s.Slots[1].Block.Active.Journal.Process = nil },
+		"missing start":   func(s *QueueSnapshot, j *Job) { s.Slots[1].Block.Active.Journal.Process.StartID = "" },
+		"no checkout":     func(s *QueueSnapshot, j *Job) { s.Slots[1].Block.Active.Journal.SavedCheckout = nil },
+		"running":         func(s *QueueSnapshot, j *Job) { j.Phase = PhaseRunning },
+		"failed":          func(s *QueueSnapshot, j *Job) { j.Outcome = OutcomeFailed },
+		"build error":     func(s *QueueSnapshot, j *Job) { j.Outcome = OutcomeFailed; *j.ExitCode = 1 },
+		"timeout":         func(s *QueueSnapshot, j *Job) { j.Outcome = OutcomeTimedOut },
+		"cancelled":       func(s *QueueSnapshot, j *Job) { j.Outcome = OutcomeCancelled },
+		"late cancel":     func(s *QueueSnapshot, j *Job) { j.CancelRequestedAt = j.ExitedAt },
+		"missing exit":    func(s *QueueSnapshot, j *Job) { j.ExitedAt = nil },
+		"missing code":    func(s *QueueSnapshot, j *Job) { j.ExitCode = nil },
+		"nonzero":         func(s *QueueSnapshot, j *Job) { *j.ExitCode = 1 },
+		"interruption":    func(s *QueueSnapshot, j *Job) { j.Diagnostic.Code = "tool_activity_unverified" },
+	} {
+		s, j := recheckExample()
+		modify(&s, &j)
+		if i, token := s.JobRecheck(j); i != -1 || token != "" {
+			t.Errorf("recheck offered after %s", name)
+		}
+	}
+}

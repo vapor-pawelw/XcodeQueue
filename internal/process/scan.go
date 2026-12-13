@@ -75,6 +75,25 @@ func (r scanResult) describeUnknown() string {
 	return strings.Join(r.reasons, ", ")
 }
 
+// A detached helper can finish a little later than the client. Give it one
+// short grace period only after a successful, uninterrupted job. Elapsed time
+// and loss of a marker do not prove exit. Check each original PID and start
+// time, then repeat the scan to catch any new descendants.
+func helpersExited(spec ports.ProcessSpec, since startTime, leader *model.ProcessIdentity, helpers []procInfo) bool {
+	time.Sleep(250 * time.Millisecond)
+	for _, p := range helpers {
+		now, err := readProc(p.PID)
+		if errors.Is(err, errNoProcess) {
+			continue
+		}
+		if err != nil || (now.Start == p.Start && !now.Zombie) {
+			return false
+		}
+	}
+	again, err := scanJob(spec, since, leader)
+	return err == nil && len(again.marked) == 0 && len(again.unknown) == 0
+}
+
 // scanJob finds the caller's live processes started no earlier than since
 // that carry the job marker or may belong to the job. leader, when known,
 // is the job's process identity.

@@ -25,6 +25,7 @@ go test -count=1 -timeout 10m ./tests/e2e/
 | `-run 'TestName'` | Run one scenario. |
 | `-v` | Print each test with its time. |
 | `XQ_E2E_RACE=1` | Build `xq` with `-race`. The fixture sets `GORACE=atexit_sleep_ms=0`. |
+| `XQ_TEST_BAZEL=/absolute/path/to/bazel` | Include [persistent server checks](../../docs/validation/target-mac.md#persistent-bazel-servers) using a local Bazel binary and disposable output bases. |
 | `XQ_E2E_ARTIFACTS=DIR` | Also write the failure dump of each failed test to `DIR/<test>.txt`. |
 
 Requirements are macOS, Go 1.26 and Git. The Claude adapter needs `jq`

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, as
 	if job != nil {
 		status := toJobStatus(*job, snapshot.Registration.Repository, now)
 		if asJSON {
+			_, status.RecheckToken = snapshot.JobRecheck(*job)
 			return json.NewEncoder(out).Encode(model.SingleJobStatus{SchemaVersion: model.StatusSchemaVersion, Job: status})
 		}
 		return writeJobWithBuilder(out, status, snapshot)
@@ -43,6 +45,7 @@ func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, as
 }
 
 func toQueueStatus(snapshot model.QueueSnapshot, historyLimit *int, now time.Time) model.QueueStatus {
+	snapshot = withRecheckHints(snapshot, "")
 	// Completions can be interleaved with active and queued jobs. Count
 	// only terminal rows so we can skip the oldest before formatting them.
 	skip := 0
@@ -81,6 +84,38 @@ func toQueueStatus(snapshot model.QueueSnapshot, historyLimit *int, now time.Tim
 		status.Jobs = append(status.Jobs, queueJobPreview(toJobStatus(snapshot.Jobs[i], snapshot.Registration.Repository, now)))
 	}
 	return status
+}
+
+// Show which successful job is holding the checkout even when its history
+// row was filtered out. Show the actionable command only alongside that
+// job's source and commit. Keep the durable diagnostic and evidence intact.
+func withRecheckHints(snapshot model.QueueSnapshot, reviewing string) model.QueueSnapshot {
+	for i, slot := range snapshot.BuilderSlots() {
+		if slot.Block == nil || slot.Block.Active == nil || slot.Block.Diagnostic.Code != "process_unverified" {
+			continue
+		}
+		job := findStoredJob(snapshot, slot.Block.Active.JobID)
+		if job == nil {
+			continue
+		}
+		index, token := snapshot.JobRecheck(*job)
+		if index != i || token == "" {
+			continue
+		}
+		block := *slot.Block
+		ref := model.JobReference(job.Sequence)
+		block.Diagnostic.Hint = fmt.Sprintf("Review xq status %s to recheck only that job's processes and checkout.", ref)
+		if reviewing == ref {
+			block.Diagnostic.Hint = fmt.Sprintf("Recheck this job's processes and checkout: xq recheck %s --if-block %s", ref, token)
+		}
+		if len(snapshot.Slots) != 0 {
+			snapshot.Slots = slices.Clone(snapshot.Slots)
+			snapshot.Slots[i].Block = &block
+		} else {
+			snapshot.Block = &block
+		}
+	}
+	return snapshot
 }
 
 // Bound both forms of legacy LFS error in aggregate status. Individual
@@ -217,6 +252,7 @@ func elapsedSeconds(start, end time.Time) float64 {
 }
 
 func writeJobWithBuilder(out io.Writer, job model.JobStatus, snapshot model.QueueSnapshot) error {
+	snapshot = withRecheckHints(snapshot, job.ID)
 	var text strings.Builder
 	describeJob(&text, job)
 	builders, _, held := poolStatus(snapshot)

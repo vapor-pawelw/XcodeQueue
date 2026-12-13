@@ -257,8 +257,8 @@ func (w *worker) jobRegistration() model.Registration {
 
 func (w *worker) processSpec(job model.Job) ports.ProcessSpec {
 	spec := jobSpec(w.jobRegistration(), job)
+	spec.BuilderRoot = w.builder().Path
 	if w.slot != 0 {
-		spec.BuilderRoot = w.builder().Path
 		spec.BuilderSlot = model.SlotID(w.slot - 1)
 		spec.SlotOutputDir = w.reg.SlotOutputDir(w.slot - 1)
 	}

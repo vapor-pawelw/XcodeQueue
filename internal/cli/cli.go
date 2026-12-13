@@ -197,6 +197,21 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		}
 		_, err = fmt.Fprintln(stdout, "Queue resumed.")
 		return err
+	case "recheck":
+		worker, ok := c.worker.(interface {
+			Recheck(context.Context, model.Registration, string, string) error
+		})
+		if !ok {
+			return errors.New("this worker does not support job rechecks")
+		}
+		if _, token := snapshot.JobRecheck(*job); token == "" || token != cmd.ifBlock {
+			return fmt.Errorf("%s does not match an eligible process block. Check xq status %s --json", cmd.jobRef, cmd.jobRef)
+		}
+		if err := worker.Recheck(ctx, q.reg, job.ID, cmd.ifBlock); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintf(stdout, "Verified processes and restored the builder for %s.\n", cmd.jobRef)
+		return err
 	case "recover":
 		if err := c.worker.Recover(ctx, q.reg); err != nil {
 			return err

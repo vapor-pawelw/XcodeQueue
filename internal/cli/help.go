@@ -51,6 +51,7 @@ directly. The command runs in the corresponding builder subdirectory.
 		`Use a job reference such as job-12. --history-limit N keeps every active
 and queued job plus the N most recently admitted completed jobs. Use zero
 for just the pending and active jobs. Stored history is preserved.
+An eligible successful job exposes job.recheck_token in status JOB --json.
 
   xq status --history-limit 20 --json`},
 	{"logs", "JOB [--tail N] [--follow | -f]", "Read output or follow it live.",
@@ -86,6 +87,12 @@ Use xq doctor to inspect a builder that remains blocked.`},
 	{"doctor", "[--json]", "Inspect builder health and recovery diagnostics.",
 		`Run this in a worktree of the affected repository. The command can print
 a report and return a nonzero exit code when it detects a problem.`},
+	{"recheck", "JOB --if-block TOKEN", "Recheck a successful job's leftover processes and checkout.",
+		`Use job.recheck_token from xq status JOB --json for that exact admission.
+Only a successful job blocked by leftover or unverified server activity is eligible.
+The worker repeats its safety checks before restoring the checkout. It
+never stops a process or changes pause state. Other queued jobs can start
+if dispatch is already enabled. A refusal leaves the block in place.`},
 	{"recover", "", "Recheck the queue and safely restore interrupted work.",
 		`Run xq doctor first. Resolve the reported issue and preserve any worktree
 edits before retrying. Pending jobs can resume if the queue is unpaused.`},
