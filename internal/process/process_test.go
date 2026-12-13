@@ -21,7 +21,7 @@ import (
 )
 
 func fastOptions() Options {
-	return Options{
+	opts := Options{
 		GracePeriod:  300 * time.Millisecond,
 		TermPeriod:   300 * time.Millisecond,
 		KillPeriod:   2 * time.Second,
@@ -29,6 +29,12 @@ func fastOptions() Options {
 		PollPeriod:   10 * time.Millisecond,
 		SamplePeriod: 20 * time.Millisecond,
 	}
+	// Our fixture is the instrumented test binary. Give it go test's
+	// coverage directory so the runtime leaves its stderr untouched.
+	if testing.CoverMode() != "" {
+		opts.ExtraEnvNames = []string{"GOCOVERDIR"}
+	}
+	return opts
 }
 
 var jobCounter int
