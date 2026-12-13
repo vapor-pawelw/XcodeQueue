@@ -77,6 +77,19 @@ func (r scanResult) describeUnknown() string {
 
 const helperExitGrace = 250 * time.Millisecond
 
+// The same PID with a different kernel start time belongs to a later
+// process. A change of name, parent, or environment proves no such thing.
+func helperHasExited(p procInfo) (bool, error) {
+	now, err := readProc(p.PID)
+	if errors.Is(err, errNoProcess) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return now.Zombie || now.Start != p.Start, nil
+}
+
 // A detached helper can finish a little later than the client. Give it one
 // short grace period only after a successful, uninterrupted job. Elapsed time
 // and loss of a marker do not prove exit. Check each original PID and start
@@ -84,11 +97,7 @@ const helperExitGrace = 250 * time.Millisecond
 func helpersExited(spec ports.ProcessSpec, since startTime, leader *model.ProcessIdentity, helpers []procInfo) bool {
 	time.Sleep(helperExitGrace)
 	for _, p := range helpers {
-		now, err := readProc(p.PID)
-		if errors.Is(err, errNoProcess) {
-			continue
-		}
-		if err != nil || (now.Start == p.Start && !now.Zombie) {
+		if gone, err := helperHasExited(p); err != nil || !gone {
 			return false
 		}
 	}

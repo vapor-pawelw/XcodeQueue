@@ -294,7 +294,7 @@ wait:
 				} else {
 					// Keep the reason after the survivors disappear. The ordinary
 					// escaped-process diagnostic below would otherwise replace it.
-					unverified(DiagEscapedProcesses, "processes left the process group and are still running: %s. %s completion check: %v", describe(escaped), server, err)
+					unverified(DiagEscapedProcesses, "processes outside the command group at exit: %s. %s completion check: %v", describe(escaped), server, err)
 				}
 			}
 		}

@@ -45,10 +45,11 @@ func installBazelWorkspace(f *fixture, script string) {
 
 func TestBazelIdleServer(t *testing.T) {
 	bazel := localBazel(t)
-	for _, mode := range []string{"direct", "steve", "recheck", "no-idle-tasks", "expired", "failed", "cancelled", "upgrade", "replacement", "retired", "retired-wrapper"} {
+	for _, mode := range []string{"direct", "steve", "recheck", "draining", "draining-relay", "no-idle-tasks", "expired", "failed", "cancelled", "upgrade", "replacement", "retired", "retired-wrapper"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)
 			current := f.xq
+			draining := mode == "draining" || mode == "draining-relay"
 			retired := mode == "retired" || mode == "retired-wrapper"
 			upgrade := mode == "upgrade" || mode == "replacement" || retired
 			if upgrade {
@@ -72,6 +73,13 @@ else
 fi
 case "$mode" in
     recheck|expired) "$helper" "escape=$gate" ;;
+    draining|draining-relay)
+        last=escape
+        if [ "$mode" = draining-relay ]; then last=relay; fi
+        "$helper" "escape=$gate-one" "$last=$gate-two"
+        "$helper" "onsignal=$gate.stopped" "touch=$gate.pid" "sleep=30s" &
+        "$helper" "await=$gate.pid" "await=$gate-one.pid" "await=$gate-two.pid"
+        ;;
     cancelled|warm) exec "$helper" "touch=$gate.pid" "await=$gate" ;;
     leftover|busy-leftover|upgrade|replacement|retired|retired-wrapper)
         "$helper" "onsignal=$gate.stopped" "touch=$gate.pid" "sleep=30s" &
@@ -96,7 +104,8 @@ echo 'generated workspace'
 				args = append(args, "--max_idle_secs=5")
 			case "expired":
 				// An unrelated survivor keeps the block until the server expires.
-				args = append(args, "--max_idle_secs=5", "--noidle_server_tasks")
+				// Keep the JVM alive longer than the bounded helper wait.
+				args = append(args, "--max_idle_secs=18", "--noidle_server_tasks")
 			case "no-idle-tasks":
 				// There is no idle executor to observe. A fresh client with
 				// default startup flags would replace this server.
@@ -121,8 +130,12 @@ echo 'generated workspace'
 			}
 			argv = append(argv, "info", "--nofetch", "workspace")
 			var release string
-			if mode == "recheck" || mode == "expired" || mode == "cancelled" || upgrade {
+			if mode == "recheck" || draining || mode == "expired" || mode == "cancelled" || upgrade {
 				release = f.releasePath("extra")
+			}
+			var successor string
+			if mode == "draining-relay" {
+				successor = f.releasePath("extra-two.next")
 			}
 			if mode != "direct" {
 				argv = append([]string{"./steve", "focus", fixtureBinary, release, mode}, argv...)
@@ -132,6 +145,9 @@ echo 'generated workspace'
 			if mode == "cancelled" {
 				f.awaitFile(release + ".pid")
 				f.ok(f.task, "cancel", id)
+			}
+			if draining {
+				f.checkDrainingHelpers(id, release, commit, pidFile)
 			}
 			job, result := f.waitDone(id)
 			server := pidFrom(t, pidFile)
@@ -153,6 +169,18 @@ echo 'generated workspace'
 				}
 			}
 			switch mode {
+			case "draining-relay":
+				f.awaitFile(successor + ".pid")
+				child := pidFrom(t, successor+".pid")
+				if job.Diagnostic == nil || !strings.Contains(job.Diagnostic.Message, "[bazel:processes_changed]") ||
+					job.RecheckToken == "" || !alive(child) || f.jobRef(id) != commit || f.checkoutState(f.builder).Head != commit {
+					t.Fatalf("new process did not keep its builder blocked: %s", result)
+				}
+				check := []string{"recheck", id, "--if-block", job.RecheckToken}
+				f.refuse(f.task, check...)
+				f.release(successor)
+				f.eventually("new helper exited", func() (bool, string) { return !alive(child), "child still active" })
+				f.ok(f.task, check...)
 			case "upgrade", "replacement", "retired", "retired-wrapper":
 				// Old workers classified cleanup of the helper as an
 				// interrupted tool even when the command succeeded.
@@ -605,4 +633,37 @@ if [ -n "$gate" ]; then exec "$helper" "await=$gate"; fi
 	}
 	server("slot-1", "a")
 	server("slot-2", "b")
+}
+
+// The wrapper exited successfully. One group member needed a signal,
+// and two additional job processes are finishing outside that group.
+// Neither their disappearance nor an idle JVM alone authorizes restoration.
+func (f *fixture) checkDrainingHelpers(id, release, commit, pidFile string) {
+	t := f.t
+	t.Helper()
+	one, two := f.releasePath("extra-one"), f.releasePath("extra-two")
+	f.awaitFile(release + ".stopped")
+	server := pidFrom(t, pidFile)
+	first, last := pidFrom(t, one+".pid"), pidFrom(t, two+".pid")
+	f.eventually("worker noticed detached helpers", func() (bool, string) {
+		log := f.ok(f.task, "logs", id).stdout
+		if strings.Contains(log, "Bazel completion check:") {
+			t.Fatalf("premature refusal: %s", log)
+		}
+		return strings.Contains(log, "waiting for 2 additional job processes"), log
+	})
+	f.release(one)
+	f.eventually("first helper exited", func() (bool, string) {
+		return !alive(first), "first helper still active"
+	})
+	if !alive(last) || !alive(server) || f.job(id).Outcome != "" || f.jobRef(id) != commit || f.checkoutState(f.builder).Head != commit {
+		t.Fatal("builder released, blocked, or signalled a survivor while the second helper was still active")
+	}
+	f.release(two)
+	f.eventually("second helper exited", func() (bool, string) {
+		return !alive(last), "second helper still active"
+	})
+	if !alive(server) || pidFrom(t, pidFile) != server {
+		t.Fatal("original Bazel server disappeared")
+	}
 }

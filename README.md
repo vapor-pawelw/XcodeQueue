@@ -431,6 +431,13 @@ warm. A busy server gets one more check after 250 ms, with the slot held.
 The check can update Bazel's own command log. Use `xq logs JOB` for the
 original command's output.
 
+After a successful command, extra processes outside the command group
+can take a little longer to finish. When XQ recognizes the original
+server, it holds the slot for up to 10 seconds for those helpers to exit
+on their own. It then verifies the same server and checks for new
+processes before restoring the checkout. Jobs with no extra helpers skip
+this wait. A timeout keeps the slot blocked.
+
 Older versions could report `tool_activity_unverified` after a successful
 test if XQ stopped a helper that outlived the test command. **Use the
 updated `xq` for both status and recheck.** It can verify the existing

@@ -236,6 +236,17 @@ codes 0, 3 and 0, with a leftover group helper after each successful
 test. All released the checkout and retained the original JVM. These
 runs used a small test repository and a stand-in for Steve.
 
+Another test used a successful wrapper that left one group member and
+two detached helpers behind. On `e54cbf8` XQ reported a server mismatch
+even though the JVM matched its local record. A job-specific recheck
+succeeded after both helpers exited. The updated worker ran a real
+`bazel test` followed by a queued `bazel build` on 7.6.1, 8.4.2 and 9.0.0.
+The build stayed queued after the first helper exited. Once the second
+exited, the worker verified the original server, restored the builder
+and ran the build without a manual recheck. Both jobs released their
+refs and retained the same JVM. A separate fixture in which one helper
+started another process kept the slot blocked.
+
 On this Mac, 21 repeated calls to the supervisor's `Inspect` on each warm
 server took a median 8.6–9.4 ms per check with idle tasks enabled. The
 previous implementation at `89f285a` took 78.8–79.1 ms, including its
@@ -250,6 +261,14 @@ above check correctness without imposing a performance threshold.
   group and surviving job processes. After a natural exit it allows up
   to 250 ms for the remaining group members to exit before sending signals.
   The elapsed time alone never clears a slot.
+- On a successful exit with extra marked processes **outside** the
+  session, the worker first identifies the original Bazel servers. It
+  waits up to 10 seconds in total for the extra helpers to exit naturally.
+  It sends them no signals. It checks each original PID and start time,
+  repeats the group and marker scans, and requires the same servers and
+  records before contacting Bazel. A new survivor, an unverifiable
+  process, or an expired wait keeps the checkout blocked. This additional
+  wait never applies to interrupted jobs or manual recovery.
 - The supervisor checks the macOS session and process identity, the
   workspace inside the selected builder, embedded JDK, install link,
   server PID and command record. Warm servers from earlier jobs and

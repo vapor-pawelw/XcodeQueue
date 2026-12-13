@@ -13,7 +13,14 @@ import (
 type bazelMismatch string
 
 func (m bazelMismatch) Error() string {
-	return bazelrpc.ErrIdentity.Error() + " [bazel:" + string(m) + "]"
+	message := bazelrpc.ErrIdentity.Error()
+	switch m {
+	case checkNonJava:
+		message = "XQ could not confirm that all extra job processes exited"
+	case checkProcessesChanged:
+		message = "The job processes changed while XQ waited for helpers to exit"
+	}
+	return message + " [bazel:" + string(m) + "]"
 }
 
 func (m bazelMismatch) Unwrap() error { return bazelrpc.ErrIdentity }
@@ -72,6 +79,7 @@ var (
 	checkSurvivorTime     = identityCheck("survivor_time")
 	checkBuilder          = identityCheck("builder_identity")
 	checkProcessList      = identityCheck("process_list")
+	checkProcessesChanged = identityCheck("processes_changed")
 	checkProcessCwd       = identityCheck("process_cwd")
 	checkNonJava          = identityCheck("marked_non_java")
 	checkServerParent     = identityCheck("jvm_parent")

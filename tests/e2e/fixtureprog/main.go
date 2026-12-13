@@ -16,6 +16,7 @@
 //	slot-output=TEXT  write TEXT to the same artifact name in each slot
 //	onsignal=PATH     on SIGINT or SIGTERM, create PATH and exit 130
 //	escape=PATH       start a detached child that waits for PATH
+//	relay=PATH        like escape, then leave a new child waiting for PATH.next
 //	drain=PATH        start a detached child that exits shortly after launch
 //	await=PATH        wait until PATH exists (at most two minutes, then exit 97)
 //	sleep=DURATION    sleep
@@ -115,14 +116,18 @@ func main() {
 				writeAtomic(path, []byte(strconv.Itoa(os.Getpid())))
 				os.Exit(130)
 			}(value)
-		case "escape", "drain":
+		case "escape", "drain", "relay":
 			// A short-lived helper outside the command's session. It inherits
 			// XQ_JOB_ID and exits on its own or at a file gate.
 			step := "await=" + value
 			if kind == "drain" {
 				step = "sleep=60ms"
 			}
-			child := exec.Command(os.Args[0], "touch="+value+".pid", step)
+			steps := []string{"touch=" + value + ".pid", step}
+			if kind == "relay" {
+				steps = append(steps, "escape="+value+".next", "await="+value+".next.pid")
+			}
+			child := exec.Command(os.Args[0], steps...)
 			child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			if err := child.Start(); err != nil {
 				fail("escape: %v", err)

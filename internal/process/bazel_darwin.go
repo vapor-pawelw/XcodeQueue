@@ -36,9 +36,21 @@ func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
 	if err != nil || exited.before(since) {
 		return checkClientTime
 	}
-	for _, server := range scan.marked {
-		if exited.before(server.Start) || server.Start.before(since) {
+	hasHelpers := false
+	for _, p := range scan.marked {
+		if exited.before(p.Start) || p.Start.before(since) {
 			return checkSurvivorTime
+		}
+		hasHelpers = hasHelpers || p.Comm != "java"
+	}
+	// A successful test can leave both the warm JVM and short-lived
+	// helpers. Wait only in the supervising worker, before any RPC. A
+	// recheck or recovery must still give an immediate verdict on survivors.
+	var original map[procInfo]bazelrpc.Server
+	if hasHelpers && c.onExit && spec.ClientExit.Code == 0 {
+		scan, original, err = s.awaitBazelHelpers(ctx, c, since)
+		if err != nil {
+			return err
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -46,6 +58,9 @@ func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
 	before, err := s.bazelServers(ctx, spec, scan.marked)
 	if err != nil && (!errors.Is(err, bazelrpc.ErrBusy) || len(before) == 0) {
 		return err
+	}
+	if original != nil && !maps.Equal(original, before) {
+		return checkServerChanged
 	}
 	code := spec.ClientExit.Code
 	// After stopping a leftover group member, only a targeted recheck
@@ -127,6 +142,86 @@ func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
 	}
 	if ctx.Err() == nil && c.note != nil && len(before) > 0 {
 		c.note("verified idle Bazel server activity via the command lock")
+	}
+	return ctx.Err()
+}
+
+// Keep the slot occupied for at most this long while extra processes exit
+// naturally. The timeout is a refusal, never evidence of completion.
+const bazelHelperGrace = 10 * time.Second
+
+func (s *Supervisor) awaitBazelHelpers(ctx context.Context, c clientCompletion, since startTime) (scanResult, map[procInfo]bazelrpc.Server, error) {
+	var jvms, helpers []procInfo
+	for _, p := range c.scan.marked {
+		if p.Comm == "java" {
+			jvms = append(jvms, p)
+		} else if _, client := s.daemonTool(p.Comm); client {
+			return scanResult{}, nil, checkNonJava
+		} else {
+			helpers = append(helpers, p)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, bazelHelperGrace)
+	defer cancel()
+	// Pin the entire set of live server identities and records, including
+	// warm JVMs without this job's marker. Do not query their command locks
+	// while a helper is still active.
+	original, err := s.bazelServers(ctx, c.spec, jvms)
+	if err != nil {
+		return scanResult{}, nil, err
+	}
+	if len(original) == 0 {
+		return scanResult{}, nil, checkNonJava
+	}
+	exited := startTimeOf(c.spec.ClientExit.At)
+	for p := range original {
+		if exited.before(p.Start) {
+			return scanResult{}, nil, checkSurvivorTime
+		}
+	}
+	if c.note != nil {
+		noun := "processes"
+		if len(helpers) == 1 {
+			noun = "process"
+		}
+		c.note("waiting for %d additional job %s to exit before verifying Bazel (up to %s)", len(helpers), noun, bazelHelperGrace)
+	}
+	if err := waitForBazelHelpers(ctx, helpers); err != nil {
+		return scanResult{}, nil, err
+	}
+	again, err := scanJob(c.spec, since, c.leader)
+	if err != nil || len(again.unknown) != 0 || !slices.Equal(jvms, again.marked) {
+		return scanResult{}, nil, checkProcessesChanged
+	}
+	if members, err := liveMembers(c.leader); err != nil || len(members) != 0 {
+		return scanResult{}, nil, checkProcessesChanged
+	}
+	if err := ctx.Err(); err != nil {
+		return scanResult{}, nil, err
+	}
+	return again, original, nil
+}
+
+func waitForBazelHelpers(ctx context.Context, helpers []procInfo) error {
+	// Look up just the original identities, not the whole process table,
+	// during the wait. Once an identity is gone it cannot return.
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for _, p := range helpers {
+		for {
+			gone, err := helperHasExited(p)
+			if err != nil {
+				return checkProcessList
+			}
+			if gone {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return checkNonJava
+			case <-ticker.C:
+			}
+		}
 	}
 	return ctx.Err()
 }

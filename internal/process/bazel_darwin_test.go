@@ -3,8 +3,10 @@
 package process
 
 import (
+	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +18,49 @@ import (
 	"xcodequeue/internal/ports"
 	"xcodequeue/internal/process/bazelrpc"
 )
+
+func TestBazelHelperWaitRequiresEveryOriginalIdentityToExit(t *testing.T) {
+	// No Bazel installation needed. A renamed or reparented process with
+	// the original start time still holds the checkout.
+	live, err := readProc(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.Comm = "former-name"
+	live.PPID = 1
+	earlier := live
+	earlier.Start.Sec--
+	if err := waitForBazelHelpers(t.Context(), []procInfo{earlier}); err != nil {
+		t.Fatal("a reused PID is a different process", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	if err := waitForBazelHelpers(ctx, []procInfo{earlier, live}); !errors.Is(err, checkNonJava) {
+		t.Fatal("timeout cleared a live helper", err)
+	}
+	if err := waitForBazelHelpers(t.Context(), []procInfo{{PID: -1}}); !errors.Is(err, checkProcessList) {
+		t.Fatal("unreadable identity counted as gone", err)
+	}
+	cmd := exec.CommandContext(t.Context(), "/bin/sleep", "0.12")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	child, err := readProc(cmd.Process.Pid)
+	if err != nil {
+		_ = cmd.Wait()
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	// A zombie has already stopped. Do not reap it before the check.
+	waitErr := waitForBazelHelpers(ctx, []procInfo{child})
+	if err := cmd.Wait(); err != nil || waitErr != nil {
+		t.Fatal("natural helper exit was not confirmed", err, waitErr)
+	}
+	if err := waitForBazelHelpers(ctx, []procInfo{child}); err != nil {
+		t.Fatal("a reaped helper was counted as alive", err)
+	}
+}
 
 func TestBazelReportOnlyEmitsFixedCategories(t *testing.T) {
 	prefix := "[xq] processes outside the process group are still running: "

@@ -117,6 +117,10 @@
 // while the job still holds the checkout. A fresh scan must confirm the same
 // processes and server records. An earlier server may retain its first job's
 // marker, so the probe also checks JVMs and clients in the builder.
+// If an original server and other marked helpers remain after success,
+// the supervising worker can wait up to ten seconds for the helpers to
+// exit. It must verify their original identities are gone and recheck
+// the same server set before making the command-lock request.
 // Any unidentified survivor prevents clearance. If the leader succeeded
 // but XQ had to stop a remaining group member, the built-in check requires
 // at least one verified idle server. All observed servers must predate the
