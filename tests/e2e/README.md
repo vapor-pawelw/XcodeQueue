@@ -51,8 +51,10 @@ that two detached helpers can finish naturally and that a new descendant
 still prevents checkout restoration. The `retired` and `retired-wrapper` cases let
 the original JVM exit on its idle timeout after a successful legacy job
 leaves a helper behind. They check pause, a queued deadline, one-time
-dispatch and the wrapper's custom base. Only the disposable fixtures ask
-Bazel to shut down.
+dispatch and the wrapper's custom base. The wrapper case starts with a
+refused live recheck, confirms the same JVM after the extra helper exits,
+and verifies the original block and token after the JVM exits. Only the
+disposable fixtures ask Bazel to shut down.
 
 ## Isolation
 

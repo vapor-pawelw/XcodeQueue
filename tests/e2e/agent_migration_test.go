@@ -158,15 +158,57 @@ await assert.rejects(hooks["tool.execute.before"]({tool: "bash"}, {args: {comman
 	installed := readFile(t, filepath.Join(f.home, ".config/opencode/skills/xcodequeue/SKILL.md"))
 	helper := filepath.Join(f.home, ".local/share/xcodequeue/agents/xq")
 	help := f.runBinary(f.task, env, helper, "help", "recheck")
-	if !strings.Contains(installed, "job.recheck_token") || !strings.Contains(installed, "--if-block") ||
-		help.code != 0 || !strings.Contains(help.stdout, "--if-block") {
+	if !strings.Contains(installed, "job.recheck_token") || !strings.Contains(installed, "retired_records_match") ||
+		!strings.Contains(installed, `--if-block "$TOKEN" --bazel-output-base "$BASE"`) ||
+		help.code != 0 || !strings.Contains(help.stdout, "--bazel-output-base") {
 		t.Fatalf("expected the new skill and matching standalone helper: %s", help)
 	}
 	f.openCodePlugin(filepath.Join(f.home, ".config/opencode/plugins/xcodequeue.js"), []hookCase{
 		{"git status", "git status", f.task, false},
 		{"recheck", `"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" recheck "$JOB" --if-block "$TOKEN"`, f.task, false},
+		{"retired report", `"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" doctor --bazel "$JOB" --bazel-output-base "$BASE" --json`, f.task, false},
+		{"retired recheck", `"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" recheck "$JOB" --if-block "$TOKEN" --bazel-output-base "$BASE"`, f.task, false},
 		{"linked worktree", "xcodebuild test", f.task, true},
 		{"main worktree", "xcodebuild build", f.repo, true},
 		{"unregistered repo", "xcodebuild build", f.other, false},
 	})
+}
+
+func TestRecheckSkillMigrationRecognizesOnlyShippedCopies(t *testing.T) {
+	f := newFixture(t)
+	f.ok(f.task, "install", "opencode")
+	skill := filepath.Join(f.task, ".opencode/skills/xcodequeue/SKILL.md")
+	if !strings.Contains(readFile(t, skill), "retired_records_match") {
+		t.Fatal("worktree skill missing the retired-server check")
+	}
+	for _, rev := range []string{"9cf4d1b", "e8fc5c2", "44492de"} {
+		t.Run(rev, func(t *testing.T) {
+			path := rev + ":integrations/shared/SKILL.md"
+			if exec.CommandContext(t.Context(), "git", "cat-file", "-e", path).Run() != nil {
+				t.Skipf("needs Git history containing %s", rev)
+			}
+			old, err := exec.CommandContext(t.Context(), "git", "show", path).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, edit := range []string{"", "\nLocal instructions\n"} {
+				content := string(old) + edit
+				writeFile(t, skill, content)
+				var status install.AccountStatus
+				if err := json.Unmarshal([]byte(f.ok(f.task, "agents", "--worktree", "--json").stdout), &status); err != nil {
+					t.Fatal(err)
+				}
+				var token string
+				for _, c := range status.Clients {
+					if c.Target == "opencode" && c.Worktree != nil {
+						token = c.Worktree.PreviewToken
+					}
+				}
+				wantPreview := edit == ""
+				if (token != "") != wantPreview || readFile(t, skill) != content {
+					t.Fatalf("unexpected migration preview for %s (customized=%t)", rev, edit != "")
+				}
+			}
+		})
+	}
 }

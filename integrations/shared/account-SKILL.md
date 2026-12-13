@@ -49,7 +49,7 @@ Only for a job you submitted, check the same directory, reference, source and co
 "$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" status "$JOB" --json
 ```
 
-If `job.outcome` is `succeeded`, `job.exit_code` is 0 and `job.recheck_token` is present, set `TOKEN` to that value and request **one** recheck. XQ verifies the processes and checkout. Waiting jobs may start if the queue is unpaused.
+If `job.outcome` is `succeeded`, `job.exit_code` is 0 and `job.recheck_token` is present, keep that value locally as `TOKEN` and request **one initial recheck**. XQ verifies the processes and checkout. Waiting jobs may start if the queue is unpaused.
 
 ```sh
 "$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" recheck "$JOB" --if-block "$TOKEN"
@@ -65,5 +65,23 @@ If XQ refuses that recheck for a Bazel, Bazelisk or Steve job and the same job i
 Report the job number, test result and redacted JSON. If XQ included a short diagnostic code such as `[bazel:command_exit]` in the recheck refusal, include that code separately. It describes the original attempt. The later observation may differ. Keep full stderr, ordinary status, logs, tokens and local paths private. Only use `--probe-idle` when the user explicitly asks for a live server check.
 
 A report never authorizes release. If the command is unavailable, the token is missing or the target changed, report the block and stop.
+
+### If the original Bazel server later exits
+
+Do not poll for exit or repeat the initial recheck. On a later check of your own `tool_activity_unverified` job, proceed only if the first recheck was refused while the server was live and there has been no follow-up. If the attempt history is unclear, stop. Set `BASE` to the original absolute output base from the build configuration. Never guess it or start Bazel to find it.
+
+```sh
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" doctor --bazel "$JOB" --bazel-output-base "$BASE" --json
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" status "$JOB" --json
+```
+
+Require `observation=no_live_candidates`, `output_base=retired_records_match`, `launch_matches=true` and `bazel_client_recorded=true`. Confirm the same source, commit, command, successful exit and unchanged `job.recheck_token` from the first attempt. If any evidence is missing or changed, stop. Otherwise ask XQ to verify the retired server once.
+
+```sh
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" recheck "$JOB" --if-block "$TOKEN" --bazel-output-base "$BASE"
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" status --history-limit 0
+```
+
+If refused, report the block and stop. After success, check for already queued work before submitting anything else.
 
 Never infer that a slot is free from log output, an elapsed timeout or a missing client process. Do not retry the build directly, stop a daemon, or fall back to `recover`. Leave registration, queue controls, queue-wide recovery and cleanup to the user unless explicitly requested.

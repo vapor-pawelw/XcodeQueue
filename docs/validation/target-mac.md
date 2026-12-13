@@ -297,7 +297,8 @@ above check correctness without imposing a performance threshold.
 - This is a real Bazel `info` command. It can reset the JVM idle timer
   and replace Bazel's [own command log](https://bazel.build/versions/9.0.0/docs/user-manual#info)
   when enabled. Use `xq logs JOB` to inspect the submitted command.
-  `xq status` and `xq doctor` do not issue these requests.
+  `xq status` and the default `xq doctor` do not issue these requests.
+  The explicit `doctor --bazel JOB --probe-idle` option can send one.
 - The supervisor preserves ordinary [Bazel build and test failures](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/java/com/google/devtools/build/lib/util/ExitCode.java)
   (1 and 3) when it can independently verify the server. An interrupted,
   cancelled or timed-out client cannot use this exception. After XQ has
@@ -319,6 +320,15 @@ and use the printed `recheck` command once. An active process, an
 unverified checkout or a stale block prevents release. Check
 `xq status --history-limit 0` for current builder health. The original
 job diagnostic remains part of history.
+
+An earlier refusal while the original JVM was running does not consume
+the token. If the server exits on its own, follow the
+[retired-server procedure](../../README.md#after-a-live-server-exits)
+once for the same block. The agent needs its original token and the
+confirmed absolute output base. It must not poll for the transition.
+`process_unverified` describes the builder block. The associated successful
+job can retain its `tool_activity_unverified` diagnostic even after the
+builder is healthy.
 
 #### Diagnosing a successful job without contacting Bazel
 

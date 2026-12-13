@@ -170,10 +170,11 @@ No project files or shell startup files are changed. `xq agents` checks the
 files against the current binary. After upgrading, repeat the install command
 to update the helper and any unmodified integration files.
 
-The updated skill lets an agent request one recheck of its own successful
-job using `job.recheck_token` from `xq status JOB --json`. XQ decides whether
-to release the checkout. The skill leaves queue-wide recovery, stopping a
-daemon and changing the pause state to the operator.
+An agent can request one initial recheck of its own successful job using
+`job.recheck_token` from `xq status JOB --json`. If the original Bazel server
+later exits, the skill allows [one follow-up with the original output base](#after-a-live-server-exits).
+XQ verifies the checkout before releasing it. Queue-wide recovery, stopping
+a daemon and changing the pause state remain operator actions.
 
 | Client | After installation |
 | --- | --- |
@@ -494,6 +495,34 @@ xq doctor --bazel job-12 --probe-idle --json
 `idle_probe: "idle_confirmed"` means the same servers answered the
 nonblocking check at that moment. The checkout stays blocked. This
 diagnostic cannot start a server, restore files or dispatch a job.
+
+#### After a live server exits
+
+If XQ refused a recheck while the server was live, the server can later
+exit on its own. At that point `--probe-idle` has no server to ask.
+Use the **original absolute output base** from the build configuration
+as `BASE`. Keep the job reference and token from the first check.
+
+```sh
+xq doctor --bazel "$JOB" --bazel-output-base "$BASE" --json
+xq status "$JOB" --json
+```
+
+Look for `no_live_candidates`, `retired_records_match`, and both
+`launch_matches` and `bazel_client_recorded` set to true. For the same
+successful `tool_activity_unverified` job, check the source, commit,
+command and unchanged `job.recheck_token` against the original attempt.
+Only then request one follow-up with that token and the same path.
+
+```sh
+xq recheck "$JOB" --if-block "$TOKEN" --bazel-output-base "$BASE"
+xq status --history-limit 0
+```
+
+XQ repeats its checks under lock and refuses if a server is live. A
+successful recheck can start waiting jobs on an unpaused queue. Check
+their status before submitting more work. If the evidence is incomplete
+or the follow-up fails, stop and preserve the block.
 
 ## State, logs, and cleanup
 

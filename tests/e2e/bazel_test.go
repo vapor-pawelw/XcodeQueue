@@ -68,6 +68,7 @@ if [ "$mode" = retired-wrapper ]; then
     exe=$1
     shift
     "$exe" --ignore_all_rc_files --output_user_root="$(dirname "$gate")/cache" --output_base="$(dirname "$gate")/output-base" --max_idle_secs=5 "$@"
+    "$helper" "escape=$gate-helper" "await=$gate-helper.pid"
 else
     "$@"
 fi
@@ -133,6 +134,10 @@ echo 'generated workspace'
 			if mode == "recheck" || draining || mode == "expired" || mode == "cancelled" || upgrade {
 				release = f.releasePath("extra")
 			}
+			var retiredHelper string
+			if mode == "retired-wrapper" {
+				retiredHelper = f.releasePath("extra-helper")
+			}
 			var successor string
 			if mode == "draining-relay" {
 				successor = f.releasePath("extra-two.next")
@@ -196,7 +201,7 @@ echo 'generated workspace'
 					t.Fatal("upgrade did not offer to recheck the original successful job")
 				}
 				if retired {
-					f.checkRetiredBazel(id, token, base, commit, server, mode == "retired-wrapper")
+					f.checkRetiredBazel(id, token, base, commit, server, retiredHelper)
 					break
 				}
 				check := []string{"recheck", id, "--if-block", token}
@@ -383,13 +388,35 @@ echo 'generated workspace'
 	}
 }
 
-// The server reaches its own idle timeout before an operator can recheck
-// the successful legacy command. Only the original job may release the slot.
-func (f *fixture) checkRetiredBazel(id, token, base, commit string, server int, hiddenBase bool) {
+// The original server reaches its idle timeout, sometimes after an earlier
+// refusal. Only the original job may release the slot.
+func (f *fixture) checkRetiredBazel(id, token, base, commit string, server int, wrapperHelper string) {
 	t := f.t
 	t.Helper()
 	pidFile := filepath.Join(base, "server", "server.pid.txt")
 	check := []string{"recheck", id, "--if-block", token}
+	hiddenBase := wrapperHelper != ""
+	if hiddenBase {
+		// A refused live check and a later retired-server check refer to
+		// the same block. Keep the helper alive through the first attempt.
+		child := pidFrom(t, wrapperHelper+".pid")
+		if got := f.refuse(f.task, check...); !strings.Contains(got.stderr, "[bazel:marked_non_java]") {
+			t.Fatalf("unexpected live refusal: %s", got)
+		}
+		f.release(wrapperHelper)
+		f.eventually("helper exited", func() (bool, string) { return !alive(child), "helper still active" })
+		if report := f.bazelReport(id, base); report.Observation != "live_records_match" {
+			t.Fatalf("expected the original live server after helper exit: %+v", report)
+		}
+		if got := f.ok(f.task, "doctor", "--bazel", id, "--bazel-output-base", base); strings.Contains(got.stdout, "--if-block") {
+			t.Fatal("offered a retired-server check while the JVM was live")
+		}
+		// Passing a known output base must never waive a live server check.
+		f.refuse(f.task, append(check, "--bazel-output-base", base)...)
+		if !alive(server) || f.job(id).RecheckToken != token || f.jobRef(id) != commit {
+			t.Fatal("live refusal changed the server, block or pin")
+		}
+	}
 	f.eventually("original fixture JVM exited on its own", func() (bool, string) {
 		return !alive(server) && !exists(pidFile), "server still live"
 	})
@@ -400,7 +427,9 @@ func (f *fixture) checkRetiredBazel(id, token, base, commit string, server int, 
 		}
 		hint = []string{"--bazel-output-base", base}
 	}
-	if report := f.bazelReport(id, base, hint...); report.Observation != "no_live_candidates" || report.OutputBase != "retired_records_match" {
+	report := f.bazelReport(id, base, hint...)
+	if report.Observation != "no_live_candidates" || report.OutputBase != "retired_records_match" ||
+		!report.LaunchMatches || !report.ClientRecorded {
 		t.Fatalf("retired server was not recognized: %+v", report)
 	}
 	if got := f.bazelReport(id, base, "--probe-idle"); got.IdleProbe != "not_attempted" || exists(pidFile) {
@@ -412,6 +441,11 @@ func (f *fixture) checkRetiredBazel(id, token, base, commit string, server int, 
 	if hiddenBase {
 		f.refuse(f.task, check...)
 		check = append(check, "--bazel-output-base", base)
+		got := f.ok(f.task, "doctor", "--bazel", id, "--bazel-output-base", base)
+		if !strings.Contains(got.stdout, "xq recheck "+id+" --if-block TOKEN --bazel-output-base PATH") ||
+			strings.Contains(got.stdout, token) || strings.Contains(got.stdout, base) {
+			t.Fatal("expected a redacted retired-server hint for this job", got)
+		}
 	}
 	record := filepath.Join(base, "server", "cmdline")
 	if err := os.Rename(record, record+".away"); err != nil {

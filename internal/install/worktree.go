@@ -51,7 +51,10 @@ func shippedProjectFile(name string, data, current []byte) bool {
 		return digest(data) == "957aa70a9c4fcab32fe9fe950b61a5f1c52aab3cf18aa6dc2430fc72fa4dbfe7" // 4b3ca94
 	case strings.HasSuffix(name, "/skills/xcodequeue/SKILL.md"):
 		switch digest(data) {
-		case "f879e88abf703b7842e0c7702a85240e20ce457eafb7abffa9bee0a230a39aec", // aa9db1f
+		case "ea335283437fec74253efcc9c6f7e46992058e3bc914ff73b314fd8d367acc2d", // 44492de
+			"056d8b5f457354fb7766703108f1d429fed21439998b878676f612b82aa14034", // e8fc5c2
+			"e0ca0873f2c2366e1ceaa44dc112e453f352be7257d38f50f84afeac8dce2bfa", // 9cf4d1b
+			"f879e88abf703b7842e0c7702a85240e20ce457eafb7abffa9bee0a230a39aec", // aa9db1f
 			"d17690afb822ca3cbe1da54b5229461231e83f31ad66db90caad8ed10790224e", // 44edbcc
 			"9b12b4bcfef323d0973b50f744b8634432a66357583cdc8bcf6f0fb57795c8ea", // e100c9f
 			"669f73ab78faa4b3d323bc7a257898fa7145022396d4757668d5d8c189568a60": // a7dbd48

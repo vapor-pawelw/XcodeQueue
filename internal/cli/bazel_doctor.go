@@ -94,6 +94,13 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 		fmt.Fprintln(&text, "The builder remains blocked. Only a separate recheck can verify the checkout and restore it.")
 	} else {
 		fmt.Fprintln(&text, "Read-only observation. No command was sent to Bazel. This does not clear a block or confirm idle activity.")
+		if cmd.bazelOutputBase != "" && report.Block == model.DiagToolUnverified &&
+			report.Observation == "no_live_candidates" && report.OutputBase == "retired_records_match" &&
+			report.LaunchMatches && report.ClientRecorded {
+			fmt.Fprintf(&text, "If the first recheck was refused while Bazel was running, review xq status %s --json.\n", report.Job)
+			fmt.Fprintln(&text, "For the same job and unchanged block token, verify once with the same original path.")
+			fmt.Fprintf(&text, "  xq recheck %s --if-block TOKEN --bazel-output-base PATH\n", report.Job)
+		}
 	}
 	_, err = io.WriteString(out, text.String())
 	return err

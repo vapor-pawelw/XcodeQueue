@@ -41,10 +41,10 @@ Use job status to confirm the pinned commit and see its phase or terminal outcom
 
 ## If your job succeeded but its builder stayed blocked
 
-Only for a job you submitted, run `xq status JOB --json` in the same repository. Match the reference, source worktree and commit to the original admission. If `job.outcome` is `succeeded`, `job.exit_code` is 0 and `job.recheck_token` is present, request **one** recheck with that token.
+Only for a job you submitted, run `xq status JOB --json` in the same repository. Match the reference, source worktree and commit to the original admission. If `job.outcome` is `succeeded`, `job.exit_code` is 0 and `job.recheck_token` is present, keep that value locally as `TOKEN` and request **one initial recheck**.
 
 ```sh
-xq recheck JOB --if-block TOKEN
+xq recheck JOB --if-block "$TOKEN"
 xq status --history-limit 0
 ```
 
@@ -53,6 +53,24 @@ XQ verifies the processes and checkout. Waiting jobs may start if the queue is u
 Report the job number, test result and redacted JSON. If XQ included a short diagnostic code such as `[bazel:command_exit]` in the recheck refusal, include that code separately. It describes the original attempt. The later observation may differ. Keep full stderr, ordinary status, logs, tokens and local paths private. Only use `--probe-idle` when the user explicitly asks for a live server check.
 
 A report never authorizes release. If the command is unavailable, the token is missing or the target changed, report the block and stop. Never infer a free slot from log output, an elapsed timeout or a missing client process. Do not retry the build directly, stop a daemon, or fall back to `xq recover`.
+
+### If the original Bazel server later exits
+
+Do not poll for exit or repeat the initial recheck. On a later check of your own `tool_activity_unverified` job, proceed only if the first recheck was refused while the server was live and there has been no follow-up. If the attempt history is unclear, stop. Set `BASE` to the original absolute output base from the build configuration. Never guess it or start Bazel to find it.
+
+```sh
+xq doctor --bazel JOB --bazel-output-base "$BASE" --json
+xq status JOB --json
+```
+
+Require `observation=no_live_candidates`, `output_base=retired_records_match`, `launch_matches=true` and `bazel_client_recorded=true`. Confirm the same source, commit, command, successful exit and unchanged `job.recheck_token` from the first attempt. If any evidence is missing or changed, stop. Otherwise ask XQ to verify the retired server once.
+
+```sh
+xq recheck JOB --if-block "$TOKEN" --bazel-output-base "$BASE"
+xq status --history-limit 0
+```
+
+If refused, report the block and stop. After success, check for already queued work before submitting anything else.
 
 ## Diagnose setup and builder issues
 

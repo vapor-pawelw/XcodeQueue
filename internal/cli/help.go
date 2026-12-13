@@ -106,7 +106,10 @@ if dispatch is already enabled. A refusal leaves the block in place.
 If a successful test left a tool_activity_unverified block and its Bazel
 server has since exited, xq checks the original output base. For a custom
 wrapper, pass its absolute path with --bazel-output-base. The path alone
-cannot release a block. Do not start Bazel to look up the path.`},
+cannot release a block. Do not start Bazel to look up the path.
+After a live refusal, use doctor --bazel JOB --bazel-output-base PATH
+to check for a later server exit. A follow-up with the same block token
+and original path repeats verification and refuses a live server.`},
 	{"recover", "", "Recheck the queue and safely restore interrupted work.",
 		`Run xq doctor first. Resolve the reported issue and preserve any worktree
 edits before retrying. Pending jobs can resume if the queue is unpaused.`},
