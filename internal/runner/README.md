@@ -186,10 +186,13 @@ the current pause state. Once the worker lock is released, pending work
 and waiting deadlines can reactivate a worker.
 
 An older worker may have recorded `tool_activity_unverified` after stopping
-a helper left by a successful command. For this diagnostic the built-in
-check requires a verified idle Bazel server that was running at client
-exit, even if the job has no surviving marked processes. The original job
-outcome and diagnostic remain in history.
+a helper left by a successful command. The built-in check verifies the
+original Bazel server is idle. If it has since exited, only the targeted
+recheck can use [evidence from its output base](../../docs/validation/target-mac.md#checking-a-previously-blocked-checkout).
+In that case the supervisor returns a shared startup lock. The runner
+holds it through checkout restoration and block removal and releases it
+on all return paths. The original job outcome and diagnostic remain in
+history.
 
 ### Pending target-Mac validation (XQ-19)
 

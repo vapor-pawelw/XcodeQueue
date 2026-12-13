@@ -1,0 +1,252 @@
+//go:build darwin
+
+package process
+
+import (
+	"crypto/md5"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+)
+
+// A separate process is necessary because POSIX record locks are process-wide.
+func TestRetiredBazelLock(t *testing.T) {
+	if want := os.Getenv("XQ_TEST_CLIENT_LOCK"); want != "" {
+		lock := syscall.Flock_t{Type: syscall.F_WRLCK, Len: 1}
+		if err := syscall.FcntlFlock(3, syscall.F_GETLK, &lock); err != nil {
+			t.Fatal(err)
+		}
+		switch want {
+		case "held":
+			if lock.Type != syscall.F_RDLCK || int(lock.Pid) != os.Getppid() {
+				t.Fatalf("no shared startup lock from parent: %+v", lock)
+			}
+		case "free":
+			if lock.Type != syscall.F_UNLCK {
+				t.Fatalf("startup still blocked: %+v", lock)
+			}
+		}
+		return
+	}
+	c, base, since := retiredFixture(t)
+	observer, err := os.OpenFile(filepath.Join(base, "lock"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	probe := func(want string) {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRetiredBazelLock$")
+		cmd.Env = append(os.Environ(), "XQ_TEST_CLIENT_LOCK="+want, "GORACE=atexit_sleep_ms=0")
+		cmd.ExtraFiles = []*os.File{observer}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("probe %s: %v\n%s", want, err, out)
+		}
+	}
+	guard := c.spec.ClientExit.Recheck
+	err = checkRetiredBazel(t.Context(), c, since, func() error {
+		probe("held")
+		return nil
+	})
+	if err != nil || guard.StartupLock == nil {
+		t.Fatalf("expected a guard through restoration: %v", err)
+	}
+	probe("held")
+	if err := guard.StartupLock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	probe("free")
+	guard.StartupLock = nil
+	if err := checkRetiredBazel(t.Context(), c, since, func() error {
+		return errors.New("client appeared")
+	}); err == nil || guard.StartupLock != nil {
+		t.Fatal("a failed rescan transferred a guard")
+	}
+	probe("free")
+}
+
+func retiredFixture(t *testing.T) (clientCompletion, string, startTime) {
+	t.Helper()
+	spec := newSpec(t, []string{"steve", "test"})
+	builder, err := filepath.EvalSymlinks(spec.Directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.BuilderRoot = builder
+	spec.Directory = filepath.Join(builder, "app")
+	install, base := t.TempDir(), t.TempDir()
+	spec.BazelOutputBase = base
+	jar := filepath.Join(install, "A-server.jar")
+	java := filepath.Join(install, "embedded_tools/jdk/bin/java")
+	server := filepath.Join(base, "server")
+	for _, dir := range []string{spec.Directory, server, filepath.Dir(java), filepath.Join(spec.Log.StateDir, "logs")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(install, filepath.Join(base, "install")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/usr/bin/true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.ProcessState.Pid()
+	when := time.Now().Add(-time.Minute)
+	since := startTimeOf(when.Add(-time.Minute))
+	id := model.ProcessIdentity{PID: pid, GroupID: pid, StartID: since.String()}
+	rec, err := createLaunchRecord(spec.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.commit(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeEvidence(spec.Log, []string{"bazel"}); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"bazel(" + filepath.Base(builder) + ")", "-jar", jar, "--output_base=" + base,
+		"--workspace_directory=" + builder, "--install_base=" + install, "--product_name=Bazel"}
+	for path, data := range map[string]string{
+		jar: "", java: "", filepath.Join(base, "DO_NOT_BUILD_HERE"): builder,
+		filepath.Join(server, "cmdline"): strings.Join(args, "\x00"),
+		filepath.Join(base, "lock"):      fmt.Sprintf("pid=%d\nowner=client\ncwd=%s\n", pid, spec.Directory),
+	} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spec.ClientExit = &ports.ClientExit{At: when.Add(30 * time.Second), RequireIdleServer: true, Recheck: &ports.ToolRecheck{}}
+	return clientCompletion{spec: spec, leader: &id, tools: []string{"steve", "bazel"}}, base, since
+}
+
+func TestRetiredBazelRequiresMatchingEvidence(t *testing.T) {
+	for _, test := range []string{"old-lock", "later-client", "other-workspace", "missing-tool", "wrong-launch", "missing-cmdline",
+		"stale-server", "replaced-lock", "bad-hint", "live-record", "ordinary-recovery", "nonzero", "auto", "ambiguous",
+		"sibling-project", "live-client", "retargeted-client"} {
+		t.Run(test, func(t *testing.T) {
+			c, base, since := retiredFixture(t)
+			guard := c.spec.ClientExit.Recheck
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			lock := filepath.Join(base, "lock")
+			server := filepath.Join(base, "server")
+			old := time.Now().Add(-time.Hour)
+			rescan := func() error { return nil }
+			switch test {
+			case "old-lock":
+				check(os.Chtimes(lock, old, old))
+			case "later-client":
+				check(os.Chtimes(lock, time.Now(), time.Now()))
+			case "other-workspace":
+				check(os.WriteFile(filepath.Join(base, "DO_NOT_BUILD_HERE"), []byte(t.TempDir()), 0600))
+			case "sibling-project":
+				c.spec.BuilderRoot = filepath.Dir(c.spec.BuilderRoot)
+				c.spec.Directory = filepath.Join(c.spec.BuilderRoot, "other")
+				check(os.Mkdir(c.spec.Directory, 0700))
+			case "live-client", "retargeted-client":
+				pid, cwd := os.Getpid(), c.spec.Directory
+				if test == "retargeted-client" {
+					pid, cwd = c.leader.PID, t.TempDir()
+				} else {
+					// The check process predates the claimed client exit.
+					c.spec.ClientExit.At = time.Now()
+					check(os.Chtimes(server, time.Now(), time.Now()))
+				}
+				check(os.WriteFile(lock, fmt.Appendf(nil, "pid=%d\nowner=client\ncwd=%s\n", pid, cwd), 0600))
+				when := old.Add(time.Hour - time.Minute)
+				check(os.Chtimes(lock, when, when))
+			case "missing-tool":
+				p, err := evidencePath(c.spec.Log)
+				check(err)
+				check(os.Remove(p))
+			case "wrong-launch":
+				c.leader.StartID = startTimeOf(old).String()
+			case "missing-cmdline":
+				check(os.Remove(filepath.Join(server, "cmdline")))
+			case "stale-server":
+				check(os.Chtimes(server, old, old))
+			case "replaced-lock":
+				rescan = func() error {
+					data, err := os.ReadFile(lock)
+					check(err)
+					check(os.Rename(lock, lock+".previous"))
+					check(os.WriteFile(lock, data, 0600))
+					return nil
+				}
+			case "bad-hint":
+				c.spec.Argv = append(c.spec.Argv, "--output_base", base)
+				guard.BazelOutputBase = t.TempDir()
+			case "live-record":
+				check(os.WriteFile(filepath.Join(server, "server.pid.txt"), []byte("123"), 0600))
+			case "ordinary-recovery":
+				c.spec.ClientExit.Recheck = nil
+			case "nonzero":
+				c.spec.ClientExit.Code = 3
+			case "auto":
+				c.onExit = true
+			case "ambiguous":
+				guard.BazelOutputBase = t.TempDir()
+				check(os.WriteFile(filepath.Join(guard.BazelOutputBase, "lock"), []byte("busy"), 0600))
+			}
+			var err error
+			if test == "replaced-lock" {
+				err = checkRetiredBazel(t.Context(), c, since, rescan)
+			} else {
+				err = New(Options{}).checkBazel(t.Context(), c)
+			}
+			if err == nil || guard.StartupLock != nil {
+				t.Fatal("accepted unusable evidence or retained a lock")
+			}
+		})
+	}
+}
+
+func TestRetiredBazelBaseLocations(t *testing.T) {
+	c, base, since := retiredFixture(t)
+	spec := c.spec
+	physical, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(base, alias); err != nil {
+		t.Fatal(err)
+	}
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	roots := bazelDefaultRoots()
+	if len(roots) < 2 || !strings.HasPrefix(roots[1], cache+"/") {
+		t.Fatalf("unexpected cache roots: %q", roots)
+	}
+	derived := filepath.Join(roots[1], fmt.Sprintf("%x", md5.Sum([]byte(spec.BuilderRoot))))
+	if err := os.MkdirAll(roots[1], 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(base, derived); err != nil {
+		t.Fatal(err)
+	}
+	spec.BazelOutputBase = ""
+	for _, flags := range [][]string{nil, {"--output_base", alias}, {"--output_user_root=" + roots[1]}} {
+		spec.Argv = append(c.spec.Argv, flags...)
+		if got, err := retiredBazelBase(spec, since); err != nil || got != physical {
+			t.Fatalf("flags %q: base %q error %v", flags, got, err)
+		}
+	}
+}

@@ -44,7 +44,11 @@ and shallow clones skip checks for missing revisions. Use
 Run `-run '^TestBazel(IdleServer|BuilderPool)$'` with `XQ_TEST_BAZEL` to
 include both server fixtures. They exercise the command lock, missing
 server metadata, a transient client, multiple output bases and an upgrade
-from one builder to two. Only the disposable fixtures ask Bazel to shut down.
+from one builder to two. The `retired` and `retired-wrapper` cases let
+the original JVM exit on its idle timeout after a successful legacy job
+leaves a helper behind. They check pause, a queued deadline, one-time
+dispatch and the wrapper's custom base. Only the disposable fixtures ask
+Bazel to shut down.
 
 ## Isolation
 

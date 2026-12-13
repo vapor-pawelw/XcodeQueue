@@ -43,6 +43,14 @@ type ClientExit struct {
 	// XQ had to stop a group member after the client exited successfully.
 	// An empty scan alone cannot clear the tool's outstanding work.
 	RequireIdleServer bool
+	Recheck           *ToolRecheck // Only set for a token-checked job recheck.
+}
+
+// ToolRecheck lets Inspect hold a retired server's startup lock through
+// checkout restoration. The runner releases it on success and refusal.
+type ToolRecheck struct {
+	BazelOutputBase string // Optional location hint for a custom wrapper.
+	StartupLock     io.Closer
 }
 
 // Process is owned by internal/process (XQ-04). The implementation provides

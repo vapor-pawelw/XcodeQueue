@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -33,7 +34,8 @@ type command struct {
 	capture  bool
 	includes []string
 
-	historyLimit *int // nil includes all completed jobs.
+	historyLimit    *int // nil includes all completed jobs.
+	bazelOutputBase string
 }
 
 func parse(args []string) (command, error) {
@@ -127,6 +129,13 @@ func parse(args []string) (command, error) {
 	case "cancel":
 		flags.BoolVar(&cmd.ifQueued, "if-queued", false, "")
 	case "recheck":
+		flags.Func("bazel-output-base", "", func(path string) error {
+			if !filepath.IsAbs(path) || filepath.Clean(path) == "/" || cmd.bazelOutputBase != "" {
+				return errors.New("expected one absolute Bazel output base path")
+			}
+			cmd.bazelOutputBase = path
+			return nil
+		})
 		flags.Func("if-block", "", func(token string) error {
 			if token == "" || cmd.ifBlock != "" {
 				return errors.New("expected one nonempty recheck token")

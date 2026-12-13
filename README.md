@@ -432,9 +432,10 @@ original command's output.
 
 Older versions could report `tool_activity_unverified` after a successful
 test if XQ stopped a helper that outlived the test command. **Use the
-updated `xq` for both status and recheck.** It can verify an existing block
-without rerunning the test. In this case it needs to find an idle Bazel
-server that was already running when the command finished.
+updated `xq` for both status and recheck.** It can verify the existing
+block without repeating the test. Leave the builder and Bazel cache alone.
+Starting a new server or running `bazel shutdown` can replace the evidence
+XQ needs.
 
 1. Run `xq doctor` from the affected repository. Use the job reference it
    reports, such as `job-12`. Process IDs are separate.
@@ -442,6 +443,16 @@ server that was already running when the command finished.
 3. If it offers `xq recheck`, run the printed command once. XQ checks the
    exact block, processes and checkout before restoring that slot. It keeps
    a manual pause in place. Waiting jobs can start on an unpaused queue.
+4. Check `xq status --history-limit 0` and the status of any waiting job.
+   A job that hit its queue deadline stays `timed_out`. A timeout on
+   `xq wait` alone stops only that client from waiting.
+
+If the original Bazel server exited on its own, the job-specific recheck
+can verify the records it left in the output base. If a wrapper chose a
+custom directory that XQ cannot locate, add
+`--bazel-output-base /absolute/path/to/output-base` to the printed command.
+Use the original path from the wrapper configuration. Running `bazel info`
+to look it up could start another server.
 
 If verification fails, keep the builder untouched and review the diagnostic.
 An interrupted build, a busy or unrecognized server, another surviving helper

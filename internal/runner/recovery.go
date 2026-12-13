@@ -78,7 +78,7 @@ func (w *worker) recoverActive(ctx context.Context, snap model.QueueSnapshot, le
 		return ports.SafetyResult{CheckoutVerified: true}, err
 	}
 
-	safety, activity := w.verifyLease(ctx, *job, j)
+	safety, activity := w.verifyLease(ctx, *job, j, nil)
 	if activity == model.ActivityStopped && j.Process != nil && !j.ProcessStopped {
 		next := j
 		next.ProcessStopped = true
@@ -106,7 +106,7 @@ func (w *worker) recoverActive(ctx context.Context, snap model.QueueSnapshot, le
 // verifyLease checks recorded process activity before the checkout. A
 // process is inspected before anything else touches the builder, and the
 // checkout is restored only after the process is verified stopped.
-func (w *worker) verifyLease(ctx context.Context, job model.Job, j model.RecoveryJournal) (ports.SafetyResult, model.ProcessActivity) {
+func (w *worker) verifyLease(ctx context.Context, job model.Job, j model.RecoveryJournal, recheck *ports.ToolRecheck) (ports.SafetyResult, model.ProcessActivity) {
 	activity := model.ActivityStopped
 	var inspectErr error
 	switch {
@@ -118,6 +118,7 @@ func (w *worker) verifyLease(ctx context.Context, job model.Job, j model.Recover
 			spec.ClientExit = &ports.ClientExit{
 				At: *job.ExitedAt, Code: *job.ExitCode,
 				RequireIdleServer: job.Diagnostic.Code == model.DiagToolUnverified,
+				Recheck:           recheck,
 			}
 		}
 		activity, inspectErr = w.deps().Process.Inspect(ctx, &id, spec)
@@ -239,8 +240,8 @@ func (w *worker) verifyCheckout(ctx context.Context, builder model.Builder) erro
 }
 
 type recheckTarget struct {
-	jobID string
-	token string
+	jobID, token    string
+	bazelOutputBase string
 }
 
 func (t recheckTarget) slot(s model.QueueSnapshot) (int, error) {
@@ -316,7 +317,16 @@ func (w *worker) verifyAndClearBlock(ctx context.Context, snap model.QueueSnapsh
 		if job = findJob(snap, b.Active.JobID); job == nil {
 			return fmt.Errorf("%w: the builder block names unknown job %s", ports.ErrRecoveryUnsafe, b.Active.JobID)
 		}
-		safety, activity = w.verifyLease(ctx, *job, b.Active.Journal)
+		var recheck *ports.ToolRecheck
+		if target != nil {
+			recheck = &ports.ToolRecheck{BazelOutputBase: target.bazelOutputBase}
+			defer func() {
+				if recheck.StartupLock != nil {
+					_ = recheck.StartupLock.Close()
+				}
+			}()
+		}
+		safety, activity = w.verifyLease(ctx, *job, b.Active.Journal, recheck)
 	case w.slot != 0 && (b.Diagnostic.Code == "slot_unverified" || b.Diagnostic.Code == "checkout_activity_unverified" ||
 		b.Diagnostic.Code == "checkout_unverified"):
 		if err := w.verifyIdleCheckout(ctx); err != nil {

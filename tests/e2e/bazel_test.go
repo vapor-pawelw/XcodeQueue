@@ -45,11 +45,12 @@ func installBazelWorkspace(f *fixture, script string) {
 
 func TestBazelIdleServer(t *testing.T) {
 	bazel := localBazel(t)
-	for _, mode := range []string{"direct", "steve", "recheck", "no-idle-tasks", "expired", "failed", "cancelled", "upgrade", "replacement"} {
+	for _, mode := range []string{"direct", "steve", "recheck", "no-idle-tasks", "expired", "failed", "cancelled", "upgrade", "replacement", "retired", "retired-wrapper"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)
 			current := f.xq
-			upgrade := mode == "upgrade" || mode == "replacement"
+			retired := mode == "retired" || mode == "retired-wrapper"
+			upgrade := mode == "upgrade" || mode == "replacement" || retired
 			if upgrade {
 				f.xq = releasedBinary(t, "9cf4d1b")
 			}
@@ -62,11 +63,17 @@ helper=$2
 gate=$3
 mode=$4
 shift 4
-"$@"
+if [ "$mode" = retired-wrapper ]; then
+    exe=$1
+    shift
+    "$exe" --ignore_all_rc_files --output_user_root="$(dirname "$gate")/cache" --output_base="$(dirname "$gate")/output-base" --max_idle_secs=5 "$@"
+else
+    "$@"
+fi
 case "$mode" in
     recheck|expired) "$helper" "escape=$gate" ;;
     cancelled|warm) exec "$helper" "touch=$gate.pid" "await=$gate" ;;
-    leftover|busy-leftover|upgrade|replacement)
+    leftover|busy-leftover|upgrade|replacement|retired|retired-wrapper)
         "$helper" "onsignal=$gate.stopped" "touch=$gate.pid" "sleep=30s" &
         "$helper" "await=$gate.pid"
         if [ "$mode" = busy-leftover ]; then "$helper" "await=$gate"; fi
@@ -75,7 +82,7 @@ case "$mode" in
 esac
 echo 'generated workspace'
 `)
-			if mode == "recheck" {
+			if mode == "recheck" || mode == "retired-wrapper" {
 				f.initPool()
 			} else {
 				f.initQueue(f.repo)
@@ -85,6 +92,8 @@ echo 'generated workspace'
 			base := f.path("output-base")
 			args := []string{"--ignore_all_rc_files", "--output_user_root=" + f.path("cache"), "--output_base=" + base}
 			switch mode {
+			case "retired", "retired-wrapper":
+				args = append(args, "--max_idle_secs=5")
 			case "expired":
 				// An unrelated survivor keeps the block until the server expires.
 				args = append(args, "--max_idle_secs=5", "--noidle_server_tasks")
@@ -107,6 +116,9 @@ echo 'generated workspace'
 			}
 			stopAfterTest(pidFile, args)
 			argv := append([]string{bazel}, args...)
+			if mode == "retired-wrapper" {
+				argv = []string{bazel} // The wrapper hides both directory flags from XQ.
+			}
 			argv = append(argv, "info", "--nofetch", "workspace")
 			var release string
 			if mode == "recheck" || mode == "expired" || mode == "cancelled" || upgrade {
@@ -141,7 +153,7 @@ echo 'generated workspace'
 				}
 			}
 			switch mode {
-			case "upgrade", "replacement":
+			case "upgrade", "replacement", "retired", "retired-wrapper":
 				// Old workers classified cleanup of the helper as an
 				// interrupted tool even when the command succeeded.
 				if job.Diagnostic == nil || job.Diagnostic.Code != "tool_activity_unverified" ||
@@ -154,6 +166,10 @@ echo 'generated workspace'
 				token := f.job(id).RecheckToken
 				if token == "" || !strings.Contains(f.ok(f.task, "status", id).stdout, "--if-block "+token) {
 					t.Fatal("upgrade did not offer to recheck the original successful job")
+				}
+				if retired {
+					f.checkRetiredBazel(id, token, base, commit, server, mode == "retired-wrapper")
+					break
 				}
 				check := []string{"recheck", id, "--if-block", token}
 				if mode == "replacement" {
@@ -260,7 +276,7 @@ echo 'generated workspace'
 			if got := f.checkoutState(f.builder); got.Head != before.Head || got.Branch != before.Branch || f.recheckStatus().Builder.Health != "healthy" {
 				t.Fatalf("unrestored builder: %+v", got)
 			}
-			if mode == "expired" {
+			if mode == "expired" || retired {
 				return
 			}
 			next, _ := f.submit(subdir, nil, append([]string{bazel}, append(args, "info", "--nofetch", "server_pid")...))
@@ -309,6 +325,53 @@ echo 'generated workspace'
 				f.checkWarmBazelHelpers(bazel, args, argv, server, commit, before)
 			}
 		})
+	}
+}
+
+// The server reaches its own idle timeout before an operator can recheck
+// the successful legacy command. Only the original job may release the slot.
+func (f *fixture) checkRetiredBazel(id, token, base, commit string, server int, hiddenBase bool) {
+	t := f.t
+	t.Helper()
+	pidFile := filepath.Join(base, "server", "server.pid.txt")
+	check := []string{"recheck", id, "--if-block", token}
+	f.eventually("original fixture JVM exited on its own", func() (bool, string) {
+		return !alive(server) && !exists(pidFile), "server still live"
+	})
+	f.refuse(f.task, "recover")
+	f.refuse(f.task, "recheck", id, "--if-block", "old-"+token)
+	f.refuse(f.task, append(check, "--bazel-output-base", f.path("cache"))...)
+	if hiddenBase {
+		f.refuse(f.task, check...)
+		check = append(check, "--bazel-output-base", base)
+	}
+	record := filepath.Join(base, "server", "cmdline")
+	if err := os.Rename(record, record+".away"); err != nil {
+		t.Fatal(err)
+	}
+	f.refuse(f.task, check...)
+	if f.jobRef(id) != commit || f.checkoutState(f.builder).Head != commit || f.job(id).RecheckToken != token {
+		t.Fatal("incomplete records lost the recovery block or the staged checkout")
+	}
+	if err := os.Rename(record+".away", record); err != nil {
+		t.Fatal(err)
+	}
+	ran := f.path("ran")
+	due, _ := f.submit(f.task, []string{"--wait-timeout=500ms"}, fixtureArgv("touch="+ran))
+	if done, r := f.waitDone(due); done.Outcome != "timed_out" || done.Diagnostic == nil || done.Diagnostic.Code != "wait_timeout" {
+		t.Fatalf("blocked queue missed the waiting deadline: %s", r)
+	}
+	order := f.path("order")
+	next, _ := f.submit(f.task, []string{"--wait-timeout=1m"}, fixtureArgv("order="+order, "begin=successor"))
+	f.ok(f.task, check...)
+	f.refuse(f.task, check...)
+	if q := f.recheckStatus(); !q.Paused || !q.ReadyToEdit || f.job(id).RecheckToken != "" || exists(pidFile) {
+		t.Fatal("recheck changed pause, left a reusable token, or started a new server")
+	}
+	f.waitRefReleased(id)
+	f.ok(f.task, "resume")
+	if done, r := f.waitDone(next); done.Outcome != "succeeded" || exists(ran) || strings.Count(readFile(t, order), "begin successor ") != 1 {
+		t.Fatalf("wrong dispatch after idle server exit: %s", r)
 	}
 }
 

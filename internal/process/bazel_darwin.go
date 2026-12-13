@@ -48,11 +48,14 @@ func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
 		return err
 	}
 	code := spec.ClientExit.Code
-	// After stopping a leftover group member, an empty process scan or
-	// replacement JVM cannot vouch for work handed off before client exit.
+	// After stopping a leftover group member, only a targeted recheck
+	// can use a retired server's evidence. An empty scan is insufficient.
 	if spec.ClientExit.RequireIdleServer {
-		if code != 0 || len(before) == 0 {
+		if code != 0 || len(before) == 0 && (c.onExit || spec.ClientExit.Recheck == nil) {
 			return errors.New("no original Bazel server could confirm completion after group cleanup")
+		}
+		if hint := spec.ClientExit.Recheck; hint != nil && hint.BazelOutputBase != "" && len(before) != 0 {
+			return errors.New("a Bazel server is still running. Recheck without --bazel-output-base")
 		}
 		for server := range before {
 			if exited.before(server.Start) {
@@ -65,7 +68,7 @@ func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
 		if c.onExit {
 			return ctx.Err()
 		}
-		if !slices.Contains(c.tools, "bazel") && !slices.Contains(c.tools, "bazelisk") {
+		if !spec.ClientExit.RequireIdleServer && !slices.Contains(c.tools, "bazel") && !slices.Contains(c.tools, "bazelisk") {
 			return bazelrpc.ErrIdentity
 		}
 	}
@@ -90,6 +93,9 @@ func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
 			return errors.New("the Bazel servers changed during verification")
 		}
 		return nil
+	}
+	if spec.ClientExit.RequireIdleServer && len(before) == 0 {
+		return checkRetiredBazel(ctx, c, since, rescan)
 	}
 	if err == nil {
 		err = probeBazelServers(ctx, before)
@@ -265,9 +271,33 @@ func bazelServer(spec ports.ProcessSpec, p procInfo) (bazelrpc.Server, bool) {
 // from this output base. Match the kernel's full argv to Bazel's own server
 // record. A name, parent, idle flag or stale PID file alone proves nothing.
 func bazelServerDirectory(spec ports.ProcessSpec, pid int, executable, cwd string, argv []string) (string, bool) {
-	jar := slices.Index(argv, "-jar")
-	if pid <= 1 || jar < 1 || jar+1 >= len(argv) {
+	if pid <= 1 || !filepath.IsAbs(executable) {
 		return "", false
+	}
+	layout, ok := bazelServerLayout(spec, argv)
+	if !ok || layout.workspace != cwd {
+		return "", false
+	}
+	// The kernel may report /var while the installation uses /private/var.
+	runningJava, err := filepath.EvalSymlinks(executable)
+	if err != nil || runningJava != layout.java {
+		return "", false
+	}
+	dir := filepath.Join(layout.output, "server")
+	return dir, serverRecordMatches(dir, "server.pid.txt", strconv.Itoa(pid)) &&
+		serverRecordMatches(dir, "cmdline", strings.Join(argv, "\x00"))
+}
+
+type bazelLayout struct {
+	workspace, output, java string
+}
+
+// Live and retired servers must both belong to the registered builder
+// and use the Bazel installation linked from this exact output base.
+func bazelServerLayout(spec ports.ProcessSpec, argv []string) (bazelLayout, bool) {
+	jar := slices.Index(argv, "-jar")
+	if jar < 1 || jar+1 >= len(argv) {
+		return bazelLayout{}, false
 	}
 	paths := make(map[string]string, 3)
 	var product bool
@@ -276,14 +306,14 @@ func bazelServerDirectory(spec ports.ProcessSpec, pid int, executable, cwd strin
 		switch key {
 		case "--output_base", "--workspace_directory", "--install_base":
 			if paths[key] != "" || !filepath.IsAbs(value) || filepath.Clean(value) != value || value == "/" {
-				return "", false
+				return bazelLayout{}, false
 			}
 			paths[key] = value
 		case "--batch", "-jar":
-			return "", false
+			return bazelLayout{}, false
 		case "--product_name":
 			if product || value != "Bazel" {
-				return "", false
+				return bazelLayout{}, false
 			}
 			product = true
 		}
@@ -291,44 +321,37 @@ func bazelServerDirectory(spec ports.ProcessSpec, pid int, executable, cwd strin
 	workspace, output, install := paths["--workspace_directory"], paths["--output_base"], paths["--install_base"]
 	if !product || len(paths) != 3 || argv[0] != "bazel("+filepath.Base(workspace)+")" ||
 		argv[jar+1] != filepath.Join(install, "A-server.jar") {
-		return "", false
+		return bazelLayout{}, false
 	}
 	if info, err := os.Lstat(argv[jar+1]); err != nil || !info.Mode().IsRegular() {
-		return "", false
+		return bazelLayout{}, false
 	}
 	root := bazelBuilderRoot(spec)
 	if root == "" {
-		return "", false
+		return bazelLayout{}, false
 	}
 	ws, err := filepath.EvalSymlinks(workspace)
-	if err != nil || ws != cwd || (ws != root && !strings.HasPrefix(ws, root+"/")) {
-		return "", false
-	}
-	// Darwin can report the exec path with its original /var spelling
-	// while the installation resolves through /private/var.
-	if !filepath.IsAbs(executable) {
-		return "", false
+	if err != nil || (ws != root && !strings.HasPrefix(ws, root+"/")) {
+		return bazelLayout{}, false
 	}
 	java, err := filepath.EvalSymlinks(filepath.Join(install, "embedded_tools/jdk/bin/java"))
-	runningJava, runningJavaErr := filepath.EvalSymlinks(executable)
-	if err != nil || runningJavaErr != nil || java != runningJava {
-		return "", false
+	if err != nil {
+		return bazelLayout{}, false
 	}
 	base, err := filepath.EvalSymlinks(install)
 	if err != nil {
-		return "", false
+		return bazelLayout{}, false
 	}
 	link, err := filepath.EvalSymlinks(filepath.Join(output, "install"))
 	if err != nil || link != base {
-		return "", false
+		return bazelLayout{}, false
 	}
 	dir := filepath.Join(output, "server")
 	server, err := os.Lstat(dir)
 	if err != nil || !server.IsDir() {
-		return "", false
+		return bazelLayout{}, false
 	}
-	return dir, serverRecordMatches(dir, "server.pid.txt", strconv.Itoa(pid)) &&
-		serverRecordMatches(dir, "cmdline", strings.Join(argv, "\x00"))
+	return bazelLayout{workspace: ws, output: output, java: java}, true
 }
 
 func serverRecordMatches(dir, name, want string) bool {

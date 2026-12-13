@@ -203,9 +203,16 @@ updated CLI offers a token for the existing block, refuses the recheck
 while the JVM is busy, then restores the checkout once it can verify idle
 activity. Pause survives, the token expires and a subsequent job uses the
 same JVM. New workers can verify the idle server at the original exit.
-The replacement case shuts down the fixture JVM and starts another in
-the same output base. Both the empty scan and the new server leave the
-block and the original job ref intact.
+The replacement case runs a later `shutdown` client and starts another
+JVM in the same output base. Both the intervening client and the new
+server leave the block and the original job ref intact.
+
+The `retired` and `retired-wrapper` cases let the JVM exit on its own
+idle timeout. A general recovery, a stale token, a mismatched directory
+and missing startup records all leave the checkout staged. A valid
+recheck preserves the manual pause. A job that timed out waiting stays
+expired and the remaining job runs once after resume. The wrapper case
+uses two builders and hides its custom output directory from the job argv.
 
 A separate Bazel 9.0.0 fixture ran the same sequence in a dedicated builder
 and a two-builder pool. It put the installation under `/var/tmp`, where
@@ -275,9 +282,9 @@ above check correctness without imposing a performance threshold.
 - The supervisor preserves ordinary [Bazel build and test failures](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/java/com/google/devtools/build/lib/util/ExitCode.java)
   (1 and 3) when it can independently verify the server. An interrupted,
   cancelled or timed-out client cannot use this exception. After XQ has
-  signalled a leftover group member, this check requires exit 0 and a
-  verified idle server. All servers must have existed when the client
-  exited. An empty scan or a replacement JVM leaves the block in place.
+  signalled a leftover group member, the automatic check requires exit 0
+  and a verified idle server. All servers must have existed when the client
+  exited. A replacement JVM cannot clear this block.
   For an ordinary uninterrupted exit, a server that has since exited
   requires a recorded Bazel client and clean process scans.
   XQ cannot exclude a new command started outside the queue after its
@@ -293,6 +300,40 @@ and use the printed `recheck` command once. An active process, an
 unverified checkout or a stale block prevents release. Check
 `xq status --history-limit 0` for current builder health. The original
 job diagnostic remains part of history.
+
+#### When the original JVM has already exited
+
+After a successful command with `tool_activity_unverified`, only
+`recheck JOB --if-block TOKEN` can use the following evidence. General
+recovery still requires the live-server check. A missing PID file, elapsed
+time or empty process list alone never releases the slot.
+
+- XQ matches the original launch journal and the worker's observation of
+  a Bazel or Bazelisk client. A short wrapper invocation can finish
+  between samples. If the worker recorded only Steve, this check refuses.
+- XQ considers the recorded command's output path, the slot output base
+  and [Bazel's workspace-derived locations](https://bazel.build/versions/9.0.0/remote/output-directories).
+  Bazel 9 [changed the default macOS cache location](https://github.com/bazelbuild/bazel/blob/9.0.0/src/main/cpp/blaze_util_darwin.cc#L90-L125).
+  If a wrapper chose an undisclosed location, pass its original absolute
+  output base with `--bazel-output-base PATH`. This is a location hint.
+  All identity, timing and checkout checks still apply.
+- XQ checks the saved JVM arguments, installation, workspace and last
+  client record. The client must have used that base during the job.
+  The private server directory must reflect cleanup after the client's
+  exit with the live [server records](https://github.com/bazelbuild/bazel/blob/9.0.0/src/main/java/com/google/devtools/build/lib/server/GrpcServerImpl.java#L459-L497)
+  gone. Another client, a partial record or ambiguous evidence can prevent
+  verification. Leave the original cache intact and avoid running Bazel
+  in the builder while resolving the block.
+- A nonblocking shared lock on [the byte used by Bazel at startup](https://github.com/bazelbuild/bazel/blob/9.0.0/src/main/cpp/blaze_util_posix.cc#L572-L605)
+  prevents a cooperating client from starting a server in that output base
+  through restoration. This lock does not prove that a running JVM is idle.
+  XQ repeats the process and server checks and compares the records under
+  the lock. The retired-server check sends no command to Bazel.
+
+These are local observations of Bazel's on-disk format. A later Bazel
+version or cache cleanup can make the evidence unavailable. A failed
+check keeps the block and the original Git ref. No operation here can
+prevent external writes or builds launched in a different output base.
 
 ## Agent hooks
 

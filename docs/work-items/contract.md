@@ -52,7 +52,7 @@ working directory from the client event.
 | `xq pause [--if-queue TOKEN]` / `xq resume [--if-queue TOKEN]` | Pause or resume dispatch. The optional guard requires the registration from the displayed queue. |
 | `xq pause --abort` | Pause and request cancellation of the only active job. Multiple active jobs require a target. |
 | `xq pause --abort --if-active JOB [--if-job TOKEN]` | Atomically pause and request cancellation of a matching active job. A refusal leaves pause and the jobs unchanged. |
-| `xq recheck JOB --if-block TOKEN` | Revalidate a successful job's process block and restore the corresponding checkout if verified. Preserve pause and all other blocks. |
+| `xq recheck JOB --if-block TOKEN [--bazel-output-base PATH]` | Revalidate a successful job's process block and restore the corresponding checkout if verified. Preserve pause and all other blocks. |
 | `xq doctor [--json]` / `xq recover` | Inspect diagnostics or explicitly recover interrupted work. Recovery preserves pause, rechecks pending deadlines and can dispatch work if unpaused. |
 | `xq route [--json]` | Read-only check of the actual build directory. Return `queue` for registered Git repositories or `direct` for unrelated folders. An unresolved registration is an error. |
 | `xq agents [--json]` | Compare account integration files with this binary. Client-side trust is separate. |
@@ -92,8 +92,10 @@ working directory from the client event.
   A successful exit with code 0, no cancellation, and complete launch and
   checkout evidence is required. Eligible diagnostics are `escaped_processes`,
   `server_activity_unverified` and `tool_activity_unverified`. For the last
-  case the built-in check requires positive evidence of an idle Bazel
-  server that existed at client exit. An empty scan cannot clear it.
+  case the built-in check requires an idle Bazel server that existed at
+  client exit or, only on a targeted recheck, matching [records of a
+  retired server](../validation/target-mac.md#checking-a-previously-blocked-checkout).
+  An empty scan or a caller-supplied path alone cannot clear it.
   Active leases or maintenance preclude a recheck. Under exclusive ownership
   the worker verifies the target again and repeats the normal process and
   checkout checks. An unpaused queue can dispatch pending jobs after the

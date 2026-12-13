@@ -199,7 +199,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		return err
 	case "recheck":
 		worker, ok := c.worker.(interface {
-			Recheck(context.Context, model.Registration, string, string) error
+			Recheck(context.Context, model.Registration, string, string, string) error
 		})
 		if !ok {
 			return errors.New("this worker does not support job rechecks")
@@ -207,7 +207,10 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		if _, token := snapshot.JobRecheck(*job); token == "" || token != cmd.ifBlock {
 			return fmt.Errorf("%s does not match an eligible process block. Check xq status %s --json", cmd.jobRef, cmd.jobRef)
 		}
-		if err := worker.Recheck(ctx, q.reg, job.ID, cmd.ifBlock); err != nil {
+		if cmd.bazelOutputBase != "" && job.Diagnostic.Code != model.DiagToolUnverified {
+			return errors.New("--bazel-output-base applies only to a successful tool_activity_unverified job after Bazel exits")
+		}
+		if err := worker.Recheck(ctx, q.reg, job.ID, cmd.ifBlock, cmd.bazelOutputBase); err != nil {
 			return err
 		}
 		_, err := fmt.Fprintf(stdout, "Verified processes and restored the builder for %s.\n", cmd.jobRef)

@@ -87,12 +87,16 @@ Use xq doctor to inspect a builder that remains blocked.`},
 	{"doctor", "[--json]", "Inspect builder health and recovery diagnostics.",
 		`Run this in a worktree of the affected repository. The command can print
 a report and return a nonzero exit code when it detects a problem.`},
-	{"recheck", "JOB --if-block TOKEN", "Recheck a successful job's leftover processes and checkout.",
+	{"recheck", "JOB --if-block TOKEN [--bazel-output-base PATH]", "Recheck a successful job's leftover processes and checkout.",
 		`Use job.recheck_token from xq status JOB --json for that exact admission.
 Only a successful job blocked by leftover or unverified server activity is eligible.
 The worker repeats its safety checks before restoring the checkout. It
 never stops a process or changes pause state. Other queued jobs can start
-if dispatch is already enabled. A refusal leaves the block in place.`},
+if dispatch is already enabled. A refusal leaves the block in place.
+If a successful test left a tool_activity_unverified block and its Bazel
+server has since exited, xq checks the original output base. For a custom
+wrapper, pass its absolute path with --bazel-output-base. The path alone
+cannot release a block. Do not start Bazel to look up the path.`},
 	{"recover", "", "Recheck the queue and safely restore interrupted work.",
 		`Run xq doctor first. Resolve the reported issue and preserve any worktree
 edits before retrying. Pending jobs can resume if the queue is unpaused.`},

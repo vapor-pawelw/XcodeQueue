@@ -83,7 +83,8 @@ type Job struct {
 // interrupted launch or an exit inferred from a missing process. Older
 // supervisors also reported tool_activity_unverified after a successful
 // client when they had to signal a leftover member of its group. That
-// case requires a positive server check, even on an otherwise empty scan.
+// case requires positive evidence of an idle or retired server, even on
+// an otherwise empty scan.
 func (j Job) ClientExitWithSurvivors() bool {
 	if j.Phase != "" || j.CancelRequestedAt != nil || j.Diagnostic == nil || j.ExitCode == nil ||
 		j.StartedAt == nil || j.ExitedAt == nil || j.FinishedAt == nil ||
