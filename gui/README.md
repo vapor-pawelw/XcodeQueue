@@ -358,5 +358,12 @@ the current CLI, a numbered-reference CLI from before guarded cancellation
 and a legacy CLI with opaque IDs. When running `swift test` manually, those
 three optional paths are `XQ_BIN`, `XQ_PRE_GUARD_BIN` and `XQ_OLD_BIN`.
 
+To reproduce a GUI test failure, run `./scripts/check.sh --swift-only`
+from the repository root. This prints the toolchain versions, rebuilds
+the same CLI binaries and runs the same Swift tests with fresh build
+products. It skips the Go and adapter suites. For a useful report, include
+the toolchain versions and the first failing test name and assertion.
+Review the output for local paths and project details before sharing it.
+
 `gui/Tests/XQCoreTests/Fixtures` are copies of `testdata/contracts`; a test fails if
 they drift.

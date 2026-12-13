@@ -391,6 +391,8 @@ With full Xcode, Go, Python 3 and Node.js installed, run
 the Go and adapter tests, the [end-to-end suite](tests/e2e/README.md) and
 the Swift tests against the current and older CLIs. Add `--race` to enable
 the Go race detector, including in the CLI used by end-to-end tests.
+Use `./scripts/check.sh --swift-only` to repeat just the Swift suite with
+fresh builds of the current and available older CLIs.
 The checks use temporary repositories and require no Accessibility access.
 Use `go test ./...` for just the Go suite.
 Set `XQ_TEST_BAZEL` to an absolute path to a local macOS Bazel binary to
