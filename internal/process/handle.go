@@ -291,6 +291,10 @@ wait:
 					unverified(DiagToolUnverified, "the command succeeded, but after group cleanup XQ could not confirm an idle server: %v", err)
 				} else if len(escaped) == 0 {
 					unverified(model.DiagServerUnverified, "could not verify that all %s clients and servers in the builder are idle: %v", server, err)
+				} else {
+					// Keep the reason after the survivors disappear. The ordinary
+					// escaped-process diagnostic below would otherwise replace it.
+					unverified(DiagEscapedProcesses, "processes left the process group and are still running: %s. %s completion check: %v", describe(escaped), server, err)
 				}
 			}
 		}

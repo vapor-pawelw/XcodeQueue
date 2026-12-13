@@ -64,6 +64,15 @@ func parse(args []string) (command, error) {
 			return nil
 		})
 	}
+	if cmd.name == "doctor" || cmd.name == "recheck" {
+		flags.Func("bazel-output-base", "", func(path string) error {
+			if !filepath.IsAbs(path) || filepath.Clean(path) == "/" || cmd.bazelOutputBase != "" {
+				return errors.New("expected one absolute Bazel output base path")
+			}
+			cmd.bazelOutputBase = path
+			return nil
+		})
+	}
 	switch cmd.name {
 	case "init":
 		flags.BoolVar(&cmd.main, "use-main-worktree", false, "")
@@ -111,6 +120,13 @@ func parse(args []string) (command, error) {
 		})
 	case "doctor":
 		flags.BoolVar(&cmd.json, "json", false, "")
+		flags.Func("bazel", "", func(ref string) error {
+			if ref == "" || ref[0] == '-' || cmd.jobRef != "" {
+				return errors.New("expected one job reference")
+			}
+			cmd.jobRef = ref
+			return nil
+		})
 	case "logs":
 		flags.IntVar(&cmd.tail, "tail", 100, "")
 		flags.BoolVar(&cmd.follow, "follow", false, "")
@@ -129,13 +145,6 @@ func parse(args []string) (command, error) {
 	case "cancel":
 		flags.BoolVar(&cmd.ifQueued, "if-queued", false, "")
 	case "recheck":
-		flags.Func("bazel-output-base", "", func(path string) error {
-			if !filepath.IsAbs(path) || filepath.Clean(path) == "/" || cmd.bazelOutputBase != "" {
-				return errors.New("expected one absolute Bazel output base path")
-			}
-			cmd.bazelOutputBase = path
-			return nil
-		})
 		flags.Func("if-block", "", func(token string) error {
 			if token == "" || cmd.ifBlock != "" {
 				return errors.New("expected one nonempty recheck token")
@@ -181,6 +190,8 @@ func parse(args []string) (command, error) {
 		return command{}, errors.New("xq run: --include requires --snapshot")
 	case cmd.historyLimit != nil && cmd.jobRef != "":
 		return command{}, errors.New("xq status: --history-limit cannot be used with a job reference")
+	case cmd.name == "doctor" && cmd.bazelOutputBase != "" && cmd.jobRef == "":
+		return command{}, errors.New("xq doctor: --bazel-output-base requires --bazel JOB")
 	case cmd.name == "recheck" && cmd.ifBlock == "":
 		return command{}, errors.New("xq recheck requires --if-block TOKEN from xq status JOB --json")
 	case cmd.ifQueue != "" && cmd.abort:

@@ -310,6 +310,7 @@ func (w *worker) verifyMaintenanceCheckouts(ctx context.Context) error {
 
 func (w *worker) verifyAndClearBlock(ctx context.Context, snap model.QueueSnapshot, b *model.BuilderBlock, target *recheckTarget) error {
 	var job *model.Job
+	var recheck *ports.ToolRecheck
 	activity := model.ActivityStopped
 	safety := ports.SafetyResult{CheckoutVerified: true}
 	switch {
@@ -317,7 +318,6 @@ func (w *worker) verifyAndClearBlock(ctx context.Context, snap model.QueueSnapsh
 		if job = findJob(snap, b.Active.JobID); job == nil {
 			return fmt.Errorf("%w: the builder block names unknown job %s", ports.ErrRecoveryUnsafe, b.Active.JobID)
 		}
-		var recheck *ports.ToolRecheck
 		if target != nil {
 			recheck = &ports.ToolRecheck{BazelOutputBase: target.bazelOutputBase}
 			defer func() {
@@ -361,6 +361,9 @@ func (w *worker) verifyAndClearBlock(ctx context.Context, snap model.QueueSnapsh
 			msg := d.Message
 			if activity == model.ActivityLive {
 				msg = fmt.Sprintf("A process from %s is still running and XQ could not verify it is idle.", ref)
+				if recheck != nil && recheck.ProbeFailure != "" {
+					msg += " " + recheck.ProbeFailure + "."
+				}
 			}
 			return fmt.Errorf("%w: %s Leave the checkout untouched and inspect xq status %s.", ports.ErrRecoveryUnsafe, msg, ref)
 		}

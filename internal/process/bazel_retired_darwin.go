@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"xcodequeue/internal/ports"
-	"xcodequeue/internal/process/bazelrpc"
 )
 
 // The JVM removes its live records on idle shutdown. For a successful
@@ -82,20 +81,24 @@ func checkRetiredBazel(ctx context.Context, c clientCompletion, since startTime,
 // Look only at the job's own output base, slot and the standard Bazel
 // locations for this workspace. Never run 'bazel info' to discover a path.
 func retiredBazelBase(spec ports.ProcessSpec, since startTime) (string, error) {
+	return locateBazelBase(spec, since, spec.ClientExit.Recheck.BazelOutputBase)
+}
+
+func locateBazelBase(spec ports.ProcessSpec, since startTime, supplied string) (string, error) {
 	root := bazelBuilderRoot(spec)
 	dir, err := filepath.EvalSymlinks(spec.Directory)
 	if root == "" || err != nil || dir != root && !strings.HasPrefix(dir, root+"/") {
-		return "", bazelrpc.ErrIdentity
+		return "", checkBuilder
 	}
-	paths, err := bazelOutputPaths(spec, root, dir)
+	paths, err := bazelOutputPaths(spec, root, dir, supplied)
 	if err != nil {
 		return "", err
 	}
 	var hint string
-	if path := spec.ClientExit.Recheck.BazelOutputBase; path != "" {
+	if path := supplied; path != "" {
 		hint, err = filepath.EvalSymlinks(path)
 		if err != nil || hint == "/" {
-			return "", errors.New("could not resolve the supplied Bazel output base")
+			return "", &bazelRecordError{"hint_unavailable", "could not resolve the supplied Bazel output base"}
 		}
 	}
 	var found string
@@ -105,33 +108,33 @@ func retiredBazelBase(spec ports.ProcessSpec, since startTime) (string, error) {
 			continue
 		}
 		if err != nil {
-			return "", bazelrpc.ErrIdentity
+			return "", checkBasePath
 		}
 		info, err := os.Lstat(filepath.Join(base, "lock"))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil || !info.Mode().IsRegular() {
-			return "", bazelrpc.ErrIdentity
+			return "", checkStartupFile
 		}
 		if startTimeOf(info.ModTime()).before(since) {
 			continue
 		}
 		if found != "" && found != base {
-			return "", errors.New("multiple Bazel output bases were used in this checkout")
+			return "", &bazelRecordError{"multiple_output_bases", "multiple Bazel output bases were used in this checkout"}
 		}
 		found = base
 	}
 	if found == "" {
-		return "", errors.New("could not locate the original Bazel output base. For a custom path use --bazel-output-base without starting Bazel")
+		return "", &bazelRecordError{"output_base_not_found", "could not locate the original Bazel output base. For a custom path use --bazel-output-base without starting Bazel"}
 	}
 	if hint != "" && hint != found {
-		return "", errors.New("the supplied Bazel output base does not match the recorded job")
+		return "", &bazelRecordError{"hint_mismatch", "the supplied Bazel output base does not match the recorded job"}
 	}
 	return found, nil
 }
 
-func bazelOutputPaths(spec ports.ProcessSpec, root, dir string) ([]string, error) {
+func bazelOutputPaths(spec ports.ProcessSpec, root, dir, supplied string) ([]string, error) {
 	var output, userRoot string
 	for i, arg := range spec.Argv {
 		key, value, hasValue := strings.Cut(arg, "=")
@@ -148,7 +151,7 @@ func bazelOutputPaths(spec ports.ProcessSpec, root, dir string) ([]string, error
 			value = spec.Argv[i+1]
 		}
 		if !filepath.IsAbs(value) || *dest != "" {
-			return nil, errors.New("ambiguous Bazel output path in the recorded command")
+			return nil, &bazelRecordError{"ambiguous_flags", "ambiguous Bazel output path in the recorded command"}
 		}
 		*dest = value
 	}
@@ -160,7 +163,7 @@ func bazelOutputPaths(spec ports.ProcessSpec, root, dir string) ([]string, error
 	roots := []string{userRoot}
 	if userRoot == "" {
 		roots = bazelDefaultRoots()
-		for _, path := range []string{spec.BazelOutputBase, spec.ClientExit.Recheck.BazelOutputBase} {
+		for _, path := range []string{spec.BazelOutputBase, supplied} {
 			if path != "" {
 				paths = append(paths, path)
 			}
@@ -176,7 +179,7 @@ func bazelOutputPaths(spec ports.ProcessSpec, root, dir string) ([]string, error
 			return paths, nil
 		}
 	}
-	return nil, bazelrpc.ErrIdentity
+	return nil, checkWorkspace
 }
 
 func bazelDefaultRoots() []string {
@@ -210,47 +213,47 @@ func retiredBazelEvidence(spec ports.ProcessSpec, base string, lock *os.File, si
 	info, statErr := os.Lstat(filepath.Join(base, "lock"))
 	if err != nil || statErr != nil || !os.SameFile(info, held) || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 ||
 		startTimeOf(info.ModTime()).before(since) || info.ModTime().After(exit) {
-		return zero, errors.New("the last Bazel client does not match the original job's time window")
+		return zero, &bazelRecordError{"later_or_stale_client", "the last Bazel client does not match the original job's time window"}
 	}
 	client, ok := readBazelRecord(lock, 4096, exit)
 	if !ok {
-		return zero, bazelrpc.ErrIdentity
+		return zero, checkStartupFile
 	}
 	dir := filepath.Join(base, "server")
 	server, err := os.Lstat(dir)
 	if err != nil || !server.IsDir() || server.Mode().Perm()&0077 != 0 ||
 		server.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || server.ModTime().Before(exit) {
-		return zero, errors.New("no matching Bazel server retirement after client exit")
+		return zero, &bazelRecordError{"retirement_unconfirmed", "no matching Bazel server retirement after client exit"}
 	}
 	for _, name := range []string{"server.pid.txt", "server_info.rawproto", "command_port", "request_cookie", "response_cookie"} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
-			return zero, errors.New("Bazel still has live or incomplete server records")
+			return zero, &bazelRecordError{"server_files_present", "Bazel still has live or incomplete server records"}
 		}
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "cmdline"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return zero, bazelrpc.ErrIdentity
+		return zero, checkArgvRecord
 	}
 	defer f.Close()
 	cmdline, ok := readBazelRecord(f, 256<<10, exit)
 	if !ok {
-		return zero, bazelrpc.ErrIdentity
+		return zero, checkArgvRecord
 	}
-	layout, ok := bazelServerLayout(spec, strings.Split(cmdline, "\x00"))
-	if !ok {
-		return zero, bazelrpc.ErrIdentity
+	layout, err := bazelServerLayout(spec, strings.Split(cmdline, "\x00"))
+	if err != nil {
+		return zero, err
 	}
 	actual, err := filepath.EvalSymlinks(layout.output)
 	if err != nil || actual != base || !serverRecordMatches(base, "DO_NOT_BUILD_HERE", layout.workspace) {
-		return zero, bazelrpc.ErrIdentity
+		return zero, checkWorkspaceFile
 	}
 	jobDir, err := filepath.EvalSymlinks(spec.Directory)
 	if err != nil || jobDir != layout.workspace &&
 		!strings.HasPrefix(jobDir, layout.workspace+"/") && !strings.HasPrefix(layout.workspace, jobDir+"/") {
-		return zero, errors.New("the retired server belongs to a different workspace in the builder")
+		return zero, &bazelRecordError{"other_workspace", "the retired server belongs to a different workspace in the builder"}
 	}
 	if !retiredClientMatches(client, layout.workspace, exit) {
-		return zero, errors.New("the Bazel client record does not confirm a stopped client in this workspace")
+		return zero, &bazelRecordError{"client_unconfirmed", "the Bazel client record does not confirm a stopped client in this workspace"}
 	}
 	return retiredEvidence{client, cmdline, info.ModTime(), server.ModTime()}, nil
 }

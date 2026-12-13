@@ -132,6 +132,17 @@ func retiredFixture(t *testing.T) (clientCompletion, string, startTime) {
 	return clientCompletion{spec: spec, leader: &id, tools: []string{"steve", "bazel"}}, base, since
 }
 
+func TestPassiveRetiredServerObservation(t *testing.T) {
+	c, base, since := retiredFixture(t)
+	c.spec.ClientExit.Recheck = nil
+	if got := observeBazelBase(c.spec, since, ""); got != "retired_records_match" {
+		t.Fatal(got)
+	}
+	if got := observeBazelBase(c.spec, since, filepath.Join(base, "private-missing-path")); got != "hint_unavailable" {
+		t.Fatal(got)
+	}
+}
+
 func TestRetiredBazelRequiresMatchingEvidence(t *testing.T) {
 	for _, test := range []string{"old-lock", "later-client", "other-workspace", "missing-tool", "wrong-launch", "missing-cmdline",
 		"stale-server", "replaced-lock", "bad-hint", "live-record", "ordinary-recovery", "nonzero", "auto", "ambiguous",

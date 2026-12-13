@@ -55,7 +55,11 @@ func (record registrationRecord) verify(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	gitDir, err := builderGitDir(ctx, record.Registration)
+	return verifyBuilder(ctx, record.Registration, b)
+}
+
+func verifyBuilder(ctx context.Context, reg model.Registration, b model.Builder) error {
+	gitDir, err := builderGitDir(ctx, reg)
 	if err != nil {
 		return err
 	}
@@ -78,10 +82,9 @@ func verifyLegacyBuilder(b model.Builder, gitDir string) error {
 	return nil
 }
 
-// SingleBuilder runs under the worker lock, before claiming or recovering
-// any job. If a lease or block needs recovery, load the recorded identity
-// even for a missing checkout. Recovery must retain the journal and pin.
-func (r *Repository) SingleBuilder(ctx context.Context, snap model.QueueSnapshot) (model.Builder, error) {
+// BoundBuilder reads the saved binding without enrolling a legacy builder
+// or modifying either the registration or the worktree.
+func (r *Repository) BoundBuilder(ctx context.Context, snap model.QueueSnapshot) (model.Builder, error) {
 	reg := snap.Registration
 	record, err := r.readyRegistration(ctx, reg.Repository)
 	if err != nil {
@@ -90,13 +93,21 @@ func (r *Repository) SingleBuilder(ctx context.Context, snap model.QueueSnapshot
 	if record.Registration != reg || len(snap.Slots) != 0 {
 		return model.Builder{}, ports.ErrRegistrationConflict
 	}
-	b, err := record.builder()
+	return record.builder()
+}
+
+// SingleBuilder runs under the worker lock, before claiming or recovering
+// any job. If a lease or block needs recovery, load the recorded identity
+// even for a missing checkout. Recovery must retain the journal and pin.
+func (r *Repository) SingleBuilder(ctx context.Context, snap model.QueueSnapshot) (model.Builder, error) {
+	reg := snap.Registration
+	b, err := r.BoundBuilder(ctx, snap)
 	if err != nil {
 		return model.Builder{}, err
 	}
 	if b.Identity.Root.Inode != 0 {
 		if snap.CanUpgradeState() {
-			err = record.verify(ctx)
+			err = verifyBuilder(ctx, reg, b)
 		}
 		return b, err
 	}

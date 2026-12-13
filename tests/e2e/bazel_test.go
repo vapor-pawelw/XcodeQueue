@@ -224,7 +224,12 @@ echo 'generated workspace'
 					t.Fatalf("extra helper did not hold checkout: %s", result)
 				}
 				recheck := []string{"recheck", id, "--if-block", job.RecheckToken}
-				f.refuse(f.repo, recheck...)
+				if report := f.bazelReport(id, base); report.AtExit != "marked_non_java" || report.Observation != "marked_non_java" || len(report.Candidates) != 2 || len(report.LogSurvivors) != 2 {
+					t.Fatalf("did not distinguish a surviving helper from its server: %+v", report)
+				}
+				if got := f.refuse(f.repo, recheck...); !strings.Contains(got.stderr, "[bazel:marked_non_java]") {
+					t.Fatal("live survivor hid the failed check", got)
+				}
 				f.release(release)
 				f.eventually("helper stopped", func() (bool, string) { return !alive(child), "helper still alive" })
 
@@ -234,7 +239,12 @@ echo 'generated workspace'
 				if err := os.Rename(info, info+".away"); err != nil {
 					t.Fatal(err)
 				}
-				f.refuse(f.task, recheck...)
+				if report := f.bazelReport(id, base); report.AtExit != "marked_non_java" || report.Observation != "server_info_file" {
+					t.Fatalf("lost initial or current observation: %+v", report)
+				}
+				if got := f.refuse(f.task, recheck...); !strings.Contains(got.stderr, "[bazel:server_info_file]") {
+					t.Fatal("missing server record hid the failed check", got)
+				}
 				if err := os.Rename(info+".away", info); err != nil {
 					t.Fatal(err)
 				}
@@ -242,10 +252,16 @@ echo 'generated workspace'
 					t.Fatal("an incomplete server record cleared a live JVM or lost the recovery evidence")
 				}
 
+				if report := f.bazelReport(id, base); report.Observation != "live_records_match" || len(report.Candidates) != 1 {
+					t.Fatalf("server records should now agree: %+v", report)
+				}
 				// Run an independent command on the exact same server. It is
 				// deliberately outside the submitted process group and has no
 				// job marker. The server must not count as idle until it ends.
 				f.holdBazelCommand(bazel, args, func() {
+					if report := f.bazelReport(id, base); report.Observation != "client_connected" && report.Observation != "client_present" {
+						t.Fatalf("missed busy client: %+v", report)
+					}
 					f.refuse(f.repo, recheck...)
 					f.refuse(f.repo, "recover")
 					if !alive(server) || f.jobRef(id) != commit || f.checkoutState(f.builder).Head != commit || !f.poolStatus().DispatchHeld {
@@ -338,6 +354,16 @@ func (f *fixture) checkRetiredBazel(id, token, base, commit string, server int, 
 	f.eventually("original fixture JVM exited on its own", func() (bool, string) {
 		return !alive(server) && !exists(pidFile), "server still live"
 	})
+	var hint []string
+	if hiddenBase {
+		if report := f.bazelReport(id, base); report.OutputBase != "output_base_not_found" {
+			t.Fatalf("hidden base should not be guessed: %+v", report)
+		}
+		hint = []string{"--bazel-output-base", base}
+	}
+	if report := f.bazelReport(id, base, hint...); report.Observation != "no_live_candidates" || report.OutputBase != "retired_records_match" {
+		t.Fatalf("retired server was not recognized: %+v", report)
+	}
 	f.refuse(f.task, "recover")
 	f.refuse(f.task, "recheck", id, "--if-block", "old-"+token)
 	f.refuse(f.task, append(check, "--bazel-output-base", f.path("cache"))...)

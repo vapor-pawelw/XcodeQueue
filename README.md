@@ -361,6 +361,7 @@ The CLI also accepts the exact opaque IDs printed by older versions.
 | `xq pause --abort --if-active job-12` | Pause and stop this job in one operation if it is still active and cancellable. |
 | `xq resume` | Resume dispatch. Resuming an empty, healthy queue leaves startup to the next submission. |
 | `xq doctor` | Inspect builder health and recovery diagnostics. |
+| `xq doctor --bazel JOB --json` | Diagnose a successful job's process block without contacting Bazel or releasing the builder. |
 | `xq recheck job-12 --if-block TOKEN` | Ask XQ to verify one successful job that left processes behind. Use the command from `xq status job-12`. |
 | `xq recover` | Recheck an interrupted or blocked queue after addressing the problem. An unpaused queue can start waiting jobs. |
 
@@ -454,10 +455,25 @@ custom directory that XQ cannot locate, add
 Use the original path from the wrapper configuration. Running `bazel info`
 to look it up could start another server.
 
-If verification fails, keep the builder untouched and review the diagnostic.
-An interrupted build, a busy or unrecognized server, another surviving helper
-or a tracked edit can still prevent restoration. See the
-[Bazel checks and their limits](docs/validation/target-mac.md#persistent-bazel-servers).
+If verification fails, leave the checkout untouched. **Collect a report
+while the original processes are still running.** For example, from any
+worktree of the same repository, run
+
+```sh
+xq doctor --bazel job-12 --json
+```
+
+This works with existing process blocks on successful jobs. It makes no
+request to Bazel and leaves the queue in place. `at_exit` is the worker's
+recorded reason. `observation` and `candidates` describe what XQ sees now.
+For example, the JVM can match while a separate helper still holds the
+job open. A matching record alone never authorizes checkout restoration.
+
+For support, share only the JSON from **this** command. It omits paths,
+arguments, log text, PIDs and control tokens. Ordinary `doctor` and
+`status` include local details. See the
+[report guide](docs/validation/target-mac.md#diagnosing-a-successful-job-without-contacting-bazel)
+and [Bazel checks and their limits](docs/validation/target-mac.md#persistent-bazel-servers).
 
 ## State, logs, and cleanup
 

@@ -29,16 +29,16 @@ func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
 	spec, leader, scan := c.spec, c.leader, c.scan
 	if spec.ClientExit == nil || leader == nil || leader.PID <= 1 || leader.GroupID != leader.PID ||
 		len(scan.unknown) != 0 {
-		return bazelrpc.ErrIdentity
+		return checkCompletion
 	}
 	exited := startTimeOf(spec.ClientExit.At)
 	since, err := parseStartID(leader.StartID)
 	if err != nil || exited.before(since) {
-		return bazelrpc.ErrIdentity
+		return checkClientTime
 	}
 	for _, server := range scan.marked {
 		if exited.before(server.Start) || server.Start.before(since) {
-			return bazelrpc.ErrIdentity
+			return checkSurvivorTime
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -69,7 +69,7 @@ func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
 			return ctx.Err()
 		}
 		if !spec.ClientExit.RequireIdleServer && !slices.Contains(c.tools, "bazel") && !slices.Contains(c.tools, "bazelisk") {
-			return bazelrpc.ErrIdentity
+			return checkClientEvidence
 		}
 	}
 	// 1 and 3 are completed build and test failures. An interruption (8)
@@ -169,55 +169,22 @@ func bazelBuilderRoot(spec ports.ProcessSpec) string {
 // invocation won't carry this job's marker. Check every marked survivor,
 // plus each client or JVM in this checkout, against its own server record.
 func (s *Supervisor) bazelServers(ctx context.Context, spec ports.ProcessSpec, marked []procInfo) (map[procInfo]bazelrpc.Server, error) {
-	root := bazelBuilderRoot(spec)
-	if ctx.Err() != nil || root == "" {
-		return nil, bazelrpc.ErrIdentity
-	}
 	servers := make(map[procInfo]bazelrpc.Server)
-	add := func(p procInfo) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	busy := false
+	err := s.visitBazelProcesses(ctx, spec, marked, func(p procInfo, marked bool) error {
+		if !marked && p.Comm != "java" {
+			busy = true
+			return nil
 		}
-		server, ok := bazelServer(spec, p)
-		if !ok {
-			return bazelrpc.ErrIdentity
+		server, err := bazelServer(spec, p)
+		if err != nil {
+			return err
 		}
 		servers[p] = server
 		return nil
-	}
-	for _, p := range marked {
-		if err := add(p); err != nil {
-			return nil, err
-		}
-	}
-	procs, err := listUser(os.Geteuid())
+	})
 	if err != nil {
-		return nil, bazelrpc.ErrIdentity
-	}
-	busy := false
-	for _, p := range procs {
-		if _, found := servers[p]; p.Zombie || found {
-			continue
-		}
-		if _, client := s.daemonTool(p.Comm); !client && p.Comm != "java" {
-			continue
-		}
-		cwd, err := processCwd(p.PID)
-		if errors.Is(err, errNoProcess) {
-			continue
-		}
-		if err != nil || ctx.Err() != nil {
-			return nil, bazelrpc.ErrIdentity
-		}
-		if cwd == root || strings.HasPrefix(cwd, root+"/") {
-			if p.Comm != "java" {
-				busy = true
-				continue
-			}
-			if err := add(p); err != nil {
-				return nil, err
-			}
-		}
+		return nil, err
 	}
 	if busy {
 		return servers, bazelrpc.ErrBusy
@@ -225,28 +192,82 @@ func (s *Supervisor) bazelServers(ctx context.Context, spec ports.ProcessSpec, m
 	return servers, nil
 }
 
-func bazelServer(spec ports.ProcessSpec, p procInfo) (bazelrpc.Server, bool) {
-	if p.Comm != "java" || p.PPID != 1 || p.PGID != p.PID || p.Zombie || p.Exiting {
-		return bazelrpc.Server{}, false
+// Share precisely the same candidate set with passive diagnosis. A marked
+// helper outside the builder still matters, as does a warm, unmarked JVM.
+func (s *Supervisor) visitBazelProcesses(ctx context.Context, spec ports.ProcessSpec, marked []procInfo, visit func(procInfo, bool) error) error {
+	root := bazelBuilderRoot(spec)
+	if root == "" {
+		return checkBuilder
+	}
+	seen := make(map[procInfo]bool, len(marked))
+	for _, p := range marked {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := visit(p, true); err != nil {
+			return err
+		}
+		seen[p] = true
+	}
+	procs, err := listUser(os.Geteuid())
+	if err != nil {
+		return checkProcessList
+	}
+	for _, p := range procs {
+		if p.Zombie || seen[p] {
+			continue
+		}
+		if _, client := s.daemonTool(p.Comm); !client && p.Comm != "java" {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cwd, err := processCwd(p.PID)
+		if errors.Is(err, errNoProcess) {
+			continue
+		}
+		if err != nil {
+			return checkProcessCwd
+		}
+		if cwd == root || strings.HasPrefix(cwd, root+"/") {
+			if err := visit(p, false); err != nil {
+				return err
+			}
+		}
+	}
+	return ctx.Err()
+}
+
+func bazelServer(spec ports.ProcessSpec, p procInfo) (bazelrpc.Server, error) {
+	switch {
+	case p.Comm != "java":
+		return bazelrpc.Server{}, checkNonJava
+	case p.Zombie || p.Exiting:
+		return bazelrpc.Server{}, checkServerState
+	case p.PPID != 1:
+		return bazelrpc.Server{}, checkServerParent
+	case p.PGID != p.PID:
+		return bazelrpc.Server{}, checkServerGroup
 	}
 	sid, err := processSession(p.PID)
 	if err != nil || sid != p.PID {
-		return bazelrpc.Server{}, false
+		return bazelrpc.Server{}, checkServerSession
 	}
 	size, err := argMax()
 	if err != nil || size <= 0 {
-		return bazelrpc.Server{}, false
+		return bazelrpc.Server{}, checkServerArgs
 	}
 	buf := make([]byte, size)
 	data, argc, err := execStrings(p.PID, buf)
 	if err != nil || argc < 1 {
-		return bazelrpc.Server{}, false
+		return bazelrpc.Server{}, checkServerArgs
 	}
 	var argv []string
 	for range argc {
 		arg, rest, ok := bytes.Cut(data, []byte{0})
 		if !ok {
-			return bazelrpc.Server{}, false
+			return bazelrpc.Server{}, checkServerArgs
 		}
 		argv = append(argv, string(arg))
 		data = rest
@@ -254,38 +275,49 @@ func bazelServer(spec ports.ProcessSpec, p procInfo) (bazelrpc.Server, bool) {
 	executable, _, _ := bytes.Cut(buf[4:], []byte{0})
 	cwd, err := processCwd(p.PID)
 	if err != nil {
-		return bazelrpc.Server{}, false
+		return bazelrpc.Server{}, checkProcessCwd
 	}
-	dir, ok := bazelServerDirectory(spec, p.PID, string(executable), cwd, argv)
-	if !ok {
-		return bazelrpc.Server{}, false
+	dir, err := bazelServerDirectory(spec, p.PID, string(executable), cwd, argv)
+	if err != nil {
+		return bazelrpc.Server{}, err
 	}
 	server, err := readBazelServerInfo(dir, p.PID)
-	if now, readErr := readProc(p.PID); err != nil || readErr != nil || now != p {
-		return bazelrpc.Server{}, false
+	if err != nil {
+		return bazelrpc.Server{}, err
 	}
-	return server, true
+	if now, readErr := readProc(p.PID); readErr != nil || now != p {
+		return bazelrpc.Server{}, checkServerChanged
+	}
+	return server, nil
 }
 
 // bazelServerDirectory only accepts the embedded JVM of the installation linked
 // from this output base. Match the kernel's full argv to Bazel's own server
 // record. A name, parent, idle flag or stale PID file alone proves nothing.
-func bazelServerDirectory(spec ports.ProcessSpec, pid int, executable, cwd string, argv []string) (string, bool) {
+func bazelServerDirectory(spec ports.ProcessSpec, pid int, executable, cwd string, argv []string) (string, error) {
 	if pid <= 1 || !filepath.IsAbs(executable) {
-		return "", false
+		return "", checkExecutable
 	}
-	layout, ok := bazelServerLayout(spec, argv)
-	if !ok || layout.workspace != cwd {
-		return "", false
+	layout, err := bazelServerLayout(spec, argv)
+	if err != nil {
+		return "", err
+	}
+	if layout.workspace != cwd {
+		return "", checkWorkspaceCwd
 	}
 	// The kernel may report /var while the installation uses /private/var.
 	runningJava, err := filepath.EvalSymlinks(executable)
 	if err != nil || runningJava != layout.java {
-		return "", false
+		return "", checkJavaPath
 	}
 	dir := filepath.Join(layout.output, "server")
-	return dir, serverRecordMatches(dir, "server.pid.txt", strconv.Itoa(pid)) &&
-		serverRecordMatches(dir, "cmdline", strings.Join(argv, "\x00"))
+	if !serverRecordMatches(dir, "server.pid.txt", strconv.Itoa(pid)) {
+		return "", checkPIDRecord
+	}
+	if !serverRecordMatches(dir, "cmdline", strings.Join(argv, "\x00")) {
+		return "", checkArgvRecord
+	}
+	return dir, nil
 }
 
 type bazelLayout struct {
@@ -294,10 +326,10 @@ type bazelLayout struct {
 
 // Live and retired servers must both belong to the registered builder
 // and use the Bazel installation linked from this exact output base.
-func bazelServerLayout(spec ports.ProcessSpec, argv []string) (bazelLayout, bool) {
+func bazelServerLayout(spec ports.ProcessSpec, argv []string) (bazelLayout, error) {
 	jar := slices.Index(argv, "-jar")
 	if jar < 1 || jar+1 >= len(argv) {
-		return bazelLayout{}, false
+		return bazelLayout{}, checkJarFlag
 	}
 	paths := make(map[string]string, 3)
 	var product bool
@@ -306,52 +338,58 @@ func bazelServerLayout(spec ports.ProcessSpec, argv []string) (bazelLayout, bool
 		switch key {
 		case "--output_base", "--workspace_directory", "--install_base":
 			if paths[key] != "" || !filepath.IsAbs(value) || filepath.Clean(value) != value || value == "/" {
-				return bazelLayout{}, false
+				return bazelLayout{}, checkLayoutFlags
 			}
 			paths[key] = value
 		case "--batch", "-jar":
-			return bazelLayout{}, false
+			return bazelLayout{}, checkLayoutFlags
 		case "--product_name":
 			if product || value != "Bazel" {
-				return bazelLayout{}, false
+				return bazelLayout{}, checkProduct
 			}
 			product = true
 		}
 	}
 	workspace, output, install := paths["--workspace_directory"], paths["--output_base"], paths["--install_base"]
-	if !product || len(paths) != 3 || argv[0] != "bazel("+filepath.Base(workspace)+")" ||
-		argv[jar+1] != filepath.Join(install, "A-server.jar") {
-		return bazelLayout{}, false
+	switch {
+	case !product:
+		return bazelLayout{}, checkProduct
+	case len(paths) != 3:
+		return bazelLayout{}, checkLayoutFlags
+	case argv[0] != "bazel("+filepath.Base(workspace)+")":
+		return bazelLayout{}, checkArgv0
+	case argv[jar+1] != filepath.Join(install, "A-server.jar"):
+		return bazelLayout{}, checkJar
 	}
 	if info, err := os.Lstat(argv[jar+1]); err != nil || !info.Mode().IsRegular() {
-		return bazelLayout{}, false
+		return bazelLayout{}, checkJar
 	}
 	root := bazelBuilderRoot(spec)
 	if root == "" {
-		return bazelLayout{}, false
+		return bazelLayout{}, checkBuilder
 	}
 	ws, err := filepath.EvalSymlinks(workspace)
 	if err != nil || (ws != root && !strings.HasPrefix(ws, root+"/")) {
-		return bazelLayout{}, false
+		return bazelLayout{}, checkWorkspace
 	}
 	java, err := filepath.EvalSymlinks(filepath.Join(install, "embedded_tools/jdk/bin/java"))
 	if err != nil {
-		return bazelLayout{}, false
+		return bazelLayout{}, checkJava
 	}
 	base, err := filepath.EvalSymlinks(install)
 	if err != nil {
-		return bazelLayout{}, false
+		return bazelLayout{}, checkInstall
 	}
 	link, err := filepath.EvalSymlinks(filepath.Join(output, "install"))
 	if err != nil || link != base {
-		return bazelLayout{}, false
+		return bazelLayout{}, checkInstall
 	}
 	dir := filepath.Join(output, "server")
 	server, err := os.Lstat(dir)
 	if err != nil || !server.IsDir() {
-		return bazelLayout{}, false
+		return bazelLayout{}, checkServerDir
 	}
-	return bazelLayout{workspace: ws, output: output, java: java}, true
+	return bazelLayout{workspace: ws, output: output, java: java}, nil
 }
 
 func serverRecordMatches(dir, name, want string) bool {
@@ -375,38 +413,47 @@ func serverRecordMatches(dir, name, want string) bool {
 func readBazelServerInfo(dir string, pid int) (bazelrpc.Server, error) {
 	d, err := os.OpenRoot(dir)
 	if err != nil {
-		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+		return bazelrpc.Server{}, checkServerDir
 	}
 	defer d.Close()
 	info, err := d.Stat(".")
 	if err != nil || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0077 != 0 {
-		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+		return bazelrpc.Server{}, checkServerOwner
 	}
 	const name = "server_info.rawproto"
 	entry, err := d.Lstat(name)
 	if err != nil || !entry.Mode().IsRegular() {
-		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+		return bazelrpc.Server{}, checkServerInfo
 	}
 	f, err := d.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+		return bazelrpc.Server{}, checkServerInfo
 	}
 	defer f.Close()
 	stat, err := f.Stat()
-	if err != nil || !os.SameFile(stat, entry) || stat.Size() <= 0 || stat.Size() > 4096 ||
-		stat.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || stat.Mode().Perm()&0022 != 0 {
-		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+	if err != nil || !os.SameFile(stat, entry) {
+		return bazelrpc.Server{}, checkServerInfoChange
+	}
+	if stat.Size() <= 0 || stat.Size() > 4096 {
+		return bazelrpc.Server{}, checkServerInfoSize
+	}
+	if stat.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || stat.Mode().Perm()&0022 != 0 {
+		return bazelrpc.Server{}, checkServerInfoOwner
 	}
 	data := make([]byte, stat.Size())
 	if _, err := f.ReadAt(data, 0); err != nil {
-		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+		return bazelrpc.Server{}, checkServerInfoRead
 	}
 	if latest, err := d.Lstat(name); err != nil || !os.SameFile(latest, entry) {
-		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+		return bazelrpc.Server{}, checkServerInfoChange
 	}
 	current, err := os.Lstat(dir)
 	if err != nil || !os.SameFile(info, current) {
-		return bazelrpc.Server{}, bazelrpc.ErrIdentity
+		return bazelrpc.Server{}, checkServerInfoChange
 	}
-	return bazelrpc.Parse(data, pid)
+	server, err := bazelrpc.Parse(data, pid)
+	if err != nil {
+		return bazelrpc.Server{}, checkServerInfoParse
+	}
+	return server, nil
 }

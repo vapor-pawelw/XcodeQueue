@@ -18,6 +18,21 @@ func TestNewRequiresAbsoluteDirectory(t *testing.T) {
 	}
 }
 
+func TestDiagnosticSnapshotDoesNotCreateALock(t *testing.T) {
+	s := newStore(t, model.BuilderDedicated)
+	mustEnqueue(t, s, "job-01", request("test"), at(0))
+	want := mustSnapshot(t, s)
+	if err := os.Remove(s.LockPath()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.DiagnosticSnapshot(t.Context()); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("diagnostic read = %+v, %v", got, err)
+	}
+	if _, err := os.Lstat(s.LockPath()); !os.IsNotExist(err) {
+		t.Fatal("diagnostic read created a lock", err)
+	}
+}
+
 func TestInitializeIsIdempotentAndPreservesState(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t, model.BuilderDedicated)

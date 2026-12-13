@@ -56,4 +56,12 @@ If `job.outcome` is `succeeded`, `job.exit_code` is 0 and `job.recheck_token` is
 "$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" status --history-limit 0
 ```
 
-If the token is missing, the target changed or XQ refuses, report the block. Never infer that a slot is free from log output, an elapsed timeout or a missing client process. Do not retry the build directly, stop a daemon, or fall back to `recover`. Leave registration, queue controls, queue-wide recovery and cleanup to the user unless explicitly requested.
+If XQ refuses that recheck for a Bazel, Bazelisk or Steve job and the same job is still blocked, collect the read-only report immediately.
+
+```sh
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" doctor --bazel "$JOB" --json
+```
+
+Include only this redacted JSON with the blocked job number and test result. Keep ordinary status, logs, tokens and local paths private. A report never authorizes release. If the command is unavailable, the token is missing or the target changed, report the block and stop.
+
+Never infer that a slot is free from log output, an elapsed timeout or a missing client process. Do not retry the build directly, stop a daemon, or fall back to `recover`. Leave registration, queue controls, queue-wide recovery and cleanup to the user unless explicitly requested.

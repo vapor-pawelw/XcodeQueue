@@ -48,7 +48,9 @@ xq recheck JOB --if-block TOKEN
 xq status --history-limit 0
 ```
 
-XQ verifies the processes and checkout. Waiting jobs may start if the queue is unpaused. If the token is missing, the target changed or XQ refuses, report the block. Never infer a free slot from log output, an elapsed timeout or a missing client process. Do not retry the build directly, stop a daemon, or fall back to `xq recover`.
+XQ verifies the processes and checkout. Waiting jobs may start if the queue is unpaused. If XQ refuses that recheck for a Bazel, Bazelisk or Steve job and the same job is still blocked, immediately run `xq doctor --bazel JOB --json`. Include only this redacted JSON with the blocked job number and test result. Keep ordinary status, logs, tokens and local paths private.
+
+A report never authorizes release. If the command is unavailable, the token is missing or the target changed, report the block and stop. Never infer a free slot from log output, an elapsed timeout or a missing client process. Do not retry the build directly, stop a daemon, or fall back to `xq recover`.
 
 ## Diagnose setup and builder issues
 

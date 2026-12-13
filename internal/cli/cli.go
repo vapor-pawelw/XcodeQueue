@@ -118,6 +118,12 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		err = fmt.Errorf("%w. Run this command from a Git working directory", err)
 	}
 	if cmd.name == "doctor" {
+		if cmd.jobRef != "" {
+			if err != nil {
+				return errors.New("cannot identify the Git repository for this report")
+			}
+			return c.bazelDoctor(ctx, loc, cmd, stdout)
+		}
 		return c.doctor(ctx, loc, err, cmd.json, stdout)
 	}
 	if err != nil {

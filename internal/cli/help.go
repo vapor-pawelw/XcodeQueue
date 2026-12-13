@@ -84,9 +84,15 @@ xq status --json before editing a builder.`},
 the displayed queue. A mismatch leaves dispatch untouched.
 The next submission to an empty, healthy queue starts its own worker.
 Use xq doctor to inspect a builder that remains blocked.`},
-	{"doctor", "[--json]", "Inspect builder health and recovery diagnostics.",
+	{"doctor", "[--bazel JOB [--bazel-output-base PATH]] [--json]", "Inspect builder health and recovery diagnostics.",
 		`Run this in a worktree of the affected repository. The command can print
-a report and return a nonzero exit code when it detects a problem.`},
+a report and return a nonzero exit code when it detects a problem.
+
+Use --bazel JOB for a redacted report on a successful job with a current
+process block. This reads local evidence only. It never contacts Bazel,
+restores a checkout or resumes dispatch. For a wrapper with a custom output
+base, supply its known absolute path. Exit 0 means the report was collected.
+Only the --bazel report omits local paths, command arguments and tokens.`},
 	{"recheck", "JOB --if-block TOKEN [--bazel-output-base PATH]", "Recheck a successful job's leftover processes and checkout.",
 		`Use job.recheck_token from xq status JOB --json for that exact admission.
 Only a successful job blocked by leftover or unverified server activity is eligible.

@@ -1,0 +1,244 @@
+package process
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
+)
+
+// ObserveBazel is deliberately separate from Inspect. It can read the
+// server's records and check the recorded listener in the process table.
+// It never dials a socket, queries the command lock or updates tool evidence.
+func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, leader model.ProcessIdentity, message, hint string) ports.BazelReport {
+	r := ports.BazelReport{AtExit: bazelExitReason(message), Platform: "darwin/" + runtime.GOARCH}
+	// Older workers stored one generic mismatch. Their log may still
+	// distinguish an extra process from a JVM after both have exited.
+	if tail, err := (Logs{MaxBytes: 64 << 10}).Tail(ctx, spec.Log, 200); err == nil {
+		r.LogSurvivors = loggedBazelSurvivors(tail)
+	}
+	if release, err := syscall.Sysctl("kern.osrelease"); err == nil {
+		if major, err := strconv.ParseUint(strings.SplitN(release, ".", 2)[0], 10, 8); err == nil {
+			r.Platform += fmt.Sprintf("/%d", major)
+		}
+	}
+	since, err := parseStartID(leader.StartID)
+	if err != nil || spec.ClientExit == nil || len(spec.Argv) == 0 || startTimeOf(spec.ClientExit.At).before(since) {
+		r.Observation = "client_completion"
+		return r
+	}
+	launch, err := readLaunchRecord(spec.Log)
+	r.LaunchMatches = err == nil && !launch.locked && launch.identity != nil && *launch.identity == leader
+	tools, err := readEvidence(spec.Log)
+	if err != nil {
+		r.Observation = "tool_record_unreadable"
+		return r
+	}
+	r.ClientRecorded = slices.Contains(tools, "bazel") || slices.Contains(tools, "bazelisk")
+	if tool, ok := s.daemonTool(spec.Argv[0]); ok {
+		tools = addTool(tools, tool)
+	}
+	if _, probe := s.completionProbe(tools); probe == nil {
+		r.Observation = "no_bazel_probe"
+		return r
+	}
+	if bazelBuilderRoot(spec) == "" {
+		r.Observation = string(checkBuilder)
+		return r
+	}
+	members, err := liveMembers(&leader)
+	if err != nil {
+		r.Observation = "group_unreadable"
+		return r
+	}
+	r.GroupMembers = len(members)
+	scan, err := scanJob(spec, since, &leader)
+	if err != nil {
+		r.Observation = "scan_unavailable"
+		return r
+	}
+	r.Marked, r.Unknown = len(scan.marked), len(scan.unknown)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	s.observeBazelCandidates(ctx, spec, since, scan.marked, &r)
+	switch {
+	case r.GroupMembers != 0:
+		r.Observation = "group_active"
+	case r.Unknown != 0:
+		r.Observation = "unattributed_process"
+	case r.Observation == "no_live_candidates" && spec.ClientExit.RequireIdleServer:
+		r.OutputBase = observeBazelBase(spec, since, hint)
+	case hint != "":
+		r.OutputBase = "not_used"
+	}
+	return r
+}
+
+// Continue after a mismatch to distinguish a rejected server from an
+// additional helper. A parent relationship is context, never a clearance.
+func (s *Supervisor) observeBazelCandidates(ctx context.Context, spec ports.ProcessSpec, since startTime, marked []procInfo, r *ports.BazelReport) {
+	const limit = 16
+	var parents []int
+	servers := make(map[int]bool)
+	exited := startTimeOf(spec.ClientExit.At)
+	err := s.visitBazelProcesses(ctx, spec, marked, func(p procInfo, marked bool) error {
+		if len(r.Candidates) >= limit {
+			r.Omitted++
+			return nil
+		}
+		c := ports.BazelCandidate{Source: "builder", Kind: bazelProcessKind(p.Comm), Started: "during_job"}
+		if marked {
+			c.Source = "job_marker"
+		}
+		switch {
+		case p.Start.before(since):
+			c.Started = "before_job"
+		case exited.before(p.Start):
+			c.Started = "after_exit"
+		}
+		if !marked && p.Comm != "java" {
+			c.Check = "client_present"
+		} else {
+			server, err := bazelServer(spec, p)
+			if err == nil {
+				servers[p.PID] = true
+				_, err = bazelSockets(p, server.Address(), netip.AddrPort{})
+			}
+			c.Check = bazelReason(err)
+			if marked && err != nil {
+				c.WorkerFlag = hasBazelWorkerFlag(p)
+			}
+		}
+		if r.Observation == "" {
+			switch {
+			case marked && c.Started == "after_exit":
+				r.Observation = string(checkSurvivorTime)
+			case c.Check != "matched":
+				r.Observation = c.Check
+			case spec.ClientExit.RequireIdleServer && c.Started == "after_exit":
+				r.Observation = "replacement_server"
+			}
+		}
+		parents = append(parents, p.PPID)
+		r.Candidates = append(r.Candidates, c)
+		return nil
+	})
+	for i, pid := range parents {
+		r.Candidates[i].ServerChild = servers[pid]
+	}
+	if err != nil {
+		r.Observation = bazelReason(err)
+	}
+	if r.Observation != "" {
+		return
+	}
+	switch {
+	case r.Omitted != 0:
+		r.Observation = "partial_observation"
+	case len(r.Candidates) == 0:
+		r.Observation = "no_live_candidates"
+	default:
+		r.Observation = "live_records_match"
+	}
+}
+
+// Only known categories leave this process. A name or flag is a hint for
+// diagnosing a refusal. Neither is used by the completion probe.
+func bazelProcessKind(name string) string {
+	switch name {
+	case "java", "bazel", "bazelisk", "steve", "xcodebuild", "xctest", "swift-frontend", "swiftc", "clang":
+		return name
+	case "swift_worker", "swift-worker":
+		return "swift_worker"
+	case "sh", "bash", "zsh":
+		return "shell"
+	case "sandbox-exec", "process-wrapper":
+		return "sandbox"
+	default:
+		return "other"
+	}
+}
+
+func hasBazelWorkerFlag(p procInfo) bool {
+	size, err := argMax()
+	if err != nil || size <= 0 {
+		return false
+	}
+	data, argc, err := execStrings(p.PID, make([]byte, size))
+	if err != nil {
+		return false
+	}
+	for range argc {
+		arg, rest, ok := bytes.Cut(data, []byte{0})
+		if !ok {
+			break
+		}
+		if string(arg) == "--persistent_worker" {
+			now, err := readProc(p.PID)
+			return err == nil && now == p
+		}
+		data = rest
+	}
+	return false
+}
+
+// A job can write arbitrary text, including an imitation of a worker note.
+// Return at most five allowlisted categories from describe() and no raw
+// fields. Do not feed even a well-formed hint back into verification.
+func loggedBazelSurvivors(tail []byte) []string {
+	const prefix = "[xq] processes outside the process group are still running: "
+	i := bytes.LastIndex(tail, []byte(prefix))
+	if i < 0 {
+		return nil
+	}
+	line, _, _ := strings.Cut(string(tail[i+len(prefix):]), "\n")
+	var kinds []string
+	for token := range strings.SplitSeq(line, ", ") {
+		if len(kinds) == 5 {
+			break
+		}
+		number, rest, ok := strings.Cut(token, " (")
+		pid, err := strconv.ParseUint(number, 10, 32)
+		if !ok || err != nil || pid <= 1 || !strings.HasSuffix(rest, ")") {
+			return nil
+		}
+		kinds = append(kinds, bazelProcessKind(strings.TrimSuffix(rest, ")")))
+	}
+	return kinds
+}
+
+// A historical block can outlive its JVM. Read the same files as recheck,
+// but only ask the OS about contention. Never take the Bazel startup lock.
+func observeBazelBase(spec ports.ProcessSpec, since startTime, hint string) string {
+	base, err := locateBazelBase(spec, since, hint)
+	if err != nil {
+		return bazelReason(err)
+	}
+	lock, err := os.OpenFile(filepath.Join(base, "lock"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "startup_record_unavailable"
+	}
+	defer lock.Close()
+	fl := syscall.Flock_t{Type: syscall.F_RDLCK, Len: 1}
+	if err := syscall.FcntlFlock(lock.Fd(), syscall.F_GETLK, &fl); err != nil {
+		return "startup_lock_unavailable"
+	}
+	if fl.Type != syscall.F_UNLCK {
+		return "startup_busy"
+	}
+	if _, err := retiredBazelEvidence(spec, base, lock, since); err != nil {
+		return bazelReason(err)
+	}
+	return "retired_records_match"
+}

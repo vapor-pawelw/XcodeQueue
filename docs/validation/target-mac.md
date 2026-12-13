@@ -301,6 +301,46 @@ unverified checkout or a stale block prevents release. Check
 `xq status --history-limit 0` for current builder health. The original
 job diagnostic remains part of history.
 
+#### Diagnosing a successful job without contacting Bazel
+
+Use the job number of the **blocked success**, even if a newer job is
+waiting. Run the new binary directly from a worktree of the same repository
+or pass its path with `-C`. The installed helper can stay in place.
+
+```sh
+xq -C /path/to/worktree doctor --bazel job-12 --json
+```
+
+If a wrapper chose a custom output base and you already know its **original**
+path, append `--bazel-output-base /known/path`. It is only consulted when
+checking records after a server exits. Do not start a client to discover it.
+
+The report compares the original launch with the job's saved process identity,
+inspects the same live candidates as completion, and checks server files and
+local socket ownership without connecting. It neither takes the Bazel startup
+lock nor issues an `info` request. It rechecks the queue block before returning.
+Exit 0 means the observation completed. The server and checkout still need
+verification by the exact `recheck` command from `xq status JOB`.
+
+| Field or value | How to interpret it |
+| --- | --- |
+| `at_exit` | Worker diagnostic. Older workers may have recorded only `identity_unspecified` or no specific check. |
+| `log_survivors` | Optional hints from the worker's final notes in the last 200 lines, capped at 64 KiB. Job output can imitate a note. These categories never authorize a release. |
+| `observation` | Current check. Processes may have changed since exit. Inspect every candidate, especially when more than one survived. |
+| `source`, `started` | A process inherited this job's marker or was found in the builder. A warm server can predate the job. |
+| `marked_non_java` | A surviving process is not the JVM. `server_child` and `persistent_worker_flag` are clues about its role, never evidence of idleness. |
+| `workspace_cwd`, `workspace_root`, `java_path`, `server_cmdline` | The process directory, workspace, JVM executable or launch arguments disagree with the expected layout or record. |
+| `server_pid_file`, `server_info_file`, `socket_listener` | XQ cannot match the JVM with its PID file, command endpoint record or listening socket. |
+| `client_connected`, `client_present` | Another client or connection is visible. Leave the builder alone. |
+| `live_records_match` | The passive identity checks match. No request was made to test the command lock. |
+| `no_live_candidates`, `output_base` | The original server may have exited. For eligible tool blocks XQ also reports the result of reading the remaining output-base records. |
+
+Only the dedicated `--bazel` report is intended for sharing. It emits
+fixed categories, counts and a numbered job reference. Keep ordinary status,
+logs, command lines and server records local. If the job is ineligible or its
+block changes during collection, the command refuses without printing a
+partial report.
+
 #### When the original JVM has already exited
 
 After a successful command with `tool_activity_unverified`, only

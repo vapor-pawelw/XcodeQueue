@@ -139,6 +139,18 @@ func initialState(reg model.Registration) *state {
 
 // Snapshot implements ports.Store.
 func (s *Store) Snapshot(ctx context.Context) (model.QueueSnapshot, error) {
+	return s.snapshot(ctx, s.openSnapshot)
+}
+
+// DiagnosticSnapshot reads a single immutable file revision without opening
+// (or creating) state.lock. This is only for passive reports, never control.
+// Writers publish by atomic replacement. The caller rechecks the block
+// against a fresh revision before returning the observation.
+func (s *Store) DiagnosticSnapshot(ctx context.Context) (model.QueueSnapshot, error) {
+	return s.snapshot(ctx, func(context.Context) (*stateFile, error) { return s.openState() })
+}
+
+func (s *Store) snapshot(ctx context.Context, open func(context.Context) (*stateFile, error)) (model.QueueSnapshot, error) {
 	const op = "read queue state"
 	if err := ctx.Err(); err != nil {
 		return model.QueueSnapshot{}, fmt.Errorf("%s: %w", op, err)
@@ -146,7 +158,7 @@ func (s *Store) Snapshot(ctx context.Context) (model.QueueSnapshot, error) {
 	if _, err := os.Stat(s.dir); errors.Is(err, os.ErrNotExist) {
 		return model.QueueSnapshot{}, fmt.Errorf("%s: %w: %s; run xq init", op, ports.ErrStateMissing, s.StatePath())
 	}
-	f, err := s.openSnapshot(ctx)
+	f, err := open(ctx)
 	if err != nil {
 		return model.QueueSnapshot{}, fmt.Errorf("%s: %w", op, err)
 	}

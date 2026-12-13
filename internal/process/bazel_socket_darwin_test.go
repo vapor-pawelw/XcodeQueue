@@ -32,7 +32,7 @@ func TestBazelSocketBinding(t *testing.T) {
 			}
 			changed := proc
 			changed.Start.Sec++
-			if _, err := connectBazel(ctx, changed, server); !errors.Is(err, bazelrpc.ErrIdentity) {
+			if _, err := connectBazel(ctx, changed, server); !errors.Is(err, bazelrpc.ErrIdentity) || !errors.Is(err, checkServerChanged) {
 				t.Errorf("different process: %v", err)
 			}
 			ch := make(chan net.Conn, 1)

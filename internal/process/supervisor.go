@@ -316,6 +316,9 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 		if probeErr == nil {
 			return model.ActivityStopped, nil
 		}
+		if recheck := spec.ClientExit.Recheck; recheck != nil {
+			recheck.ProbeFailure = probeErr.Error()
+		}
 	}
 	switch {
 	case len(scan.marked) > 0:

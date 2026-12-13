@@ -14,7 +14,38 @@ import (
 	"xcodequeue/internal/fileid"
 	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
+	"xcodequeue/internal/process/bazelrpc"
 )
+
+func TestBazelReportOnlyEmitsFixedCategories(t *testing.T) {
+	prefix := "[xq] processes outside the process group are still running: "
+	for _, test := range []struct {
+		text string
+		want []string
+	}{
+		{"private output", nil},
+		{prefix + "123 (java), 456 (private-label)\nprivate output", []string{"java", "other"}},
+		{prefix + "1 (java)", nil},
+		{prefix + "invalid (java)", nil},
+		{prefix + "100 (java), 101 (swift-worker), 102 (sh), 103 (bazel), 104 (secret), and 99 more", []string{"java", "swift_worker", "shell", "bazel", "other"}},
+		{prefix + "222 (private)\n" + prefix + "333 (xctest)", []string{"xctest"}},
+	} {
+		if got := loggedBazelSurvivors([]byte(test.text)); !slices.Equal(got, test.want) {
+			t.Errorf("survivor hints %v, want %v", got, test.want)
+		}
+	}
+	for message, want := range map[string]string{
+		"private message [bazel:private]":                   "not_recorded",
+		bazelrpc.ErrIdentity.Error() + " [bazel:private]":   "identity_unspecified",
+		"original failure: " + bazelrpc.ErrIdentity.Error(): "identity_unspecified",
+		"original failure: " + checkServerInfo.Error():      "server_info_file",
+		bazelrpc.ErrBusy.Error():                            "client_connected",
+	} {
+		if got := bazelExitReason(message); got != want {
+			t.Fatalf("exit check = %q, want %q", got, want)
+		}
+	}
+}
 
 func TestBazelServerIdentity(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -50,8 +81,8 @@ func TestBazelServerIdentity(t *testing.T) {
 	cmdline := filepath.Join(dir, "cmdline")
 	write(pidFile, "222")
 	matchBazelServer := func(spec ports.ProcessSpec, pid int, executable, cwd string, argv []string) bool {
-		got, ok := bazelServerDirectory(spec, pid, executable, cwd, argv)
-		return ok && got == dir
+		got, err := bazelServerDirectory(spec, pid, executable, cwd, argv)
+		return err == nil && got == dir
 	}
 	match := func(argv []string) bool {
 		write(cmdline, strings.Join(argv, "\x00"))
@@ -92,9 +123,24 @@ func TestBazelServerIdentity(t *testing.T) {
 	if matchBazelServer(spec, 222, installAlias, ws, args) {
 		t.Error("a different executable was accepted after resolving an alias")
 	}
-	if matchBazelServer(spec, 223, java, ws, args) || matchBazelServer(spec, 222, java, builder, args) ||
-		matchBazelServer(spec, 222, "/other/java", ws, args) {
-		t.Fatal("accepted inconsistent server, working directory or JVM")
+	for _, test := range []struct {
+		pid             int
+		executable, cwd string
+		argv            []string
+		want            bazelMismatch
+	}{
+		{223, java, ws, args, checkPIDRecord},
+		{222, java, builder, args, checkWorkspaceCwd},
+		{222, "/other/java", ws, args, checkJavaPath},
+		{222, java, ws, append(slices.Clone(args), "--private=do-not-print"), checkArgvRecord},
+		{222, java, ws, args[:2], checkJarFlag},
+		{222, java, ws, args[:len(args)-1], checkProduct},
+	} {
+		_, err := bazelServerDirectory(spec, test.pid, test.executable, test.cwd, test.argv)
+		if !errors.Is(err, bazelrpc.ErrIdentity) || !errors.Is(err, test.want) ||
+			bazelExitReason("idle verdict: "+err.Error()) != string(test.want) || strings.Contains(err.Error(), "do-not-print") {
+			t.Errorf("expected diagnostic %s, got %v", string(test.want), err)
+		}
 	}
 	info, err := os.Stat(builder)
 	if err != nil {
