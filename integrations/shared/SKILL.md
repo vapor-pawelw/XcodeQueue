@@ -1,13 +1,23 @@
 ---
 name: xcodequeue
-description: Submit builds, tests, project generation, and project launches through XcodeQueue in a repository with a registered builder. Use it to verify a task worktree commit and retrieve the queued result.
+description: Use at task start in repositories managed by XcodeQueue and when submitting builds, tests, project generation and launches. Reuse the assigned Git worktree, verify the selected revision and retrieve the queued result.
 ---
 
 # XcodeQueue
 
+## Reuse the assigned worktree
+
+Before editing, run `git rev-parse --show-toplevel` from the task directory to identify the checkout even from a subdirectory. If needed, inspect `git worktree list --porcelain` and `git status --short --branch`.
+
+- Exclude XQ builders. Compare the worktree root with `builder.path` and every `builders[].path` from `xq status --history-limit 0 --json`. If the assignment points to a builder, report the conflict before editing.
+- **Reuse the assigned worktree.** If your session starts in a linked worktree, stay there unless the user or host specifies another one. Keep the current branch or detached HEAD and preserve local edits. Reviews and test runs can use the same checkout.
+- For independent concurrent edits, prefer one linked worktree and branch per task. Create one only when none is assigned and the workflow permits it. Use the agreed base and a sibling directory. A separate clone needs its own registration. Linked worktrees share this queue, so skip `xq init`. Project hook files can differ between worktrees.
+
+Separate worktrees alone do not justify `--isolated`. Use ordinary jobs for shared outputs, simulators or devices.
+
 ## Submit from the task worktree
 
-1. Review `git status --short` and commit the intended source and build inputs locally when the task allows it. `xq run` pins the submitting worktree's `HEAD`. Staged, unstaged, and untracked changes are excluded. A local commit is enough, even before a push.
+1. Review `git status --short` and choose the intended inputs. `xq run` pins the submitting worktree's local `HEAD`. For uncommitted edits, use `--snapshot` as described below. Do not commit the user's changes just to run a build.
 2. Run `xq run -- PROGRAM ARG...` from the directory in the task worktree where you would normally run the project command. The worker checks out the pinned commit in the registered builder and runs the command from the equivalent directory there. Moving `HEAD` after submission leaves the queued revision pinned.
 3. Keep the `job-N` reference printed to stdout and the selected commit printed to stderr, along with the repository or its worktree path. Include all three in your reply or an authorized handoff to the submitting agent. Use `xq wait` to get the outcome after admission.
 

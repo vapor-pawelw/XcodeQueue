@@ -201,6 +201,19 @@ a daemon and changing the pause state remain operator actions.
 | [Claude Code](integrations/claude/README.md) | Restart Claude Code and review the Bash `PreToolUse` entry in `/hooks`. Workspace trust still applies. |
 | [OpenCode](integrations/opencode/README.md) | Review the user plugin and restart OpenCode. |
 
+### Starting a new agent task
+
+If your agent starts in a linked worktree, **keep using it**. This applies
+even in a subdirectory or with detached HEAD. A reviewer can inspect that
+same checkout. Keep source edits out of the builder paths listed by
+`xq status --history-limit 0`.
+
+For example, two agents editing unrelated features can each use a task
+branch in a separate linked worktree. Create one only if the task still
+needs its own checkout. Both worktrees share the queue and account
+integration, so there is no need to repeat setup. Builds still run one
+at a time unless they meet the [parallel build requirements](#run-parallel-builds).
+
 ### Which project gets the build?
 
 The agent checks the **directory where the build will run**. That can be a

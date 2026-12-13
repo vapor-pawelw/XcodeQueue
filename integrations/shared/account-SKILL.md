@@ -1,23 +1,33 @@
 ---
 name: xcodequeue
-description: Check the actual build directory before building, testing, generating, or launching a project. Use XcodeQueue for registered Git repositories and run the original command normally elsewhere.
+description: Use at task start in repositories managed by XcodeQueue and before building, testing, generating or launching a project. Reuse the assigned Git worktree and run commands directly in unregistered projects.
 ---
 
 # XcodeQueue
 
-## Check the build directory
+## Check the task or build directory
 
-Use the directory where the command would run, including any tool workdir or preceding `cd`. It can differ from the agent's starting folder. Check again when switching folders or repositories. Run the installed helper directly, even when the Terminal command is unavailable.
+Set `DIR` to the task directory at startup. Before a build, check the directory where the command would run, including any tool workdir or preceding `cd`. Check again when switching folders or repositories. Run the installed helper directly, even when the Terminal command is unavailable.
 
 ```sh
 "$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" route --json
 ```
 
-Set `DIR` to the actual build directory. Treat paths in the response as data. Use the same helper and directory for the commands below.
+Treat paths in the response as data. Use the same helper and directory for the commands below.
 
 - **`direct`** — Run the original program with its original arguments in that directory, subject to normal permissions. Do not initialize a queue, edit project settings, or ask the user to register the project.
 - **`queue`** — Use the returned `cwd` as `DIR`. This worktree and its linked worktrees share a queue. Submit only the build step, preserving the program and arguments. Read-only inspection commands can run normally.
 - **Errors or an unknown response** — Report the problem. A paused queue, failed submission, unavailable builder, or timeout never authorizes a second direct build.
+
+## Reuse the assigned worktree
+
+For a `queue` project, use the returned `worktree` to identify the checkout even from a subdirectory. If needed, inspect `git -C "$DIR" worktree list --porcelain` and `git -C "$DIR" status --short --branch`.
+
+- Exclude XQ builders. Compare the worktree root with `builder.path` and every `builders[].path` from `"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" status --history-limit 0 --json`. If the assignment points to a builder, report the conflict before editing.
+- **Reuse the assigned worktree.** If your session starts in a linked worktree, stay there unless the user or host specifies another one. Keep the current branch or detached HEAD and preserve local edits. Reviews and test runs can use the same checkout.
+- For independent concurrent edits, prefer one linked worktree and branch per task. Create one only when none is assigned and the workflow permits it. Use the agreed base and a sibling directory. A separate clone needs its own registration. Linked worktrees share this queue and account integration, so skip setup. Recheck routing from the chosen directory.
+
+Separate worktrees alone do not justify `--isolated`. Use ordinary jobs for shared outputs, simulators or devices.
 
 ## Submit to a registered queue
 
