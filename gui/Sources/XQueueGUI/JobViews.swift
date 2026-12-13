@@ -101,6 +101,9 @@ struct JobSidebar: View {
                 .selectionDisabled()
             }
         }
+        // The inset list uses macOS's solid selection behind the small captions.
+        .listStyle(.inset)
+        .accessibilityLabel("Jobs")
         .focused($hasFocus)
         // Edit > Copy belongs to the focused list, never to either search field.
         .copyable(results.visibleSelection(model.selectedJobID).map { [$0] } ?? [])
@@ -111,14 +114,16 @@ struct JobSidebar: View {
         if !jobs.isEmpty {
             Section {
                 ForEach(jobs) { job in
-                    JobRow(model: model, job: job, sidebarHasFocus: hasFocus)
+                    JobRow(model: model, job: job)
                         .tag(job.id)
+                        .listRowSeparator(.hidden)
                         .accessibilityIdentifier("job-row-\(job.id)")
                 }
             } header: {
                 Text(title).font(.callout.weight(.semibold))
                     .foregroundStyle(Color(nsColor: .labelColor))
             }
+            .listSectionSeparator(.hidden)
         }
     }
 }
@@ -126,8 +131,6 @@ struct JobSidebar: View {
 struct JobRow: View {
     let model: QueueViewModel
     let job: Job
-    let sidebarHasFocus: Bool
-    @Environment(\.appearsActive) private var appearsActive
 
     var body: some View {
         let cancel = model.cancelAction(for: job)
@@ -135,20 +138,17 @@ struct JobRow: View {
             let fetchedAt = model.snapshot?.fetchedAt ?? context.date
             let now = model.connectionError == nil ? context.date : fetchedAt
             let timing = Display.sidebarTiming(for: job, fetchedAt: fetchedAt, now: now)
-            let selected = model.selectedJobID == job.id
-            let emphasized = selected && sidebarHasFocus && appearsActive
-            let foreground = emphasized ? selectedForeground : .primary
-            let metadata = selected ? foreground : .secondary
+            // Inherit the list's foreground as focus moves between the list and search.
+            let metadata: HierarchicalShapeStyle = model.selectedJobID == job.id ? .primary : .secondary
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(job.title.headline).bold().lineLimit(1).truncationMode(.middle)
-                        .foregroundStyle(foreground)
                     Spacer(minLength: 8)
                     Text(timing).font(.caption.monospacedDigit()).foregroundStyle(metadata)
                 }
                 HStack(spacing: 6) {
                     if job.phase != .queued && job.phase != .running {
-                        StateBadge(job: job, foreground: foreground, plain: emphasized)
+                        StateBadge(job: job)
                     }
                     Text(job.reference).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
                     if job.showsSequence, let number = job.sequenceLabel {
@@ -158,7 +158,7 @@ struct JobRow: View {
                         Text(note).font(.caption).lineLimit(1).truncationMode(.tail)
                     }
                 }.foregroundStyle(metadata)
-                BranchCommit(job: job, foreground: foreground, metadata: metadata)
+                BranchCommit(job: job, metadata: metadata)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Display.accessibilityLabel(for: job, timing: timing))
@@ -178,24 +178,6 @@ struct JobRow: View {
         .padding(.vertical, 2)
     }
 
-    private var selectedForeground: Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            var foreground = NSColor.alternateSelectedControlTextColor
-            appearance.performAsCurrentDrawingAppearance {
-                guard let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) else { return }
-                // The native sidebar highlights with the accent, rather than the text selection color.
-                func linear(_ component: CGFloat) -> CGFloat {
-                    component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
-                }
-                let luminance = 0.2126 * linear(accent.redComponent)
-                    + 0.7152 * linear(accent.greenComponent)
-                    + 0.0722 * linear(accent.blueComponent)
-                foreground = luminance > 0.179 ? .black : .white
-            }
-            return foreground
-        })
-    }
-
     private var rowNote: String? {
         if model.selectedJobID != job.id, let completion = job.completionNote { return completion }
         return job.title.detail
@@ -206,14 +188,13 @@ struct JobRow: View {
 /// the commit never does, so the pair stays recognizable in a narrow sidebar.
 struct BranchCommit: View {
     let job: Job
-    let foreground: Color
-    let metadata: Color
+    let metadata: HierarchicalShapeStyle
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
             Text(job.branchLabel).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(job.hasBranch ? foreground : metadata)
+                .foregroundStyle(job.hasBranch ? .primary : metadata)
             if let input = job.inputLabel { Text(input).fontWeight(.medium).fixedSize() }
             Text(job.shortCommit).font(.caption.monospaced()).fixedSize()
         }
@@ -244,15 +225,23 @@ struct CopyReferenceButton: View {
 
 struct StateBadge: View {
     let job: Job
-    var foreground: Color = .primary
-    var plain = false
+    @Environment(\.backgroundProminence) private var prominence
+
     var body: some View {
         let label = Display.label(for: job.state)
         Text(label.prefix(1).uppercased() + label.dropFirst())
-            .font(.caption.weight(.medium)).foregroundStyle(foreground)
+            .font(.caption.weight(.medium)).foregroundStyle(.primary)
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(tint.opacity(plain ? 0 : 0.2), in: RoundedRectangle(cornerRadius: 4))
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 4)
+                if prominence == .increased {
+                    shape.strokeBorder(.foreground.opacity(0.55))
+                } else {
+                    shape.fill(tint.opacity(0.2))
+                }
+            }
     }
+
     private var tint: Color {
         switch job.state {
         case .outcome(.succeeded): .green
