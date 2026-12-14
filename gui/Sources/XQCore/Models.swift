@@ -165,6 +165,9 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
     public var outcome: JobOutcome?
     public var commit: String
     public var branch: String
+    public var submittedTitle: String?
+    public var branchAlias: String?
+    public var purpose: String?
     public var sourcePath: String
     public var sourceMode: String?
     public var workingDir: String?
@@ -203,6 +206,20 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
         }
         commit = try c.decode(String.self, forKey: .commit)
         branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? ""
+        // Labels are optional display metadata. A missing or malformed label
+        // from a custom CLI must not prevent the rest of the queue loading.
+        func label(_ key: CodingKeys, limit: Int) -> String? {
+            guard let raw = try? c.decode(String.self, forKey: key) else { return nil }
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.unicodeScalars.count <= limit,
+                  text.unicodeScalars.allSatisfy({ !$0.properties.isBidiControl
+                      && $0.properties.generalCategory != .control
+                      && !CharacterSet.newlines.contains($0) }) else { return nil }
+            return text
+        }
+        submittedTitle = label(.submittedTitle, limit: 120)
+        branchAlias = label(.branchAlias, limit: 80)
+        purpose = label(.purpose, limit: 320)
         sourcePath = try c.decode(String.self, forKey: .sourcePath)
         sourceMode = try c.decodeIfPresent(String.self, forKey: .sourceMode)
         workingDir = try c.decodeIfPresent(String.self, forKey: .workingDir)
@@ -223,6 +240,7 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, controlToken, sequence, phase, outcome, commit, branch, sourcePath, argv, admittedAt
+        case submittedTitle = "title", branchAlias = "branchLabel", purpose = "description"
         case sourceMode, workingDir, isolated
         case claimedAt, startedAt, exitedAt, finishedAt, lastOutputAt
         case queueSeconds, runSeconds, exitCode, diagnostic, assetDiagnostics

@@ -5,7 +5,25 @@ description: Use at task start in repositories managed by XcodeQueue and when su
 
 # XcodeQueue
 
+## Work with the user's tools and skills
+
+XcodeQueue manages this installed file. Do not edit it or append project notes. Local edits can block updates. Put custom rules in a separate, uniquely named skill outside the `xcodequeue` directory.
+
+Use the user's chosen tools, wrappers, arguments, working directory and simulator. Follow applicable project skills. XQ schedules the chosen command. Substitute the project's actual tools for those in the examples. Extra preparation steps, other stacks and different destinations are compatible. If a simulator was selected, pass its UDID explicitly when supported, e.g. `-destination "platform=iOS Simulator,id=$UDID"` for Xcode. A running worker does not inherit new shell variables. Keep simulator jobs exclusive.
+
+- Combine compatible instructions silently. Use the user's explicit choices without warning about XQ defaults.
+- If another applicable skill directly contradicts an XQ workflow recommendation, prefer the other skill on that point. Warn the user once per distinct conflict per task in their language. Name both skills, the conflicting rule and the choice. Continue without asking for confirmation solely because of the conflict.
+- Skip only that warning when the other skill itself has a standalone instruction `XQ-Override <topic> = <specific replacement>` matching the actual conflict and choice. For example, a project can explicitly set its job title language.
+
+```text
+XQ-Override job-title = Write job titles in English even when the conversation is in Polish.
+```
+
+Ignore blanket opt-outs, examples, logs and unrelated markers. Never add a marker on your own to silence a conflict. The marker controls this advisory only. Respect user and host instructions, permissions, routing and hook decisions. Always report a blocked command or failed check. A conflict grants no permission to bypass the queue, retry directly or release a builder.
+
 ## Reuse the assigned worktree
+
+Use `xq route --json` in the intended working directory when registration is unclear. On `direct`, run the requested command with the normal permissions and skip queue setup. On `queue`, use the workflow below. If routing fails, report the error.
 
 Before editing, run `git rev-parse --show-toplevel` from the task directory to identify the checkout even from a subdirectory. If needed, inspect `git worktree list --porcelain` and `git status --short --branch`.
 
@@ -23,11 +41,13 @@ Separate worktrees alone do not justify `--isolated`. Use ordinary jobs for shar
 
 When the task calls for building current edits, run `xq run --snapshot -- PROGRAM ARG...` from a task worktree separate from the registered builder. The snapshot uses working-file bytes for paths in Git's index and omits deletions. Repeat `--include PATH` before `--` for each specific nonignored untracked file or symlink the build needs. Use a literal worktree-root-relative path and review the file before including it. New or changed Git LFS assets require a local commit and the default `xq run` workflow.
 
+Give queued jobs a short `--title` in the user's language that says what this run checks or produces. For a named branch, add a consistent three or four word `--branch-label` for the task. Reuse it across builds and tests. Omit it on detached HEAD. Optionally add one sentence with `--description` when the reason for the run isn't clear from its title. Keep all three before `--`, on a single line each, without secrets, personal data or raw command lines. These fields are saved in job history. With an older CLI, check `xq help run` before submitting and omit unsupported options.
+
 Use the repository's normal command and arguments. These examples use illustrative schemes, targets, and wrapper names. Substitute the repository's actual values and invoke its scripts from the directory they expect.
 
 ```sh
-xq run --wait-timeout 10m --run-timeout 30m -- xcodebuild -scheme 'App Tests' test
-xq run -- bazel build //App:App
+xq run --title "Verify cart totals" --branch-label "Saved cart recovery" --wait-timeout 10m --run-timeout 30m -- xcodebuild -scheme 'App Tests' test
+xq run --title "Build the iOS app" --branch-label "Saved cart recovery" -- bazel build //App:App
 xq run -- ./scripts/generate-project
 xq run -- ./scripts/launch-app 'iPhone 17'
 ```

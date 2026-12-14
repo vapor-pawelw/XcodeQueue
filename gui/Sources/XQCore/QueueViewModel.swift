@@ -185,6 +185,19 @@ public final class QueueViewModel {
     public var isPool: Bool { status?.builder.mode == .pool }
     public var activeJob: Job? { status?.activeJob }
 
+    /// A manual selection can arrive just after the two-second status poll.
+    /// Join any read following that selection before requesting the new tail.
+    public func loadOutputIfNeeded(for jobID: String) async {
+        let generation = refreshGeneration
+        guard jobID == selectedJobID, selectedJobOutput == .loading else { return }
+        await logRefreshTask?.value
+        guard !Task.isCancelled, generation == refreshGeneration, !needsFreshStatus,
+              jobID == selectedJobID, selectedJobOutput == .loading,
+              let client = try? settings.makeClient(runner: runnerFactory()) else { return }
+        beginLogRefresh(client: client, attempts: 1)
+        await logRefreshTask?.value
+    }
+
     /// A menu opened on another job must not expand the current selection.
     public func requestLogDepth(_ depth: LogDepth, for jobID: String) async {
         guard selectedJob?.id == jobID, connectionError == nil, !isRefreshing,

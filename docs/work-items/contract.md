@@ -44,7 +44,7 @@ working directory from the client event.
 | `xq help [COMMAND]` / `xq version` | Read command usage, examples or the installed version, including outside a worktree. |
 | `xq init [--use-main-worktree \| --builder-pool]` | Register a builder or a pool of dedicated builders for the current repository. |
 | `xq init --builder-pool [--if-unregistered \| --if-paused-single]` | Guard pool setup against a competing registration or resume. A conditional refusal requires a fresh review. |
-| `xq run [--isolated] [--snapshot [--include PATH]...] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...` | Save an argv array and pinned commit, return a numbered job reference after admission. The worker runs it from the equivalent directory within the selected builder. |
+| `xq run [--title TEXT] [--branch-label TEXT] [--description TEXT] [--isolated] [--snapshot [--include PATH]...] [--request-id ID] [--wait-timeout DURATION] [--run-timeout DURATION] -- PROGRAM ARG...` | Save an argv array and pinned commit, return a numbered job reference after admission. The worker runs it from the equivalent directory within the selected builder. |
 | `xq status [JOB \| --history-limit N] [--json]` | Return the queue or one job. A limit keeps every queued and active job and the N most recently admitted completed jobs. |
 | `xq logs JOB [--tail N] [--follow \| -f]` | Read a bounded tail, optionally streaming subsequent output through completion. Interrupting the reader leaves the job alone. A possible rotation gap produces a warning and exit 1. |
 | `xq wait JOB [--timeout DURATION]` | Return the terminal outcome. A client timeout exits 124 and leaves the job queued or running. |
@@ -89,6 +89,15 @@ working directory from the client event.
   `omitted_history` when they exclude completed jobs. The durable history
   stays intact. [Large asset reports](32-large-diagnostics.md) include a
   sample, a count and the local path to the complete report.
+- Optional `title`, `branch_label` and `description` strings describe an
+  admission for display. They are single-line UTF-8 with limits of 120,
+  80 and 320 Unicode code points respectively. They do not change the
+  branch, command, control identity or request-ID comparison. Replaying a
+  submission preserves the original metadata. Each private
+  `job-labels-N.json` covers 256 sequence numbers beside `state.json`.
+  The state lock serializes publication. Readers match the sequence, ID and
+  admission time and ignore missing or unreadable labels. An older worker
+  can continue using its existing state format.
 - Only `status JOB --json` can include `job.recheck_token`. This optional
   stale-action guard identifies the queue, admission, slot and exact block.
   XQ requires a recorded normal exit, no cancellation and complete launch
@@ -155,3 +164,7 @@ already queued commands, and unrelated repos pass. The hook acts before executio
 does not silently rewrite compound shell expressions. Document coverage by client
 and version. Installation does not grant tool permissions. The client chooses
 whether to load and trust its hooks.
+
+The [skill conflict convention](../../README.md#use-your-own-project-skills)
+is guidance for the agent. Hooks do not read external skills or use their
+markers to change routing.

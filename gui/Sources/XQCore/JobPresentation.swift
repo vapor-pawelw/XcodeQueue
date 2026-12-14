@@ -15,12 +15,25 @@ extension Job {
     /// human sequence adds information and is shown beside it.
     public var showsSequence: Bool { sequence > 0 && id != "job-\(sequence)" }
 
+    /// The program remains visible even when the submitter provided a title.
     public var title: JobTitle { JobTitle(argv: argv) }
 
     public var hasBranch: Bool { !branch.isEmpty }
 
-    /// Branch name, or a plain statement that the checkout had none.
-    public var branchLabel: String { hasBranch ? branch : "Detached HEAD" }
+    /// Always keep the authoritative ref separate from a friendly label.
+    public var gitBranch: String { hasBranch ? branch : "Detached HEAD" }
+    public var branchLabel: String { hasBranch ? (branchAlias ?? branch) : gitBranch }
+
+    /// The list and the detail share this hierarchy. In grouped history the
+    /// branch already labels the section, leaving more room for the command.
+    public func heading(inBranchGroup: Bool = false) -> JobTitle {
+        if inBranchGroup {
+            if let submittedTitle { return JobTitle(headline: submittedTitle, detail: title.headline) }
+            return title
+        }
+        if let submittedTitle { return JobTitle(headline: submittedTitle, detail: branchLabel) }
+        return JobTitle(headline: branchLabel, detail: title.headline)
+    }
 
     /// One line explaining a finished job's result beyond its outcome badge.
     public var completionNote: String? {
@@ -64,9 +77,14 @@ extension Display {
     public static func accessibilityLabel(for job: Job, timing: String) -> String {
         let number = job.showsSequence ? ", queue number \(job.sequence)" : ""
         let head = "\(job.reference)\(number), \(label(for: job.state))"
-        var parts = [head, job.title.headline]
-        if let detail = job.title.detail { parts.append(detail) }
+        let command = job.title
+        var parts = [head]
+        if let title = job.submittedTitle { parts.append(title) }
+        if job.branchLabel != job.gitBranch { parts.append(job.branchLabel) }
+        parts.append(command.headline)
+        if let detail = command.detail { parts.append(detail) }
         parts.append(job.hasBranch ? "branch \(job.branch)" : "detached HEAD")
+        if let purpose = job.purpose { parts.append(purpose) }
         if let input = job.inputLabel { parts.append(input) }
         parts.append("commit \(job.shortCommit)")
         if !timing.isEmpty { parts.append(timing) }

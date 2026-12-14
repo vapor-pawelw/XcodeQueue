@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"xcodequeue/internal/model"
@@ -101,6 +102,22 @@ func parse(args []string) (command, error) {
 		}
 		cmd.request.Argv = args[end+1:]
 		args = args[:end]
+		label := func(name string, dest *string) {
+			flags.Func(name, "", func(value string) error {
+				if *dest != "" || strings.TrimSpace(value) == "" {
+					return errors.New("expected one nonempty value")
+				}
+				*dest = value
+				if err := cmd.request.Labels.Validate(); err != nil {
+					return err
+				}
+				*dest = strings.TrimSpace(value)
+				return nil
+			})
+		}
+		label("title", &cmd.request.Labels.Title)
+		label("branch-label", &cmd.request.Labels.BranchLabel)
+		label("description", &cmd.request.Labels.Description)
 		flags.BoolVar(&cmd.request.Isolated, "isolated", false, "")
 		flags.StringVar(&cmd.request.RequestID, "request-id", "", "")
 		flags.DurationVar(&cmd.request.WaitTimeout, "wait-timeout", 0, "")

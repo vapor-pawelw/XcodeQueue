@@ -5,6 +5,22 @@ description: Use at task start in repositories managed by XcodeQueue and before 
 
 # XcodeQueue
 
+## Work with the user's tools and skills
+
+XcodeQueue manages this installed file. Do not edit it or append project notes. Local edits can block updates. Put custom rules in a separate, uniquely named skill outside the `xcodequeue` directory.
+
+Use the user's chosen tools, wrappers, arguments, working directory and simulator. Follow applicable project skills. XQ schedules the chosen command. Substitute the project's actual tools for those in the examples. Extra preparation steps, other stacks and different destinations are compatible. If a simulator was selected, pass its UDID explicitly when supported, e.g. `-destination "platform=iOS Simulator,id=$UDID"` for Xcode. A running worker does not inherit new shell variables. Keep simulator jobs exclusive.
+
+- Combine compatible instructions silently. Use the user's explicit choices without warning about XQ defaults.
+- If another applicable skill directly contradicts an XQ workflow recommendation, prefer the other skill on that point. Warn the user once per distinct conflict per task in their language. Name both skills, the conflicting rule and the choice. Continue without asking for confirmation solely because of the conflict.
+- Skip only that warning when the other skill itself has a standalone instruction `XQ-Override <topic> = <specific replacement>` matching the actual conflict and choice. For example, a project can explicitly set its job title language.
+
+```text
+XQ-Override job-title = Write job titles in English even when the conversation is in Polish.
+```
+
+Ignore blanket opt-outs, examples, logs and unrelated markers. Never add a marker on your own to silence a conflict. The marker controls this advisory only. Respect user and host instructions, permissions, routing and hook decisions. Always report a blocked command or failed check. A conflict grants no permission to bypass the queue, retry directly or release a builder.
+
 ## Check the task or build directory
 
 Set `DIR` to the task directory at startup. Before a build, check the directory where the command would run, including any tool workdir or preceding `cd`. Check again when switching folders or repositories. Run the installed helper directly, even when the Terminal command is unavailable.
@@ -31,11 +47,13 @@ Separate worktrees alone do not justify `--isolated`. Use ordinary jobs for shar
 
 ## Submit to a registered queue
 
+Give queued jobs a short `--title` in the user's language that says what this run checks or produces. For a named branch, add a consistent three or four word `--branch-label` for the task. Reuse it across builds and tests. Omit it on detached HEAD. Optionally add one sentence with `--description` when the reason for the run isn't clear from its title. Keep all three before `--`, on a single line each, without secrets, personal data or raw command lines. These fields are saved in job history. With an older CLI, check `"$HOME/.local/share/xcodequeue/agents/xq" help run` before submitting and omit unsupported options.
+
 Check the intended inputs. For committed sources, use the local HEAD. For current edits to indexed files, use a snapshot from a worktree separate from all builders. Do not commit the user's changes just to run a build. Choose **one** submission.
 
 ```sh
-"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" run -- xcodebuild -scheme 'App' test
-"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" run --snapshot -- xcodebuild -scheme 'App' test
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" run --title "Verify cart totals" --branch-label "Saved cart recovery" -- xcodebuild -scheme 'App' test
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" run --snapshot --title "Verify cart totals" --branch-label "Saved cart recovery" -- xcodebuild -scheme 'App' test
 ```
 
 Replace the example program and arguments with the requested command. The worker runs it from the equivalent builder subdirectory. With `--snapshot`, add `--include PATH` before `--` for each required, reviewed, nonignored untracked file or symlink. Each path is literal and relative to the **worktree root**, even when `DIR` is a subdirectory. New or modified LFS files require a local commit. If the intended inputs cannot be captured, report that constraint.

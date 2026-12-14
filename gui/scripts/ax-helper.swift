@@ -3,8 +3,9 @@
 // on it through the Accessibility API directly.
 //
 // usage: ax-helper PID IDENTIFIER ACTION
-//   ACTION: click | exists | enabled | value | set:TEXT | menu:ITEM | vscroll | vscroll:POSITION
+//   ACTION: click | exists | enabled | value | set:TEXT | select | menu:ITEM | vscroll | vscroll:POSITION
 //   ax-helper PID - size:WIDTH,HEIGHT        resizes the first window
+//   ax-helper PID - window-id                returns the largest on-screen window owned by PID
 // Prints ok, yes, notfound, nowindow, or the attribute value.
 import ApplicationServices
 import Foundation
@@ -29,6 +30,21 @@ func find(_ element: AXUIElement, where match: (AXUIElement) -> Bool, depth: Int
     return nil
 }
 
+if action == "window-id" {
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                              kCGNullWindowID) as? [[String: Any]] ?? []
+    let owned = windows.filter {
+        ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+    }
+    func area(_ window: [String: Any]) -> Double {
+        let frame = window[kCGWindowBounds as String] as? [String: Double]
+        return (frame?["Width"] ?? 0) * (frame?["Height"] ?? 0)
+    }
+    guard let largest = owned.max(by: { area($0) < area($1) }),
+          let id = largest[kCGWindowNumber as String] as? Int else { print("nowindow"); exit(0) }
+    print(id); exit(0)
+}
+
 let app = AXUIElementCreateApplication(pid)
 guard let window = (attribute(app, "AXWindows") as? [AXUIElement])?.first else { print("nowindow"); exit(0) }
 
@@ -50,6 +66,18 @@ func press(_ e: AXUIElement) -> Bool { AXUIElementPerformAction(e, "AXPress" as 
 switch action {
 case "exists": print("yes")
 case "click": print(press(element) ? "ok" : "error")
+case "select":
+    var row = element
+    for _ in 0..<8 {
+        if attribute(row, "AXRole") as? String == "AXRow" {
+            let result = AXUIElementSetAttributeValue(row, "AXSelected" as CFString, kCFBooleanTrue)
+            print(result == .success ? "ok" : "error"); exit(0)
+        }
+        guard let parent = attribute(row, "AXParent"),
+              CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+        row = parent as! AXUIElement
+    }
+    print("error")
 case "enabled": print((attribute(element, "AXEnabled") as? Bool) == false ? "false" : "true")
 case "value": print(attribute(element, "AXValue").map { "\($0)" } ?? "")
 default:

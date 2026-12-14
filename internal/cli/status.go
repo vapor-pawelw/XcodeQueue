@@ -10,11 +10,21 @@ import (
 	"time"
 
 	"xcodequeue/internal/model"
+	"xcodequeue/internal/ports"
 )
 
-func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, asJSON bool, historyLimit *int, now time.Time) error {
+func (q queue) writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, asJSON bool, historyLimit *int, now time.Time) error {
+	labels := func(j *model.Job) model.JobLabels { return j.Request.Labels }
+	if source, ok := q.store.(ports.JobLabelSource); ok {
+		labels = source.JobLabelReader()
+	}
+	project := func(j *model.Job) model.JobStatus {
+		entry := toJobStatus(*j, snapshot.Registration.Repository, now)
+		entry.JobLabels = labels(j)
+		return entry
+	}
 	if job != nil {
-		status := toJobStatus(*job, snapshot.Registration.Repository, now)
+		status := project(job)
 		if asJSON {
 			_, status.RecheckToken = snapshot.JobRecheck(*job)
 			return json.NewEncoder(out).Encode(model.SingleJobStatus{SchemaVersion: model.StatusSchemaVersion, Job: status})
@@ -22,7 +32,7 @@ func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, as
 		return writeJobWithBuilder(out, status, snapshot)
 	}
 
-	status := toQueueStatus(snapshot, historyLimit, now)
+	status := toQueueStatus(snapshot, historyLimit, project)
 	if asJSON {
 		return json.NewEncoder(out).Encode(status)
 	}
@@ -44,7 +54,7 @@ func writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *model.Job, as
 	return err
 }
 
-func toQueueStatus(snapshot model.QueueSnapshot, historyLimit *int, now time.Time) model.QueueStatus {
+func toQueueStatus(snapshot model.QueueSnapshot, historyLimit *int, project func(*model.Job) model.JobStatus) model.QueueStatus {
 	snapshot = withRecheckHints(snapshot, "")
 	// Completions can be interleaved with active and queued jobs. Count
 	// only terminal rows so we can skip the oldest before formatting them.
@@ -81,7 +91,7 @@ func toQueueStatus(snapshot model.QueueSnapshot, historyLimit *int, now time.Tim
 			skip--
 			continue
 		}
-		status.Jobs = append(status.Jobs, queueJobPreview(toJobStatus(snapshot.Jobs[i], snapshot.Registration.Repository, now)))
+		status.Jobs = append(status.Jobs, queueJobPreview(project(&snapshot.Jobs[i])))
 	}
 	return status
 }
@@ -286,7 +296,17 @@ func describeJob(out *strings.Builder, job model.JobStatus) {
 	if branch == "" {
 		branch = "detached HEAD"
 	}
-	fmt.Fprintf(out, "\n  Source: %s (%s)\n", jobPath(job.SourcePath), branch)
+	fmt.Fprintln(out)
+	if job.Title != "" {
+		fmt.Fprintf(out, "  Title: %s\n", job.Title)
+	}
+	if job.BranchLabel != "" {
+		fmt.Fprintf(out, "  Branch label: %s\n", job.BranchLabel)
+	}
+	if job.Description != "" {
+		fmt.Fprintf(out, "  Description: %s\n", job.Description)
+	}
+	fmt.Fprintf(out, "  Source: %s (%s)\n", jobPath(job.SourcePath), branch)
 	if job.WorkingDir != "" {
 		fmt.Fprintf(out, "  Working directory: %s\n", jobPath(job.WorkingDir))
 	}

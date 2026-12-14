@@ -6,20 +6,28 @@ struct JobSidebar: View {
     let model: QueueViewModel
     @State private var search = JobSearch()
     @State private var index = JobSearch.Index()
+    @AppStorage("XQGroupHistoryByBranch") private var groupHistory = false
     @FocusState private var hasFocus: Bool
 
     var body: some View {
         let results = search.results(active: model.runningJobs, queued: model.queuedJobs,
                                      history: model.historyJobs, index: index)
+        let branches = JobSearch.recentBranches(in: model.status?.jobs ?? [])
         ScrollViewReader { reader in
             VStack(spacing: 0) {
-                searchBar {
+                searchBar(branches) {
                     guard let id = results.firstMatchID else { return }
                     model.selectedJobID = id
                     hasFocus = true
                     reader.scrollTo(id)
                 }
+                if let ref = search.branch {
+                    branchFilter(ref, label: branches.first { $0.id == ref }?.label)
+                }
                 jobList(results)
+            }
+            .onChange(of: groupHistory) { _, _ in
+                if let id = results.visibleSelection(model.selectedJobID) { reader.scrollTo(id) }
             }
             .onChange(of: search) { _, _ in
                 if results.isFiltering {
@@ -52,7 +60,7 @@ struct JobSidebar: View {
         }
     }
 
-    private func searchBar(submit: @escaping () -> Void) -> some View {
+    private func searchBar(_ branches: [JobSearch.Branch], submit: @escaping () -> Void) -> some View {
         HStack(spacing: 8) {
             SearchField(label: "Search jobs", identifier: "job-search", text: $search.text) { _ in
                 submit()
@@ -60,7 +68,39 @@ struct JobSidebar: View {
                 search.text = ""
                 hasFocus = true
             }
-            .help("Search by job ID, title, command, branch or commit. Active jobs stay visible.")
+            .help("Search by title, description, branch name or label, command, commit or job ID. Active jobs stay visible.")
+            Menu {
+                Toggle("Group History by Branch", isOn: $groupHistory)
+                    .accessibilityIdentifier("job-group-history")
+                if !branches.isEmpty {
+                    Divider()
+                    Button("All Branches") { search.branch = nil }
+                        .disabled(search.branch == nil)
+                    Section("Recent Branches") {
+                        ForEach(branches) { item in
+                            Button {
+                                search.branch = item.id
+                            } label: {
+                                if search.branch == item.id {
+                                    Label(item.label, systemImage: "checkmark")
+                                } else {
+                                    Text(verbatim: item.label)
+                                }
+                            }
+                            .help(item.id)
+                        }
+                    }
+                }
+            } label: {
+                Label("Branches", systemImage: "arrow.triangle.branch")
+            }
+            .labelStyle(.iconOnly)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(groupHistory || search.branch != nil ? Color.accentColor : .secondary)
+            .help("Filter by branch or group history. Active jobs stay visible.")
+            .accessibilityIdentifier("job-branches")
             Toggle(isOn: $search.unsuccessfulOnly) {
                 Label("Unsuccessful jobs only", systemImage: search.unsuccessfulOnly
                       ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
@@ -78,6 +118,24 @@ struct JobSidebar: View {
         .padding(.bottom, 5)
     }
 
+    private func branchFilter(_ ref: String, label: String?) -> some View {
+        let branch = ref.isEmpty ? "Detached HEAD" : ref
+        return HStack(spacing: 5) {
+            Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
+            Text(verbatim: label ?? branch).lineLimit(1).truncationMode(.middle).help(branch)
+            Spacer(minLength: 0)
+            Button { search.branch = nil } label: {
+                Label("Clear branch filter", systemImage: "xmark.circle.fill")
+            }
+            .labelStyle(.iconOnly).buttonStyle(.borderless)
+            .accessibilityIdentifier("job-clear-branch")
+        }
+        .font(.callout)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+        .padding(.horizontal, 12).padding(.bottom, 4)
+    }
+
     private func jobList(_ results: JobSearch.Results) -> some View {
         List(selection: Binding(get: { results.visibleSelection(model.selectedJobID) }, set: { id in
             // Removing a filtered row can send a transient deselection.
@@ -86,7 +144,13 @@ struct JobSidebar: View {
         })) {
             section("Active", jobs: results.active)
             section("Queued (\(results.queued.count))", jobs: results.queued)
-            section(search.unsuccessfulOnly ? "Unsuccessful" : "History", jobs: results.history)
+            if groupHistory && search.branch == nil {
+                ForEach(results.historyByBranch) { group in
+                    section(group.label, jobs: group.jobs, groupedBranch: group.id)
+                }
+            } else {
+                section(search.unsuccessfulOnly ? "Unsuccessful" : "History", jobs: results.history)
+            }
             if results.isFiltering && results.firstMatchID == nil {
                 VStack(spacing: 6) {
                     Text(search.unsuccessfulOnly && search.text.isEmpty ? "No unsuccessful jobs" : "No matching jobs")
@@ -110,58 +174,50 @@ struct JobSidebar: View {
     }
 
     @ViewBuilder
-    private func section(_ title: String, jobs: [Job]) -> some View {
+    private func section(_ title: String, jobs: [Job], groupedBranch: String? = nil) -> some View {
         if !jobs.isEmpty {
             Section {
                 ForEach(jobs) { job in
-                    JobRow(model: model, job: job)
+                    JobRow(model: model, job: job, grouped: groupedBranch != nil, branch: $search.branch)
                         .tag(job.id)
                         .listRowSeparator(.hidden)
                         .accessibilityIdentifier("job-row-\(job.id)")
                 }
             } header: {
-                Text(title).font(.callout.weight(.semibold))
-                    .foregroundStyle(Color(nsColor: .labelColor))
+                HStack(spacing: 5) {
+                    if groupedBranch != nil {
+                        Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
+                    }
+                    Text(verbatim: title).lineLimit(1).truncationMode(.middle)
+                    if groupedBranch != nil {
+                        Text("(\(jobs.count))").monospacedDigit().fixedSize()
+                    }
+                }
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(Color(nsColor: .labelColor))
+                .help(groupedBranch.flatMap { $0.isEmpty ? nil : $0 } ?? title)
             }
             .listSectionSeparator(.hidden)
         }
     }
 }
 
-struct JobRow: View {
+private struct JobRow: View {
     let model: QueueViewModel
     let job: Job
+    let grouped: Bool
+    @Binding var branch: String?
 
     var body: some View {
         let cancel = model.cancelAction(for: job)
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let fetchedAt = model.snapshot?.fetchedAt ?? context.date
-            let now = model.connectionError == nil ? context.date : fetchedAt
-            let timing = Display.sidebarTiming(for: job, fetchedAt: fetchedAt, now: now)
-            // Inherit the list's foreground as focus moves between the list and search.
-            let metadata: HierarchicalShapeStyle = model.selectedJobID == job.id ? .primary : .secondary
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(job.title.headline).bold().lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 8)
-                    Text(timing).font(.caption.monospacedDigit()).foregroundStyle(metadata)
+        Group {
+            if job.isTerminal {
+                row(now: model.snapshot?.fetchedAt ?? .now)
+            } else {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    row(now: context.date)
                 }
-                HStack(spacing: 6) {
-                    if job.phase != .queued && job.phase != .running {
-                        StateBadge(job: job)
-                    }
-                    Text(job.reference).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-                    if job.showsSequence, let number = job.sequenceLabel {
-                        Text(number).font(.caption2)
-                    }
-                    if let note = rowNote {
-                        Text(note).font(.caption).lineLimit(1).truncationMode(.tail)
-                    }
-                }.foregroundStyle(metadata)
-                BranchCommit(job: job, metadata: metadata)
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(Display.accessibilityLabel(for: job, timing: timing))
         }
         .accessibilityAction(named: "Copy \(job.reference)") { Pasteboard.copy(job.reference) }
         .contextMenu {
@@ -169,37 +225,66 @@ struct JobRow: View {
             Button("Copy for Agent") { [repositoryPath = model.snapshot?.worktreePath] in
                 Pasteboard.copy(job.agentSummary(repositoryPath: repositoryPath))
             }
+            Divider()
+            if branch == job.branch {
+                Button("Show All Branches") { branch = nil }
+            } else {
+                Button(job.hasBranch ? "Filter by This Branch" : "Filter by Detached HEAD") {
+                    branch = job.branch
+                }
+            }
             if model.canCancel(job) {
                 Divider()
                 Button("Cancel Job…") { Task { await cancel() } }
                     .disabled(model.actionInFlight)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 
-    private var rowNote: String? {
-        if model.selectedJobID != job.id, let completion = job.completionNote { return completion }
-        return job.title.detail
-    }
-}
-
-/// Branch and short commit on one line. The branch truncates in the middle;
-/// the commit never does, so the pair stays recognizable in a narrow sidebar.
-struct BranchCommit: View {
-    let job: Job
-    let metadata: HierarchicalShapeStyle
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
-            Text(job.branchLabel).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(job.hasBranch ? .primary : metadata)
-            if let input = job.inputLabel { Text(input).fontWeight(.medium).fixedSize() }
-            Text(job.shortCommit).font(.caption.monospaced()).fixedSize()
+    private func row(now: Date) -> some View {
+        let fetched = model.snapshot?.fetchedAt ?? now
+        let timing = Display.sidebarTiming(for: job, fetchedAt: fetched, now: model.connectionError == nil ? now : fetched)
+        let heading = job.heading(inBranchGroup: grouped)
+        let showsBranch = !grouped && job.submittedTitle != nil
+        // Let AppKit choose the selected foreground in both appearances.
+        let metadata: HierarchicalShapeStyle = model.selectedJobID == job.id ? .primary : .secondary
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: heading.headline)
+                .fontWeight(.semibold).lineLimit(1)
+                .truncationMode(job.submittedTitle == nil ? .middle : .tail)
+                .help(!grouped && job.submittedTitle == nil ? job.gitBranch : heading.headline)
+            if let detail = heading.detail {
+                HStack(spacing: 4) {
+                    if showsBranch {
+                        Image(systemName: "arrow.triangle.branch").font(.caption).accessibilityHidden(true)
+                    }
+                    Text(verbatim: detail).lineLimit(1).truncationMode(.middle)
+                        .help(showsBranch ? job.gitBranch : detail)
+                }
+                .font(.callout).foregroundStyle(metadata)
+            }
+            HStack(spacing: 6) {
+                if job.phase != .queued && job.phase != .running {
+                    StateBadge(job: job).fixedSize()
+                }
+                Text(verbatim: job.reference).monospaced().lineLimit(1)
+                    .truncationMode(.middle).layoutPriority(1)
+                if job.showsSequence, let number = job.sequenceLabel {
+                    Text(number).font(.caption2)
+                }
+                if let input = job.inputLabel { Text(input).fontWeight(.medium) }
+                ViewThatFits(in: .horizontal) {
+                    Text(job.shortCommit).monospaced().fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                Spacer(minLength: 0)
+                Text(timing).monospacedDigit().fixedSize()
+            }
+            .font(.caption).foregroundStyle(metadata).lineLimit(1)
         }
-        .font(.caption)
-        .foregroundStyle(metadata)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Display.accessibilityLabel(for: job, timing: timing))
     }
 }
 
@@ -276,14 +361,23 @@ struct JobDetail: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("job-detail")
+        .task(id: job.id) {
+            // Let arrow-key repeats settle before launching another CLI.
+            guard output == .loading else { return }
+            try? await Task.sleep(for: .milliseconds(90))
+            if !Task.isCancelled { await model.loadOutputIfNeeded(for: job.id) }
+        }
     }
 
     private func summary(now: Date) -> some View {
+        let heading = job.heading()
         let title = job.title
+        let command = [title.headline, title.detail].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title.headline).font(.title3.bold())
-                    .lineLimit(2).truncationMode(.middle).help(title.headline)
+                Text(verbatim: heading.headline).font(.title3.bold())
+                    .lineLimit(2).truncationMode(job.submittedTitle == nil ? .middle : .tail)
+                    .help(job.submittedTitle ?? job.gitBranch)
                     .textSelection(.enabled)
                 Spacer(minLength: 0)
                 if model.canCancel(job) {
@@ -293,9 +387,18 @@ struct JobDetail: View {
                         .accessibilityIdentifier("cancel-job")
                 }
             }
-            if let detail = title.detail {
-                Text(detail).font(.callout).foregroundStyle(.secondary)
-                    .lineLimit(1).help(detail)
+            HStack(spacing: 5) {
+                if job.submittedTitle != nil {
+                    Image(systemName: "arrow.triangle.branch").font(.caption).accessibilityHidden(true)
+                    Text(verbatim: job.branchLabel).truncationMode(.middle).help(job.gitBranch)
+                    Text("·")
+                }
+                Text(verbatim: command).truncationMode(.middle).help(command)
+            }
+            .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            if let purpose = job.purpose {
+                Text(verbatim: purpose).lineLimit(2).help(purpose).textSelection(.enabled)
+                    .accessibilityIdentifier("job-purpose")
             }
             HStack(spacing: 7) {
                 StateBadge(job: job)
@@ -358,9 +461,10 @@ private struct JobDetails: View {
                         field("Isolated", isolation).help("Whether the submitter marked the job as safe to run in parallel.")
                     }
                     field("Command", Display.commandLine(job.argv), monospaced: true)
-                    field("Branch", job.branchLabel)
+                    field("Branch", job.gitBranch)
                     field("Commit", job.commit, monospaced: true)
                     field("Worktree", job.sourcePath)
+                    if let purpose = job.purpose { field("Description", purpose) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 6)

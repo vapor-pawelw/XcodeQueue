@@ -37,6 +37,93 @@ import Testing
         #expect(detached.queued == [queued])
     }
 
+    @Test func searchIndexesAliasesTitlesAndPurposeAlongsideTheRealBranch() async {
+        var labeled = finished(101, .succeeded)
+        labeled.branch = "feature/APP-824-offline-tickets-search"
+        labeled.branchAlias = "Bilety bez połączenia"
+        labeled.submittedTitle = "Wyszukaj bilet"
+        labeled.purpose = "Sprawdź widok po ponownym uruchomieniu."
+        let index = await JobSearch.Index().updating(with: [labeled])
+        for text in ["bilety połączenia", "WYSZUKAJ", "APP-824", "bilet sprawdź offline"] {
+            #expect(JobSearch(text: text).results(active: [], queued: [], history: [labeled], index: index).firstMatchID == labeled.id)
+        }
+        labeled.branchAlias = "Stored tickets"
+        let updated = await index.updating(with: [labeled])
+        #expect(JobSearch(text: "Stored").results(active: [], queued: [], history: [labeled], index: updated).firstMatchID == labeled.id)
+        #expect(JobSearch(text: "Bilety").results(active: [], queued: [], history: [labeled], index: updated).firstMatchID == nil)
+    }
+
+    @Test func groupingUsesTheRealBranchAndLeavesBothTimelineAndDispatchOrderAlone() {
+        var a = finished(9, .succeeded)
+        a.branch = "main"
+        var b = finished(8, .failed)
+        b.branch = "fix/route"
+        b.branchAlias = "Offline route search"
+        var c = finished(7, .succeeded)
+        c.branch = "main"
+        var d = finished(6, .cancelled)
+        d.branch = ""
+        var e = finished(5, .failed)
+        e.branch = b.branch
+        e.branchAlias = "Older alias"
+        var waiting = queued
+        waiting.id = "job-11"
+        waiting.branch = "fix/route"
+        let timeline = [a, b, c, d, e]
+        let result = JobSearch().results(active: [active], queued: [queued, waiting], history: timeline)
+        let groups = result.historyByBranch
+        #expect(groups.map(\.label) == ["main", "Offline route search", "Detached HEAD"])
+        #expect(groups.map(\.jobs) == [[a, c], [b, e], [d]])
+        #expect(result.history == timeline && result.queued == [queued, waiting] && result.active == [active])
+        #expect(result.visibleSelection(e.id) == e.id)
+
+        let exact = JobSearch(branch: "fix/route").results(active: [active], queued: [queued, waiting], history: timeline)
+        #expect(exact.history == [b, e] && exact.active == [active] && exact.queued == [waiting])
+        #expect(exact.firstMatchID == waiting.id && exact.visibleSelection(a.id) == nil)
+        let detached = JobSearch(branch: "").results(active: [], queued: [], history: timeline)
+        #expect(detached.history == [d])
+        let unsuccessful = JobSearch(unsuccessfulOnly: true, branch: "main")
+        #expect(unsuccessful.results(active: [], queued: [], history: timeline).history.isEmpty)
+    }
+
+    @Test func identicalLabelsNeverMergeOrConfuseDifferentRefs() {
+        var a = finished(4, .succeeded)
+        a.branch = "fix/map"
+        a.branchAlias = "Map search results"
+        var b = finished(3, .failed)
+        b.branch = "fix/map-2"
+        b.branchAlias = a.branchAlias
+        var previous = finished(2, .succeeded)
+        previous.branch = b.branch
+        let timeline = [a, b, previous]
+        let results = JobSearch().results(active: [], queued: [], history: timeline)
+        #expect(results.historyByBranch.map(\.label) == [a.branch, b.branch])
+        #expect(JobSearch(branch: a.branch).results(active: [], queued: [], history: timeline).history == [a])
+        let recentlyUsed = JobSearch.recentBranches(in: timeline.reversed())
+        #expect(recentlyUsed.map(\.label) == [a.branch, b.branch])
+        #expect(JobSearch.recentBranches(in: timeline.reversed(), limit: 1).map(\.id) == [a.branch])
+    }
+
+    @Test func theBranchMenuAndGroupUseTheLatestProvidedLabel() {
+        var first = finished(1, .succeeded)
+        first.branch = "feature/route-planning"
+        first.branchAlias = "First name"
+        var second = finished(2, .succeeded)
+        second.branch = first.branch
+        second.branchAlias = "Saved route planning"
+        var recent = finished(3, .succeeded)
+        recent.branch = first.branch
+        let rows = [first, second, recent]
+        #expect(JobSearch.recentBranches(in: rows).first?.label == second.branchAlias)
+        #expect(JobSearch().results(active: [], queued: [], history: rows.reversed())
+            .historyByBranch.first?.label == second.branchAlias)
+        var main = finished(4, .succeeded)
+        main.branch = "main"
+        second.branchAlias = "main"
+        #expect(JobSearch.recentBranches(in: [first, second, main]).map(\.label) == ["main", first.branch])
+        #expect(JobSearch.recentBranches(in: rows, limit: 0).isEmpty)
+    }
+
     @Test func fullReferencesAreExactAndLegacyNumbersNeverBecomeIDs() {
         let first = finished(1, .failed)
         var legacy = finished(7, .failed)

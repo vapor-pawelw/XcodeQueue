@@ -133,6 +133,51 @@ func TestInstallConfigConflictsPreserveOriginal(t *testing.T) {
 	}
 }
 
+func TestSkillOverridesBelongInAnIndependentSkill(t *testing.T) {
+	const managed = ".agents/skills/xcodequeue/SKILL.md"
+	const custom = ".agents/skills/atlas-build/SKILL.md"
+	const rule = "XQ-Override job-title = Use the issue key and scheme.\n"
+	var shared string
+	for _, scope := range []string{"account", "worktree"} {
+		i, root, exe := accountFixture(t)
+		install := func() (Report, error) {
+			if scope == "account" {
+				return i.InstallGlobal(root, "codex", exe)
+			}
+			return i.Install(root, "codex")
+		}
+		writeFixture(t, root, custom, rule)
+		for range 2 {
+			if r, err := install(); err != nil || len(r.Conflicts) != 0 {
+				t.Fatalf("%s install: %+v, %v", scope, r, err)
+			}
+		}
+		skill := readFixture(t, root, managed)
+		_, section, found := strings.Cut(skill, "## Work with the user's tools and skills\n")
+		guide, _, _ := strings.Cut(section, "\n## ")
+		if !found || (shared != "" && guide != shared) {
+			t.Fatalf("%s has missing or inconsistent guidance about other skills", scope)
+		}
+		shared = guide
+		for _, want := range []string{"Do not edit", "separate", "prefer the other skill", "once per distinct conflict", "XQ-Override", "only", "UDID"} {
+			if !strings.Contains(guide, want) {
+				t.Errorf("%s missing guidance for %q", scope, want)
+			}
+		}
+		// If a local rule did land in the managed file, preserve both
+		// copies and explain where the rule belongs on the next update.
+		writeFixture(t, root, managed, skill+rule)
+		r, err := install()
+		if err != nil || len(r.Conflicts) == 0 || r.Conflicts[0].Path != managed ||
+			!strings.Contains(r.Conflicts[0].Resolution, "separate skill") {
+			t.Fatalf("%s expected skill conflict with recovery advice: %+v, %v", scope, r, err)
+		}
+		if readFixture(t, root, custom) != rule || readFixture(t, root, managed) != skill+rule {
+			t.Fatalf("%s overwrote local instructions", scope)
+		}
+	}
+}
+
 func TestInstallPreservesCustomAssetAndSkipsRegistration(t *testing.T) {
 	installer, root := fixtureInstaller(t), t.TempDir()
 	const hook = ".claude/hooks/xcodequeue-pre-command.sh"

@@ -92,6 +92,7 @@ struct ContentView: View {
     private func configuredQueue(_ snapshot: QueueSnapshot, diagnostic: QueueDiagnostic?) -> some View {
         NavigationSplitView {
             JobSidebar(model: model)
+                .id(snapshot.worktreePath)
                 .navigationSplitViewColumnWidth(min: 280, ideal: 320)
         } detail: {
             VStack(spacing: 0) {

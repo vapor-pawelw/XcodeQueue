@@ -36,6 +36,7 @@ type SourceMode string
 const SourceSnapshot SourceMode = "snapshot"
 
 type JobRequest struct {
+	Labels      JobLabels  // Optional display metadata, stored separately at admission.
 	RequestID   string     // Optional caller idempotency key.
 	Isolated    bool       // Caller attests that the complete command can overlap safely.
 	SourceMode  SourceMode // Empty for ordinary HEAD submissions.

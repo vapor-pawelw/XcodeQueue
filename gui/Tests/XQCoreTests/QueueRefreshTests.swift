@@ -54,6 +54,24 @@ private actor DelayedReadRunner: CommandRunning {
 
 @MainActor
 @Suite struct QueueRefreshTests {
+    @Test func openingAJobLoadsItsTailWithoutAnotherStatusPoll() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        try cli.setStatus("active")
+        try cli.write("first", as: "logs.txt")
+        let model = cli.viewModel()
+        await model.poll()
+        #expect(model.selectedJobID == "job-1")
+
+        model.selectedJobID = "job-2"
+        try cli.write("new selection", as: "logs.txt")
+        let before = cli.calls().count
+        await model.loadOutputIfNeeded(for: "job-1")
+        await model.loadOutputIfNeeded(for: "job-2")
+        await model.loadOutputIfNeeded(for: "job-2")
+        #expect(model.logText == "new selection")
+        #expect(Array(cli.calls().dropFirst(before)) == [["logs", "job-2", "--tail", "200"]])
+    }
+
     @Test func pollingReadsThroughCompletionAndOnlyCachesSuccessfulFinalOutput() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         func logCalls() -> Int { cli.calls().filter { $0.first == "logs" }.count }

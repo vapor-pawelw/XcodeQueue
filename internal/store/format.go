@@ -65,6 +65,10 @@ type state struct {
 	loadedNextSequence uint64
 }
 
+func (st *state) admitting() bool {
+	return st.loadedNextSequence != 0 && st.nextSequence != st.loadedNextSequence
+}
+
 type stateDoc struct {
 	Format           string          `json:"format"`
 	Version          int             `json:"version"`
@@ -226,8 +230,7 @@ func encodeState(st *state) ([]byte, error) {
 		}
 		doc.Jobs = append(doc.Jobs, jobToDoc(&s.Jobs[i]))
 	}
-	admitting := st.loadedNextSequence != 0 && st.nextSequence != st.loadedNextSequence
-	return marshalState(doc, admitting)
+	return marshalState(doc, st.admitting())
 }
 
 const (

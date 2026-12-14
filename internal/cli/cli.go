@@ -159,7 +159,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		}
 		return c.submit(ctx, q, snapshot, loc, cmd, stdout, stderr)
 	case "status":
-		return writeStatus(stdout, snapshot, job, cmd.json, cmd.historyLimit, c.now())
+		return q.writeStatus(stdout, snapshot, job, cmd.json, cmd.historyLimit, c.now())
 	case "logs":
 		if cmd.follow {
 			return c.followLogs(ctx, q, job, cmd.tail, stdout, stderr)

@@ -197,6 +197,7 @@ func TestInstallerAndHooks(t *testing.T) {
 		{"build in main worktree", "xcodebuild build", f.repo, true},
 		{"read-only command", "git status", f.task, false},
 		{"queued command", "xq run -- xcodebuild -scheme 'Demo App' test", f.task, false},
+		{"named job", "xq run --title 'Check cart' --branch-label 'Saved cart recovery' --description 'Verify after reconnect.' -- xcodebuild test", f.task, false},
 		{"queued snapshot", "xq run --snapshot --include 'app/Local Fixture.json' -- xcodebuild test", f.task, false},
 		{"unrelated repository", build, f.other, false},
 	}

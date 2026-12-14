@@ -139,6 +139,7 @@ type SingleJobStatus struct {
 // JobStatus always has exactly one of Phase and Outcome. The CLI emits UTC
 // timestamps and elapsed times in seconds, with a fractional part when useful.
 type JobStatus struct {
+	JobLabels
 	ID               string            `json:"id"`
 	ControlToken     string            `json:"control_token,omitempty"`
 	RecheckToken     string            `json:"recheck_token,omitempty"`

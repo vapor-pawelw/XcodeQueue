@@ -10,7 +10,7 @@ dedicated checkout on your Mac.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/queue-dark.png">
-  <img src="docs/images/queue-light.png" alt="XcodeQueue running the Atlas macOS tests with xcodebuild while a Bazel test and a Swift release build wait in the same queue." width="1056">
+  <img src="docs/images/queue-light.png" alt="Test saved routes offline is running on the Offline route planning branch. The sidebar lists two waiting builds and the latest results." width="1056">
 </picture>
 
 - **Keep your build commands.** Xcode projects work with `xcodebuild` alone.
@@ -19,7 +19,8 @@ dedicated checkout on your Mac.
 - **Test changes before you commit.** [Capture a snapshot](#build-current-worktree-edits)
   of your edits, then keep working. Later edits won't change the queued build.
 - **Share the queue with your agents.** Claude Code, Codex CLI and OpenCode
-  can submit from any linked worktree. See the commit and output for each job.
+  can submit from any linked worktree. See [what each run was for](#name-a-job)
+  and find earlier attempts on the same branch.
 - **Close Terminal and come back later.** A background worker runs the queue
   even when the app is closed. Follow a live log or [jump to a failed test](#find-a-failed-test).
 - **Choose when to run in parallel.** Jobs run one at a time by default.
@@ -105,6 +106,32 @@ the command in the equivalent directory in the builder and restores the
 checkout afterward. Staged, unstaged and untracked changes stay out of the
 build unless you [request a snapshot](#build-current-worktree-edits).
 
+### Name a job
+
+When several agents run the same command, give each run a title, a readable
+branch label or a short explanation. All three are optional. Put them before `--`.
+
+```sh
+xq run --title "Test saved routes offline" \
+  --branch-label "Offline route planning" \
+  --description "Check that saved trips still open after the network drops." \
+  -- xcodebuild -scheme Atlas -destination 'platform=macOS' test
+```
+
+The app shows the title first and the branch underneath. Without a title,
+the branch comes first. Use the same three or four words for the branch
+across related runs. The label only affects display. **Job Details** keeps
+the Git name, commit and complete command.
+
+Existing queues need no migration. Update the app and the CLI used to
+submit jobs. If you use an agent, [update its integration](#install-agent-integrations)
+and restart the client so it picks up the new instructions.
+
+Use one line per field, up to 120 characters for the title, 80 for the
+branch label and 320 for the description. Keep sensitive data out of them.
+They appear in local history, `xq status` and `xq wait`. Reusing a request
+ID for the same work keeps the original labels.
+
 ### Build current worktree edits
 
 Use `--snapshot` to test your saved changes without committing or changing
@@ -143,10 +170,28 @@ An ignored list in your editing worktree stays there even with `--snapshot`.
 Separate jobs may run on different builders. Empty placeholder lists can
 hide missing dependencies.
 
+### Follow a branch
+
+History starts in reverse submission order. Open **Branches** beside the
+search field to filter by a recent branch, or right-click any job and
+choose **Filter by This Branch**. This keeps the timeline intact.
+
+To review one task at a time, turn on **Group History by Branch** in
+the same menu. The branch with the most recent completed submission
+comes first, with its newest jobs at the top. Grouping uses the Git name,
+even when two agents picked the same label. Active builds stay visible
+and waiting jobs keep their queue order.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/branches-dark.png">
+  <img src="docs/images/branches-light.png" alt="History grouped by Git branch. Offline route planning shows four runs, with the latest distance fix selected." width="1056">
+</picture>
+
 ### Find a failed test
 
-Search the sidebar by branch, command, commit or job reference. Use the
-filter to show unsuccessful jobs while keeping active builds in view.
+Search the sidebar by title, description, branch name or label, command,
+commit or job reference. Use the filter to show unsuccessful jobs while
+keeping active builds in view.
 Select a failure and press **⌘F** to search its output. **⌘G** jumps to
 the next match.
 
@@ -214,6 +259,43 @@ branch in a separate linked worktree. Create one only if the task still
 needs its own checkout. Both worktrees share the queue and account
 integration, so there is no need to repeat setup. Builds still run one
 at a time unless they meet the [parallel build requirements](#run-parallel-builds).
+
+### Use your own project skills
+
+Keep project rules in a separate skill with its own name, such as
+`atlas-build`. Leave the installed `xcodequeue/SKILL.md` unchanged so
+the installer can update it. If you already customized it, back up your
+copy and move the project-specific instructions to the other skill before
+reinstalling.
+
+The XQ skill asks agents to use your tools, wrappers, arguments and
+simulator. Compatible instructions need no warning. If two skills give
+incompatible workflow advice, the agent should follow the other skill on
+that point and explain the choice once per task. To acknowledge an
+intentional difference, put a line like this in **the other skill**.
+
+```text
+XQ-Override job-title = Write job titles in English even when the conversation is in Polish.
+```
+
+This is an instruction for the agent. Only the matching advisory is
+suppressed. Hook decisions, permissions, routing and build errors are
+unaffected. XQ does not parse the other skill's contents.
+
+For example, a project can use a simulator prepared with
+[SimSlim](https://github.com/MobAI-App/simslim#usage) without an override.
+Have the project skill choose the device, verify the required services
+and pass the UDID in the command. The submitting shell expands `$UDID`
+before XQ stores the arguments. A running worker does not inherit new
+shell variables.
+
+```sh
+xq run -- xcodebuild test -scheme Atlas \
+  -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO
+```
+
+Use ordinary queue jobs for simulator tests. Disabling parallel testing
+here keeps Xcode from dispatching the suite to separate testing clones.
 
 ### Which project gets the build?
 
@@ -675,7 +757,9 @@ Use `go test ./...` for just the Go suite.
 Set `XQ_TEST_BAZEL` to an absolute path to a local macOS Bazel binary to
 include the [persistent server tests](docs/validation/target-mac.md#persistent-bazel-servers).
 
-The [GUI guide](gui/README.md) covers native window tests.
+The [GUI guide](gui/README.md) covers native window tests and
+[regenerating these screenshots](gui/README.md#refresh-the-readme-screenshots)
+with the Atlas sample queue.
 [Try parallel Xcode builds](docs/validation/parallel-xcode.md) in a disposable
 project to verify snapshots, Git LFS and both dedicated builder configurations.
 The [macOS test results](docs/validation/desktop-and-pool.md) include timings,

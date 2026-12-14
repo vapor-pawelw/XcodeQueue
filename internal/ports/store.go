@@ -22,6 +22,12 @@ var (
 	ErrStateUpgradeBusy  = errors.New("queue state still contains an active lease, a builder block, or maintenance")
 )
 
+// JobLabelSource supplies a lookup scoped to one status or wait report.
+// Scheduling and recovery never depend on display metadata.
+type JobLabelSource interface {
+	JobLabelReader() func(*model.Job) model.JobLabels
+}
+
 // Store is owned by internal/store (XQ-03). Each instance is bound to one
 // repository's state directory. Each mutating call is one short transaction.
 // Invalid state returns ErrInvalidState and must prevent mutations, including

@@ -178,6 +178,9 @@ func validateRegistration(r model.Registration) error {
 }
 
 func validateRequest(r model.JobRequest) error {
+	if err := r.Labels.Validate(); err != nil {
+		return err
+	}
 	switch r.SourceMode {
 	case "", model.SourceSnapshot:
 	default:

@@ -92,6 +92,13 @@ func inspectDestination(root *os.Root, name string, report *Report) (destination
 	return existing, err == nil, err
 }
 
+func (r *Report) contentConflict(name, reason, resolution string) {
+	if strings.HasSuffix(name, "/skills/xcodequeue/SKILL.md") {
+		resolution = "Back up the edited XcodeQueue skill and keep custom rules in a separate skill outside the xcodequeue directory. " + resolution
+	}
+	r.conflict(name, reason, resolution)
+}
+
 func installFile(root *os.Root, name string, file filePlan, report *Report, user *account) error {
 	existing, ready, err := inspectDestination(root, name, report)
 	if !ready {
@@ -108,7 +115,7 @@ func installFile(root *os.Root, name string, file filePlan, report *Report, user
 		return recordWrite(root, name, existing, file.content, mode, report)
 	}
 	if !bytes.Equal(existing.content, file.content) {
-		report.conflict(name, "existing file has different content",
+		report.contentConflict(name, "existing file has different content",
 			fmt.Sprintf("Move %s to a backup path, then rerun xq install to install the supplied asset.", name))
 		return nil
 	}

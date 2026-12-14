@@ -94,6 +94,31 @@ private struct RealQueue {
     }
 
     @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
+    func namedJobKeepsItsBranchAndPurposeFromSubmissionThroughHistory() async throws {
+        let queue = try RealQueue(xq: realXQ!); defer { queue.cleanUp() }
+        try queue.xq("init")
+        try queue.xq("pause")
+        let ref = try queue.xq("run", "--title", "Przelicz rabaty", "--branch-label", "Odzyskiwanie koszyka offline",
+                               "--description", "Sprawdź kwotę po połączeniu.", "--", "/bin/echo", "complete")
+        let model = QueueViewModel(settings: GUISettings(cliPath: queue.wrapper.path, repositoryPath: queue.repo.path))
+        await model.refresh()
+        let job = try #require(model.queuedJobs.first)
+        #expect(job.heading() == JobTitle(headline: "Przelicz rabaty", detail: "Odzyskiwanie koszyka offline"))
+        #expect(job.gitBranch == "feature/refs")
+        #expect(job.purpose == "Sprawdź kwotę po połączeniu.")
+        model.selectedJobID = ref
+        try queue.xq("resume")
+        try queue.xq("wait", ref, "--timeout", "30s")
+        await model.refresh()
+        #expect(model.logText?.trimmingCharacters(in: .newlines) == "complete")
+        #expect(model.selectedJob?.heading() == job.heading())
+        let results = JobSearch(text: "kwotę", branch: "feature/refs").results(
+            active: model.runningJobs, queued: model.queuedJobs, history: model.historyJobs)
+        #expect(results.firstMatchID == ref)
+        #expect(results.historyByBranch.first?.label == job.branchLabel)
+    }
+
+    @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
     func redirectedCommandRefusesTheOtherQueuesJobOne() async throws {
         let a = try RealQueue(xq: realXQ!); defer { a.cleanUp() }
         let b = try RealQueue(xq: realXQ!); defer { b.cleanUp() }

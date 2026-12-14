@@ -191,6 +191,33 @@ func (s *Store) writeState(st *state) error {
 	}
 	s.removeStaleTemps()
 
+	if err := s.replaceFile(s.StatePath(), data, func() error {
+		if s.hooks.beforeReplace != nil {
+			if err := s.hooks.beforeReplace(); err != nil {
+				return err
+			}
+		}
+		if st.admitting() {
+			if len(st.snap.Jobs) == 0 || st.snap.Jobs[len(st.snap.Jobs)-1].Sequence != st.nextSequence-1 {
+				return errors.New("missing admitted job")
+			}
+			if err := s.saveJobLabels(&st.snap.Jobs[len(st.snap.Jobs)-1]); err != nil {
+				return fmt.Errorf("save job labels: %w. Check the label file or submit without display options", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("replace queue state: %w", err)
+	}
+	if err := s.syncDir(); err != nil {
+		return fmt.Errorf("%w: sync state directory %s: %v", ports.ErrCommitUncertain, s.dir, err)
+	}
+	return nil
+}
+
+// replaceFile stages a private file in the queue directory. The caller
+// syncs the directory once after publishing all files for the transaction.
+func (s *Store) replaceFile(path string, data []byte, beforeReplace func() error) error {
 	tmp, err := os.CreateTemp(s.dir, tempPattern) // Mode 0600.
 	if err != nil {
 		return fmt.Errorf("create temporary queue state: %w", err)
@@ -214,19 +241,15 @@ func (s *Store) writeState(st *state) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temporary queue state: %w", err)
 	}
-	if s.hooks.beforeReplace != nil {
-		if err := s.hooks.beforeReplace(); err != nil {
-			return fmt.Errorf("replace queue state: %w", err)
+	if beforeReplace != nil {
+		if err := beforeReplace(); err != nil {
+			return err
 		}
 	}
-	if err := os.Rename(tmpPath, s.StatePath()); err != nil {
-		return fmt.Errorf("replace queue state: %w", err)
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
 	}
 	committed = true
-
-	if err := s.syncDir(); err != nil {
-		return fmt.Errorf("%w: sync state directory %s: %v", ports.ErrCommitUncertain, s.dir, err)
-	}
 	return nil
 }
 

@@ -11,7 +11,9 @@ CLI and opens the active job if you have no selection.
 | --- | --- |
 | Open a repository | **File → Open Repository…** (⌘O) or **File → Open Recent** |
 | Return to setup | **More → Set Up Queue and Agents…** |
-| Find a job | Type a job reference, command, branch or commit in the sidebar. Return opens the first match. |
+| Find a job | Search by title, description, branch name or label, command, commit or job reference. Return opens the first match. |
+| Follow a branch | Open **Branches** beside Search jobs, or right-click a row and choose **Filter by This Branch**. |
+| Group completed jobs | Choose **Branches → Group History by Branch**. Turn it off to restore the timeline. |
 | Isolate failures | Use the filter beside the search field. Active jobs stay visible. |
 | Find text in output | ⌘F opens Find. Use Return or ⌘G for the next match and add Shift for the previous one. |
 | Find compiler messages | Choose **Find Errors** or **Find Warnings** under the magnifying glass in Find. |
@@ -71,6 +73,24 @@ confirming Cancel Job runs `xq cancel` and ends the job as `cancelled`.
 ```sh
 scripts/smoke-cancel.sh    # XQ_BIN / GUI_BIN override the built binaries
 ```
+
+### Refresh the README screenshots
+
+From the repository root, build the release app and capture the five
+sample views in both macOS appearances.
+
+```sh
+gui/scripts/build-app.sh release
+gui/scripts/capture-readme.py
+```
+
+Use a Mac with full Xcode, Python 3.9 or later and a graphical session.
+The terminal needs Accessibility and Screen Recording access. The script
+runs a copy of the app with a disposable home and example Atlas queue
+data. It uses window-only captures, and leaves setup unconfirmed. Review
+the PNGs under `gui/build/readme` before copying them into `docs/images`.
+Check the selected row, the first Find match and the setup path in both
+appearances. Update the alt text if the sample changes.
 
 ## Which xq the app runs
 
@@ -285,11 +305,21 @@ also verifies the real home folder was not touched.
 
 ## Job titles, references and history
 
-- Each job is titled from its argv, for example `xcodebuild test Team App`
-  (configuration and simulator name on a second line), `bazel test //app:tests`
-  or `ci.sh --lane ios`. Launch wrappers such as `env` and `xcrun` are skipped.
-- The active job opens when there is no selection. Selecting another job keeps
-  that job open across refreshes and phase changes while it remains in the queue.
+- With [job labels](../README.md#name-a-job), the first line is the submitted
+  title and the second is the branch. Without a title the branch leads,
+  followed by a compact command such as `xcodebuild test Team App` or
+  `bazel test //app:tests`. If you supply `--branch-label`, the full Git name
+  remains searchable and available in **Job Details**. Detached jobs show
+  **Detached HEAD**. The optional description appears above the log.
+- History is newest first by admission. **Branches** lists up to eight recent
+  branches. A branch filter keeps all active builders visible. Grouping
+  affects only history and is remembered across launches. Sections use the
+  actual branch as their key, with the most recent group first. Duplicate
+  labels fall back to Git names. In a group, the branch appears once in
+  the header and the rows can show the command alongside the job title.
+- The active job opens when there is no selection. Selecting a job requests its
+  log without waiting for the next poll. It stays open across refreshes and
+  phase changes while it remains in the queue.
 - The public `job-N` reference is shown on every row and in the detail. Its
   copy button, the row's context menu and Command-C on a selected row put that
   text on the clipboard so it can be sent to the agent that submitted the job
@@ -303,11 +333,10 @@ also verifies the real home folder was not touched.
   branch, commit and source path. When present, it also shows the working
   directory, snapshot input and isolation flag. **Copy for Agent** includes
   the job reference and source context, omitting raw arguments, logs,
-  diagnostics and request IDs. Review the local paths before sharing it.
+  diagnostics, request IDs and user-supplied labels. Review the local paths before sharing it.
   Copying sends nothing outside your Mac.
-- Branch and short commit are on one line (`Detached HEAD` when there is no
-  branch). Completed jobs stay under History with their outcome, exit code,
-  diagnostics and captured output.
+- The sidebar shows the short commit when space permits. Completed jobs
+  keep their outcome, exit code, diagnostics and captured output.
 
 ## Behavior notes
 

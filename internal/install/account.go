@@ -183,7 +183,7 @@ func (u *account) installAsset(root *os.Root, name string, existing destination,
 			return nil
 		}
 		if u.receipt.Files[name] != digest(existing.content) {
-			report.conflict(name, "existing file has custom content", "Review the file and move it aside if appropriate, then rerun xq install --global.")
+			report.contentConflict(name, "existing file has custom content", "Review the file and move it aside if appropriate, then rerun xq install --global.")
 			return nil
 		}
 	}

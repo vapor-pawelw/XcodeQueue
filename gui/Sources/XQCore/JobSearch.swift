@@ -4,10 +4,14 @@ import Foundation
 public struct JobSearch: Equatable, Sendable {
     public var text: String
     public var unsuccessfulOnly: Bool
+    /// Exact Git name, including an empty string for detached checkouts.
+    /// nil means all branches. Never filter or group by an agent's alias.
+    public var branch: String?
 
-    public init(text: String = "", unsuccessfulOnly: Bool = false) {
+    public init(text: String = "", unsuccessfulOnly: Bool = false, branch: String? = nil) {
         self.text = text
         self.unsuccessfulOnly = unsuccessfulOnly
+        self.branch = branch
     }
 
     public struct Results: Sendable {
@@ -17,10 +21,64 @@ public struct JobSearch: Equatable, Sendable {
         public let isFiltering: Bool
         public let firstMatchID: String?
 
+        /// Preserve newest-first order both between groups and within each
+        /// group. This projection never visits the active or waiting jobs.
+        public var historyByBranch: [HistoryGroup] {
+            let jobs = Dictionary(grouping: history, by: \.branch)
+            return branches(newestFirst: history).map { branch in
+                HistoryGroup(id: branch.id, label: branch.label, jobs: jobs[branch.id] ?? [])
+            }
+        }
+
         /// A hidden selection stays open in the detail, but isn't a copy target in the list.
         public func visibleSelection(_ id: String?) -> String? {
             guard isFiltering, let id else { return id }
             return [active, queued, history].contains { $0.contains { $0.id == id } } ? id : nil
+        }
+    }
+
+    public struct HistoryGroup: Identifiable, Sendable {
+        public let id: String
+        public let label: String
+        public let jobs: [Job]
+    }
+
+    public struct Branch: Identifiable, Sendable {
+        public let id: String
+        public let label: String
+    }
+
+    /// The branch menu reflects the entire queue, independent of filters.
+    /// The row menu can still select any older branch directly.
+    public static func recentBranches(in jobs: [Job], limit: Int = 8) -> [Branch] {
+        branches(newestFirst: jobs.reversed(), limit: limit)
+    }
+
+    /// The newest supplied label survives a later title-free submission.
+    /// Keep a distinct Git name for every ambiguous or conflicting alias.
+    private static func branches(newestFirst: some Sequence<Job>, limit: Int = .max) -> [Branch] {
+        guard limit > 0 else { return [] }
+        var names: [String] = []
+        var seen = Set<String>()
+        var aliases: [String: String] = [:]
+        for job in newestFirst {
+            let ref = job.branch
+            if !seen.contains(ref) {
+                guard names.count < limit else { continue }
+                seen.insert(ref)
+                names.append(ref)
+            }
+            if !ref.isEmpty, let label = job.branchAlias, aliases[ref] == nil {
+                aliases[ref] = label
+                if aliases.count == limit { break }
+            }
+        }
+        let counts = Dictionary(aliases.values.map { ($0, 1) }, uniquingKeysWith: +)
+        return names.map { ref in
+            if let alias = aliases[ref], counts[alias] == 1, !seen.contains(alias), alias != "Detached HEAD" {
+                return Branch(id: ref, label: alias)
+            }
+            return Branch(id: ref, label: ref.isEmpty ? "Detached HEAD" : ref)
         }
     }
 
@@ -29,18 +87,23 @@ public struct JobSearch: Equatable, Sendable {
     public struct Index: Sendable {
         private struct Key: Hashable, Sendable {
             let id, branch, commit: String
+            let submittedTitle, branchAlias, purpose: String?
             let argv: [String]
 
             init(_ job: Job) {
                 id = job.reference
-                branch = job.branchLabel
+                branch = job.gitBranch
+                submittedTitle = job.submittedTitle
+                branchAlias = job.branchAlias
+                purpose = job.purpose
                 commit = job.commit
                 argv = job.argv
             }
 
             var searchableText: String {
                 let title = JobTitle(argv: argv)
-                return normalize(([id, branch, commit, title.headline, title.detail ?? ""] + argv).joined(separator: "\n"))
+                let labels = [submittedTitle, branchAlias, purpose, title.detail].compactMap { $0 }
+                return normalize(([id, branch, commit, title.headline] + labels + argv).joined(separator: "\n"))
             }
         }
 
@@ -66,8 +129,9 @@ public struct JobSearch: Equatable, Sendable {
 
     public func results(active: [Job], queued: [Job], history: [Job], index: Index = Index()) -> Results {
         let terms = text.split(whereSeparator: \.isWhitespace).map(Term.init)
-        let filtering = unsuccessfulOnly || !terms.isEmpty
+        let filtering = unsuccessfulOnly || branch != nil || !terms.isEmpty
         func matches(_ job: Job) -> Bool {
+            if let branch, job.branch != branch { return false }
             if unsuccessfulOnly {
                 switch job.outcome {
                 case .failed, .timedOut, .cancelled: break

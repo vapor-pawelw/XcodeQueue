@@ -114,6 +114,52 @@ import Testing
         #expect(detached.branchLabel == "Detached HEAD" && !detached.hasBranch)
     }
 
+    @Test func agentLabelsLeadWithoutReplacingGitOrCommandData() throws {
+        let labeled = try job {
+            $0["title"] = "Przetestuj pusty koszyk"
+            $0["branch_label"] = "Odzyskiwanie koszyka offline"
+            $0["description"] = "Sprawdź widok po ponownym połączeniu."
+        }
+        #expect(labeled.heading() == JobTitle(headline: "Przetestuj pusty koszyk", detail: "Odzyskiwanie koszyka offline"))
+        #expect(labeled.gitBranch == "feature/queue")
+        #expect(labeled.purpose == "Sprawdź widok po ponownym połączeniu.")
+        #expect(labeled.heading(inBranchGroup: true).detail == labeled.title.headline)
+        let spoken = Display.accessibilityLabel(for: labeled, timing: "10s")
+        for field in [labeled.submittedTitle, labeled.branchAlias, labeled.purpose, labeled.gitBranch, labeled.title.headline] {
+            let value = try #require(field)
+            #expect(spoken.contains(value))
+            #expect(!labeled.agentSummary(repositoryPath: nil).contains(value))
+        }
+    }
+
+    @Test func branchLeadsWhenThereIsNoTitleAndDetachedJobsKeepTheirIdentity() throws {
+        let legacy = try job()
+        #expect(legacy.heading() == JobTitle(headline: legacy.branch, detail: legacy.title.headline))
+        #expect(legacy.heading(inBranchGroup: true) == legacy.title)
+        let aliasOnly = try job { $0["branch_label"] = "Offline route search" }
+        #expect(aliasOnly.heading().headline == "Offline route search")
+        let titleOnly = try job { $0["title"] = "Test route lookup" }
+        #expect(titleOnly.heading() == JobTitle(headline: "Test route lookup", detail: titleOnly.branch))
+        let detached = try job { $0["branch"] = ""; $0["branch_label"] = "Not a branch" }
+        #expect(detached.heading().headline == "Detached HEAD")
+    }
+
+    @Test func invalidOptionalLabelsDoNotHideTheQueue() throws {
+        let malformed = try job {
+            $0["title"] = ["unexpected", "array"]
+            $0["branch_label"] = "One\nTwo"
+            $0["description"] = String(repeating: "x", count: 321)
+        }
+        #expect(malformed.submittedTitle == nil && malformed.branchAlias == nil && malformed.purpose == nil)
+        #expect(malformed.heading().headline == malformed.branch)
+        let invisible = try job {
+            $0["title"] = "     "
+            $0["branch_label"] = "\u{202e}name"
+            $0["description"] = "\u{2028}"
+        }
+        #expect(invisible.submittedTitle == nil && invisible.branchAlias == nil && invisible.purpose == nil)
+    }
+
     @Test func agentSummaryKeepsOpaqueReferencesAndMakesNoClaimsForMissingMarkers() throws {
         let legacy = try job { $0["id"] = "job-Old7x"; $0["sequence"] = 42 }
         #expect(legacy.sourceMode == nil && legacy.workingDir == nil && legacy.isolated == nil)

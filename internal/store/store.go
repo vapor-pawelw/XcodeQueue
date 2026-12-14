@@ -790,6 +790,8 @@ func unavailableBuilder(slots []model.BuilderSlot) string {
 }
 
 func sameRequest(a, b model.JobRequest) bool {
+	// A retry may phrase the title differently. Never start a second job
+	// or replace the labels attached to the original admission.
 	return a.SourceMode == b.SourceMode && a.Source == b.Source && a.Isolated == b.Isolated &&
 		a.WaitTimeout == b.WaitTimeout &&
 		a.RunTimeout == b.RunTimeout && reflect.DeepEqual(a.Argv, b.Argv)
