@@ -23,6 +23,8 @@ func processSession(int) (int, error)          { return 0, errUnsupported }
 
 func fileBirth(info os.FileInfo) time.Time { return info.ModTime() }
 
+func waitForHelperExits(context.Context, []procInfo) error { return errUnsupported }
+
 func (*Supervisor) checkBazel(context.Context, clientCompletion) error {
 	return errUnsupported
 }

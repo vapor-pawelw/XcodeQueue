@@ -546,8 +546,8 @@ activation may leave an admitted job waiting. Keep its reference, inspect
 ### A job finished but the builder stayed blocked
 
 The exit code describes the command. XQ also checks whether anything is
-still using the checkout. It gives short-lived helpers a brief chance to
-exit. Use the updated `xq` for both status and verification.
+still using the checkout. Use the updated `xq` for both status and
+verification.
 
 1. Run `xq doctor` from the affected repository. Use the job reference it
    reports, such as `job-12`. Process IDs are separate.
@@ -559,7 +559,14 @@ exit. Use the updated `xq` for both status and verification.
    A job that hit its queue deadline stays `timed_out`. A timeout on
    `xq wait` alone stops only that client from waiting.
 
-#### Xcode helpers after a failed build
+#### Xcode helpers after a build
+
+After a normal command exit, XQ can wait up to 10 seconds for detached
+helpers such as `ibtoold` to finish. macOS reports when each process exits,
+even for Apple tools that hide their environment. The worker checks for new
+processes before restoring the checkout. With no helpers this adds no wait.
+An unresolved process or an expired wait keeps the builder blocked.
+This works with or without Bazel and preserves the command's exit code.
 
 An older worker can report `escaped_processes` when `ibtoold` outlives
 `xcodebuild`. Let the helpers exit naturally. For a helper-only failure,
@@ -608,15 +615,12 @@ for that launch. This works when a warm JVM still carries an earlier
 job's marker. A client record tells XQ which check to run. The server
 must still pass the command-lock check.
 
-After a normal command exit, extra processes outside the
-command group can take longer to finish. When XQ recognizes the original
-server, it holds the slot for up to 10 seconds for those helpers to exit
-on their own. It then verifies the same server and checks for new
-processes before restoring the checkout. Jobs with no extra helpers skip
-this wait. A timeout keeps the slot blocked. If a failed build needs
-server verification, XQ captures the output base before waiting. That
-lets a later recheck find a custom cache even if the JVM exited during
-the wait.
+When both the server and [Xcode helpers](#xcode-helpers-after-a-build)
+remain, XQ identifies the original servers before waiting and verifies
+the same servers again before asking for the command lock. If a failed
+build needs server verification, XQ captures the output base before
+waiting. That lets a later recheck find a custom cache even if the JVM
+exited during the wait.
 
 Older versions could report `tool_activity_unverified` after a successful
 test if XQ stopped a helper that outlived the test command. The updated

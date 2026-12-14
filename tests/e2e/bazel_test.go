@@ -96,11 +96,11 @@ func installBazelWorkspace(f *fixture, script string) {
 
 func TestBazelIdleServer(t *testing.T) {
 	executable := localBazel(t)
-	for _, mode := range []string{"direct", "steve", "recheck", "draining", "draining-relay", "no-idle-tasks", "expired", "failed", "cancelled", "upgrade", "replacement", "retired", "retired-wrapper"} {
+	for _, mode := range []string{"direct", "steve", "recheck", "draining", "draining-apple", "draining-relay", "no-idle-tasks", "expired", "failed", "cancelled", "upgrade", "replacement", "retired", "retired-wrapper"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)
 			current := f.xq
-			draining := mode == "draining" || mode == "draining-relay"
+			draining := strings.HasPrefix(mode, "draining")
 			retired := mode == "retired" || mode == "retired-wrapper"
 			upgrade := mode == "upgrade" || mode == "replacement" || retired
 			bazel := executable
@@ -127,9 +127,10 @@ else
 fi
 case "$mode" in
     recheck|expired) "$helper" "escape=$gate" ;;
-    draining|draining-relay)
+    draining|draining-relay|draining-apple)
         last=escape
         if [ "$mode" = draining-relay ]; then last=relay; fi
+        if [ "$mode" = draining-apple ]; then last=apple-pipe; fi
         "$helper" "escape=$gate-one" "$last=$gate-two"
         "$helper" "onsignal=$gate.stopped" "touch=$gate.pid" "sleep=30s" &
         "$helper" "await=$gate.pid" "await=$gate-one.pid" "await=$gate-two.pid"
@@ -195,6 +196,10 @@ echo 'generated workspace'
 			if mode == "draining-relay" {
 				successor = f.releasePath("extra-two.next")
 			}
+			var lastHelper *os.File
+			if mode == "draining-apple" {
+				lastHelper = f.holdAppleHelper(release + "-two")
+			}
 			if mode != "direct" {
 				argv = append([]string{"./steve", "focus", fixtureBinary, release, mode}, argv...)
 			}
@@ -210,7 +215,7 @@ echo 'generated workspace'
 				f.ok(f.task, "cancel", id)
 			}
 			if draining {
-				f.checkDrainingHelpers(id, release, commit, pidFile)
+				f.checkDrainingHelpers(id, release, commit, pidFile, lastHelper)
 			}
 			job, result := f.waitDone(id)
 			server := pidFrom(t, pidFile)
@@ -756,10 +761,13 @@ if [ -n "$gate" ]; then exec "$helper" "await=$gate"; fi
 // The wrapper exited successfully. One group member needed a signal,
 // and two additional job processes are finishing outside that group.
 // Neither their disappearance nor an idle JVM alone authorizes restoration.
-func (f *fixture) checkDrainingHelpers(id, release, commit, pidFile string) {
+func (f *fixture) checkDrainingHelpers(id, release, commit, pidFile string, pipe *os.File) {
 	t := f.t
 	t.Helper()
-	one, two := f.releasePath("extra-one"), f.releasePath("extra-two")
+	one, two := f.releasePath("extra-one"), release+"-two"
+	if pipe == nil {
+		two = f.releasePath("extra-two")
+	}
 	f.awaitFile(release + ".stopped")
 	server := pidFrom(t, pidFile)
 	first, last := pidFrom(t, one+".pid"), pidFrom(t, two+".pid")
@@ -777,7 +785,11 @@ func (f *fixture) checkDrainingHelpers(id, release, commit, pidFile string) {
 	if !alive(last) || !alive(server) || f.job(id).Outcome != "" || f.jobRef(id) != commit || f.checkoutState(f.builder).Head != commit {
 		t.Fatal("builder released, blocked, or signalled a survivor while the second helper was still active")
 	}
-	f.release(two)
+	if pipe == nil {
+		f.release(two)
+	} else if err := pipe.Close(); err != nil {
+		t.Fatal(err)
+	}
 	f.eventually("second helper exited", func() (bool, string) {
 		return !alive(last), "second helper still active"
 	})

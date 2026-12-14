@@ -108,10 +108,13 @@
 //
 // # Completed clients
 //
-// After a normal client exit, including a nonzero exit, a detached helper
-// gets a 250 ms grace period if no daemon tool was observed and no signal
-// was needed. Its PID and start time must show it has exited, and a fresh
-// scan must find no remaining activity. The original exit code is preserved.
+// After a normal client exit, including a nonzero exit, the worker can
+// wait up to ten seconds in total for detached helpers to finish. It binds
+// macOS NOTE_EXIT watches to the original PID and start time, including
+// for Apple tools with an opaque environment. It never signals these
+// helpers. A fresh group and job scan must then find no remaining activity
+// beyond any servers still requiring verification. The original exit code
+// is preserved.
 //
 // The default macOS supervisor can distinguish an idle Bazel JVM from a
 // build after client completion. It verifies the workspace, embedded JVM,
@@ -121,10 +124,9 @@
 // while the job still holds the checkout. A fresh scan must confirm the same
 // processes and server records. An earlier server may retain its first job's
 // marker, so the probe also checks JVMs and clients in the builder.
-// If an original server and other marked helpers remain after a normal
-// exit, the supervising worker can wait up to ten seconds
-// for the helpers to exit. It must verify their identities are gone and recheck
-// the same server set before making the command-lock request.
+// If an original server and other helpers remain after a normal exit, the
+// supervisor pins the server set before waiting for those helpers. It must
+// verify the same set again before making the command-lock request.
 // Any unidentified survivor prevents clearance. After group cleanup the
 // built-in check requires at least one verified idle server. All observed
 // servers must predate the leader's exit. A failed command must

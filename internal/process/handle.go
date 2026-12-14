@@ -273,16 +273,19 @@ wait:
 	// interrupted. It does mean we need a positive tool verdict even when
 	// no marked process remains, e.g. a warm JVM started by an earlier job.
 	needsToolCheck := stoppedLive || signaled || signalledMembers
-	if len(unknown) == 0 && !stoppedLive && !signaled && reason == "" && diag == nil &&
+	if !stoppedLive && !signaled && reason == "" && diag == nil &&
 		h.evidenceErr == nil && leader != nil && result.ExitCode != nil {
 		spec := h.spec
 		spec.ClientExit = &ports.ClientExit{At: exitedAt, Code: *result.ExitCode, RequireIdleServer: signalledMembers}
+		completion := clientCompletion{spec: spec, leader: leader, tools: tools, scan: scan, onExit: true, note: h.log.note}
 		server, probe := h.s.completionProbe(tools)
 		switch {
-		case !signalledMembers && len(escaped) != 0 && len(tools) == 0 && helpersExited(spec, since, leader, escaped):
-			h.log.note("verified helper exit after client exit %d", *result.ExitCode)
-			escaped = nil
-		case probe != nil && (!signalledMembers || model.MayCheckDaemonExit(spec.ClientExit.Code)):
+		case !signalledMembers && len(tools) == 0 && len(escaped)+len(unknown) != 0 && h.s.canWaitForOpaque(unknown):
+			if completion.helpersExited(since) {
+				h.log.note("verified helper exit after client exit %d", *result.ExitCode)
+				escaped, unknown = nil, nil
+			}
+		case probe != nil && ((!signalledMembers && len(unknown) == 0) || model.MayCheckDaemonExit(spec.ClientExit.Code)):
 			// A warm server still carries the job marker from its first
 			// invocation, even if the new client used it for this build.
 			needsToolCheck = false // Use the built-in verdict for this case.
@@ -292,9 +295,8 @@ wait:
 			if spec.ClientExit.NeedsServerProof() {
 				h.captureBazelLocation()
 			}
-			completion := clientCompletion{spec: spec, leader: leader, tools: tools, scan: scan, onExit: true, note: h.log.note}
 			if err := probe(context.Background(), completion); err == nil {
-				escaped = nil
+				escaped, unknown = nil, nil
 			} else {
 				h.log.note("%s completion check: %v", server, err)
 				if spec.ClientExit.NeedsServerProof() {

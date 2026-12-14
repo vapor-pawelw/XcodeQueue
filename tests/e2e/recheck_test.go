@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"xcodequeue/internal/model"
 )
@@ -20,6 +22,56 @@ func TestSuccessfulClientHelperDrain(t *testing.T) {
 	if job.Outcome != "succeeded" || job.Diagnostic != nil || job.RecheckToken != "" ||
 		alive(pidFrom(t, f.path("helper.pid"))) || f.checkoutState(f.builder) != before {
 		t.Fatalf("short-lived helper should exit before verified restoration: %s", result)
+	}
+	f.waitRefReleased(id)
+}
+
+func (f *fixture) holdAppleHelper(pipe string) *os.File {
+	f.t.Helper()
+	if err := syscall.Mkfifo(pipe, 0600); err != nil {
+		f.t.Fatal(err)
+	}
+	writer, err := os.OpenFile(pipe, os.O_RDWR, 0)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { writer.Close() })
+	return writer
+}
+
+// Neither the elapsed grace period nor the disappearance of just one child
+// is sufficient. /bin/cat has a redacted environment on macOS.
+func TestDetachedHelpersHoldCheckoutUntilBothExit(t *testing.T) {
+	f := newFixture(t)
+	f.initQueue(f.repo)
+	before := f.checkoutState(f.builder)
+	rev := f.commit(f.task, "app/VERSION", "only in task\n", "task")
+	first, pipe := f.releasePath("first"), f.path("input")
+	writer := f.holdAppleHelper(pipe)
+	parent := f.path("leader")
+	id, _ := f.submit(f.task, nil, fixtureArgv("touch="+parent, "escape="+first, "await="+first+".pid",
+		"apple-pipe="+pipe, "exit=65"))
+	f.eventually("client exit", func() (bool, string) {
+		return exists(pipe+".pid") && !alive(pidFrom(t, parent)), "client still running"
+	})
+	firstPID, lastPID := pidFrom(t, first+".pid"), pidFrom(t, pipe+".pid")
+	f.ok(f.task, "pause")
+	// Hold both well beyond the old fixed 250 ms delay.
+	time.Sleep(500 * time.Millisecond)
+	f.release(first)
+	f.eventually("marked helper exit", func() (bool, string) { return !alive(firstPID), "still running" })
+	if !alive(lastPID) || f.job(id).Outcome != "" || f.recheckStatus().ReadyToEdit ||
+		f.checkoutState(f.builder).Head != rev || f.jobRef(id) != rev {
+		t.Fatal("job finalized or checkout released with a live Apple helper")
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	job, result := f.waitDone(id)
+	if job.Outcome != "failed" || job.ExitCode == nil || *job.ExitCode != 65 ||
+		job.Diagnostic != nil || alive(lastPID) || f.checkoutState(f.builder) != before ||
+		!f.recheckStatus().ReadyToEdit {
+		t.Fatalf("helper exit should release the checkout and preserve the exit code: %s", result)
 	}
 	f.waitRefReleased(id)
 }

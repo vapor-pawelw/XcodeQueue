@@ -16,6 +16,7 @@
 //	slot-output=TEXT  write TEXT to the same artifact name in each slot
 //	onsignal=PATH     on SIGINT or SIGTERM, create PATH and exit 130
 //	escape=PATH       start a detached child that waits for PATH
+//	apple-pipe=FIFO   detach an Apple binary until the writer closes FIFO
 //	relay=PATH        like escape, then leave a new child waiting for PATH.next
 //	drain=PATH        start a detached child that exits shortly after launch
 //	await=PATH        wait until PATH exists (at most two minutes, then exit 97)
@@ -116,6 +117,20 @@ func main() {
 				writeAtomic(path, []byte(strconv.Itoa(os.Getpid())))
 				os.Exit(130)
 			}(value)
+		case "apple-pipe":
+			input, err := os.Open(value)
+			if err != nil {
+				fail("open helper input: %v", err)
+			}
+			child := exec.Command("/bin/cat")
+			child.Stdin = input
+			child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err := child.Start(); err != nil {
+				fail("apple-pipe: %v", err)
+			}
+			input.Close()
+			writeAtomic(value+".pid", []byte(strconv.Itoa(child.Process.Pid)))
+			child.Process.Release()
 		case "escape", "drain", "relay":
 			// A short-lived helper outside the command's session. It inherits
 			// XQ_JOB_ID and exits on its own or at a file gate.

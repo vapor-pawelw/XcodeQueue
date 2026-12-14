@@ -297,12 +297,14 @@ above check correctness without imposing a performance threshold.
   group and surviving job processes. After a natural exit it allows up
   to 250 ms for the remaining group members to exit before sending signals.
   The elapsed time alone never clears a slot.
-- On a normal exit with extra marked processes **outside** the
-  session, the worker first identifies the original Bazel servers. It
-  waits up to 10 seconds in total for the extra helpers to exit naturally.
-  It sends them no signals. It checks each original PID and start time,
-  repeats the group and marker scans, and requires the same servers and
-  records before contacting Bazel. A new survivor, an unverifiable
+- On a normal exit with extra helpers **outside** the session, the worker
+  subscribes to their macOS `NOTE_EXIT` events. It checks kernel start
+  times on both sides of registration, including for platform tools with
+  a redacted environment. The whole set has up to 10 seconds to exit
+  naturally. The worker sends them no signals. It repeats the group and
+  job scans before restoring. Where Bazel is involved, it first identifies
+  the original servers and requires the same servers and records after
+  the wait before contacting Bazel. A new survivor, an unverifiable
   process, or an expired wait keeps the checkout blocked. This additional
   wait never applies to interrupted jobs or manual recovery.
 - The supervisor checks the macOS session and process identity, the

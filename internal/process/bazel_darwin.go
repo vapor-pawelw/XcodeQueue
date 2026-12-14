@@ -38,8 +38,7 @@ func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
 // just observed. Losing that set must never select batch or retired mode.
 func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expected map[procInfo]bazelrpc.Server) error {
 	spec, leader, scan := c.spec, c.leader, c.scan
-	if spec.ClientExit == nil || leader == nil || leader.PID <= 1 || leader.GroupID != leader.PID ||
-		len(scan.unknown) != 0 {
+	if spec.ClientExit == nil || leader == nil || leader.PID <= 1 || leader.GroupID != leader.PID {
 		return checkCompletion
 	}
 	exited := startTimeOf(spec.ClientExit.At)
@@ -49,7 +48,15 @@ func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expect
 	}
 	code := spec.ClientExit.Code
 	canProbe := model.MayCheckDaemonExit(code)
-	hasHelpers := false
+	hasHelpers := len(scan.unknown) != 0
+	if hasHelpers && (!c.onExit || !canProbe || !s.canWaitForOpaque(scan.unknown)) {
+		return checkCompletion
+	}
+	for _, p := range scan.unknown {
+		if exited.before(p.Start) || p.Start.before(since) {
+			return checkSurvivorTime
+		}
+	}
 	for _, p := range scan.marked {
 		if exited.before(p.Start) || p.Start.before(since) {
 			return checkSurvivorTime
@@ -166,12 +173,9 @@ func recordedBazelClient(tools []string) bool {
 	return slices.Contains(tools, "bazel") || slices.Contains(tools, "bazelisk")
 }
 
-// Keep the slot occupied for at most this long while extra processes exit
-// naturally. The timeout is a refusal, never evidence of completion.
-const bazelHelperGrace = 10 * time.Second
-
 func (s *Supervisor) awaitBazelHelpers(ctx context.Context, c clientCompletion, since startTime) (scanResult, map[procInfo]bazelrpc.Server, error) {
-	var jvms, helpers []procInfo
+	var jvms []procInfo
+	helpers := slices.Clone(c.scan.unknown)
 	for _, p := range c.scan.marked {
 		if p.Comm == "java" {
 			jvms = append(jvms, p)
@@ -181,7 +185,7 @@ func (s *Supervisor) awaitBazelHelpers(ctx context.Context, c clientCompletion, 
 			helpers = append(helpers, p)
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, bazelHelperGrace)
+	ctx, cancel := context.WithTimeout(ctx, detachedHelperLimit)
 	defer cancel()
 	// Pin the entire set of live server identities and records, including
 	// warm JVMs without this job's marker. Do not query their command locks
@@ -204,46 +208,27 @@ func (s *Supervisor) awaitBazelHelpers(ctx context.Context, c clientCompletion, 
 		if len(helpers) == 1 {
 			noun = "process"
 		}
-		c.note("waiting for %d additional job %s to exit before verifying Bazel (up to %s)", len(helpers), noun, bazelHelperGrace)
+		c.note("waiting for %d additional job %s to exit before verifying Bazel (up to %s)", len(helpers), noun, detachedHelperLimit)
 	}
 	if err := waitForBazelHelpers(ctx, helpers); err != nil {
 		return scanResult{}, nil, err
 	}
-	again, err := scanJob(c.spec, since, c.leader)
-	if err != nil || len(again.unknown) != 0 || !slices.Equal(jvms, again.marked) {
+	again, ok := c.afterHelpers(ctx, since, jvms)
+	if !ok {
 		return scanResult{}, nil, checkProcessesChanged
-	}
-	if members, err := liveMembers(c.leader); err != nil || len(members) != 0 {
-		return scanResult{}, nil, checkProcessesChanged
-	}
-	if err := ctx.Err(); err != nil {
-		return scanResult{}, nil, err
 	}
 	return again, original, nil
 }
 
 func waitForBazelHelpers(ctx context.Context, helpers []procInfo) error {
-	// Look up just the original identities, not the whole process table,
-	// during the wait. Once an identity is gone it cannot return.
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for _, p := range helpers {
-		for {
-			gone, err := helperHasExited(p)
-			if err != nil {
-				return checkProcessList
-			}
-			if gone {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return checkNonJava
-			case <-ticker.C:
-			}
-		}
+	err := waitForHelperExits(ctx, helpers)
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return checkNonJava
 	}
-	return ctx.Err()
+	if err != nil {
+		return checkProcessList
+	}
+	return nil
 }
 
 func probeBazelServers(ctx context.Context, servers map[procInfo]bazelrpc.Server) error {

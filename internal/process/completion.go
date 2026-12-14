@@ -9,7 +9,8 @@ import (
 
 // A completion probe can account for a persistent process only after a
 // recorded client exit. Unlike ToolCheck, it must identify every marked
-// survivor itself. Never offer an interruption or an opaque process to it.
+// survivor itself. Only the original worker may wait for additional helpers.
+// An opaque process must exit before any tool probe can clear the job.
 type clientCompletion struct {
 	spec   ports.ProcessSpec
 	leader *model.ProcessIdentity

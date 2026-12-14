@@ -4,6 +4,7 @@ package process
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strconv"
@@ -128,6 +129,33 @@ func TestParseLaunchIdentity(t *testing.T) {
 		if id := parseLaunchIdentity(torn); id != nil {
 			t.Fatalf("torn record %q parsed as %+v", torn, id)
 		}
+	}
+}
+
+func TestCancelHelperExitWatch(t *testing.T) {
+	// The issuing process lives throughout the test. Cancellation must
+	// interrupt a wait with no deadline without clearing the process.
+	p, err := readProc(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- waitForHelperExits(ctx, []procInfo{p}) }()
+	select {
+	case err := <-done:
+		t.Fatalf("watch completed with the original identity still live: %v", err)
+	case <-time.After(25 * time.Millisecond):
+		cancel()
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled exit wait returned %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancellation did not wake the exit watch")
 	}
 }
 

@@ -1,6 +1,7 @@
 package process
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -80,6 +81,10 @@ func (r scanResult) describeUnknown() string {
 
 const helperExitGrace = 250 * time.Millisecond
 
+// The worker can wait for detached processes after a normal exit. This is
+// a budget for the entire set, never a reason to consider a process gone.
+const detachedHelperLimit = 10 * time.Second
+
 // The same PID with a different kernel start time belongs to a later
 // process. A change of name, parent, or environment proves no such thing.
 func helperHasExited(p procInfo) (bool, error) {
@@ -93,19 +98,41 @@ func helperHasExited(p procInfo) (bool, error) {
 	return now.Zombie || now.Start != p.Start, nil
 }
 
-// A detached helper can finish a little later than the client. Give it one
-// short grace period after a normal exit, including a build failure. Elapsed time
-// and loss of a marker do not prove exit. Check each original PID and start
-// time, then repeat the scan to catch any new descendants.
-func helpersExited(spec ports.ProcessSpec, since startTime, leader *model.ProcessIdentity, helpers []procInfo) bool {
-	time.Sleep(helperExitGrace)
-	for _, p := range helpers {
-		if gone, err := helperHasExited(p); err != nil || !gone {
+// A process with a redacted environment still has a kernel identity. It
+// must actually exit. Never treat a possible daemon client as a helper.
+func (s *Supervisor) canWaitForOpaque(unknown []procInfo) bool {
+	for _, p := range unknown {
+		if _, client := s.daemonTool(p.Comm); client || p.Comm == "java" {
 			return false
 		}
 	}
-	again, err := scanJob(spec, since, leader)
-	return err == nil && len(again.marked) == 0 && len(again.unknown) == 0
+	return true
+}
+
+func (c clientCompletion) helpersExited(since startTime) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), detachedHelperLimit)
+	defer cancel()
+	helpers := slices.Concat(c.scan.marked, c.scan.unknown)
+	if c.note != nil {
+		c.note("waiting for detached job processes to exit (up to %s)", detachedHelperLimit)
+	}
+	if err := waitForHelperExits(ctx, helpers); err != nil {
+		return false
+	}
+	_, ok := c.afterHelpers(ctx, since, nil)
+	return ok
+}
+
+// Check the group again as well as the entire checkout. A helper may have
+// launched a successor while we waited. The only possible survivors are
+// the exact servers an adapter pinned before the wait and will verify next.
+func (c clientCompletion) afterHelpers(ctx context.Context, since startTime, expected []procInfo) (scanResult, bool) {
+	again, err := scanJob(c.spec, since, c.leader)
+	if err != nil || len(again.unknown) != 0 || !slices.Equal(again.marked, expected) {
+		return scanResult{}, false
+	}
+	group, err := liveMembers(c.leader)
+	return again, err == nil && len(group) == 0 && ctx.Err() == nil
 }
 
 // scanJob finds the caller's live processes started no earlier than since

@@ -41,12 +41,17 @@ updated CLI can recheck the original block on the same idle JVM. Archives
 and shallow clones skip checks for missing revisions. Use
 [`scripts/check.sh`](../../scripts/check.sh) to include the macOS and adapter suites.
 
+`TestDetachedHelpersHoldCheckoutUntilBothExit` keeps a marked helper and
+an Apple platform binary alive after the client exits with code 65. It
+checks the original pin and checkout after one exits and verifies automatic
+restoration only after the other exits. This test needs no Bazel installation.
+
 Run `-run '^Test(BazelIdleServer|BazelBuilderPool|XcodeBazelFailure)$'` with
 `XQ_TEST_BAZEL` to include the server fixtures. They exercise the command lock, missing
 server metadata, a transient client, multiple output bases and an upgrade
 from one builder to two. The `recheck` case also verifies that optional
 live probes preserve the block, admission, checkout and JVM, and skip
-busy connections and workers. The `draining` and `draining-relay` cases check
+busy connections and workers. The `draining`, `draining-apple` and `draining-relay` cases check
 that two detached helpers can finish naturally and that a new descendant
 still prevents checkout restoration. The `retired` and `retired-wrapper` cases let
 the original JVM exit on its idle timeout after a successful legacy job
