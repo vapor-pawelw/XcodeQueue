@@ -33,6 +33,16 @@ Before editing, run `git rev-parse --show-toplevel` from the task directory to i
 
 Separate worktrees alone do not justify `--isolated`. Use ordinary jobs for shared outputs, simulators or devices.
 
+## Check current dispatch
+
+If a previous job failed, another agent reported a block or a recheck was refused, read `xq status --history-limit 0 --json` in the same repository. Check whether the intended job is already active or queued before submitting it.
+
+- `dispatch_state=enabled` allows normal queued work, even when busy. A degraded pool can use a healthy slot. Submit the requested build from the task worktree unless it is already queued or running.
+- With `paused`, `maintenance` or `blocked`, report what is holding dispatch. Only a **current** builder block calls for the checks below.
+- Older helpers omit `dispatch_state`. A successful `xq doctor --json` showing a healthy, unpaused queue without maintenance or a dispatch hold also permits normal queued work.
+
+`ready_to_edit` is only for manual edits in the builder. It is always false while unpaused. Never pause or wait for it to submit a job. A failed job keeps its exit code and diagnostic after restoration.
+
 ## Submit from the task worktree
 
 1. Review `git status --short` and choose the intended inputs. `xq run` pins the submitting worktree's local `HEAD`. For uncommitted edits, use `--snapshot` as described below. Do not commit the user's changes just to run a build.
@@ -87,10 +97,10 @@ Otherwise report the block and stop. Keep the token locally as `TOKEN`. Request 
 
 ```sh
 xq recheck JOB --if-block "$TOKEN"
-xq status --history-limit 0
+xq status --history-limit 0 --json
 ```
 
-Report the original build or test failure even when recheck succeeds. Inspect the captured log for the first build error or failed test. Exit 65 alone does not identify it. If verification fails, preserve the block and the checkout.
+Check current dispatch even after a refusal. If the block is gone, stop recovery attempts. When dispatch is enabled, continue the requested work through XQ. Report the original failure separately. Inspect the captured log for the first build error or failed test. Exit 65 alone does not identify it.
 
 After a refusal involving Bazel, report the build and test results separately from the block. If the last stderr line is XQ's redacted JSON for this job with `at_recheck`, include just that JSON line. It captures the refusal and the subsequent observation. Never repeat a recheck to collect diagnostics.
 
@@ -102,7 +112,7 @@ xq doctor --bazel JOB --json
 
 With older versions, also include any short code such as `[bazel:command_exit]` from the refusal. Keep the rest of stderr, ordinary status, logs, tokens and local paths private. Use `--probe-idle` only when the user explicitly asks for a live server check.
 
-A report never authorizes release. If the command is unavailable, the token is missing or the target changed, report the block and stop. Never infer a free slot from log output, an elapsed timeout or a missing client process. Do not retry the build directly, stop a daemon, or fall back to `xq recover`.
+A report never authorizes release. If the command is unavailable, the token is missing or the target changed, stop recovery attempts and report the current queue state. Never infer a free slot from log output, an elapsed timeout or a missing client process. Do not retry the build directly, stop a daemon, or fall back to `xq recover`.
 
 ### If the original Bazel server has exited
 
@@ -127,7 +137,7 @@ Confirm the original source, commit, command, outcome, exit code and unchanged `
 | Known cache directory | `xq recheck JOB --if-block "$TOKEN" --bazel-search-root "$CACHE"` |
 | Exact output base | `xq recheck JOB --if-block "$TOKEN" --bazel-output-base "$BASE"` |
 
-If refused, report the block and stop. After success, check `xq status --history-limit 0` and the status of any waiting job before submitting anything else.
+After either result, check current dispatch and any waiting job. If refused, report the refusal and do not retry. Preserve any remaining block and the checkout.
 
 ## Diagnose setup and builder issues
 

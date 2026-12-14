@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "paused": false,
+  "dispatch_state": "enabled",
   "builder": {
     "mode": "dedicated",
     "path": "/Users/example/.local/share/xcodequeue/builders/example-repo",

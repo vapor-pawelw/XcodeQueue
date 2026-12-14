@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -167,6 +168,53 @@ func TestMaintenancePreventsReadyToEdit(t *testing.T) {
 	}
 	if readyToEdit(snapshot) {
 		t.Fatal("builder reported ready to edit during maintenance")
+	}
+}
+
+func TestDispatchAndBuilderEditingAreIndependent(t *testing.T) {
+	free := model.BuilderSlot{CheckoutVerified: true}
+	busy := model.BuilderSlot{Active: &model.ActiveLease{JobID: "busy"}}
+	unavailable := model.BuilderSlot{Block: &model.BuilderBlock{}}
+	held := model.BuilderSlot{Block: &model.BuilderBlock{Shared: true}}
+	for _, tt := range []struct {
+		name     string
+		snapshot model.QueueSnapshot
+		dispatch model.DispatchState
+		edit     bool
+	}{
+		{"idle", model.QueueSnapshot{CheckoutVerified: true}, model.DispatchEnabled, false},
+		{"busy", model.QueueSnapshot{Active: busy.Active}, model.DispatchEnabled, false},
+		{"paused idle", model.QueueSnapshot{Paused: true, CheckoutVerified: true}, model.DispatchPaused, true},
+		{"paused busy", model.QueueSnapshot{Paused: true, Active: busy.Active}, model.DispatchPaused, false},
+		{"blocked", model.QueueSnapshot{Block: unavailable.Block}, model.DispatchBlocked, false},
+		{"maintenance", model.QueueSnapshot{Paused: true, CheckoutVerified: true, Maintenance: &model.MaintenanceLease{}}, model.DispatchMaintenance, false},
+		{"pool setup", model.QueueSnapshot{CheckoutVerified: true, Maintenance: &model.MaintenanceLease{PoolSetupLock: model.FileIdentity{Inode: 1}}}, model.DispatchMaintenance, false},
+		{"pool shared hold", model.QueueSnapshot{Slots: []model.BuilderSlot{held, free}}, model.DispatchBlocked, false},
+		{"pool blocked", model.QueueSnapshot{Slots: []model.BuilderSlot{unavailable, unavailable}}, model.DispatchBlocked, false},
+		{"pool degraded", model.QueueSnapshot{Slots: []model.BuilderSlot{unavailable, free}}, model.DispatchEnabled, false},
+		{"pool busy", model.QueueSnapshot{Slots: []model.BuilderSlot{busy, busy}}, model.DispatchEnabled, false},
+		{"pool paused and degraded", model.QueueSnapshot{Paused: true, Slots: []model.BuilderSlot{free, unavailable}}, model.DispatchPaused, false},
+		{"pool paused and blocked", model.QueueSnapshot{Paused: true, Slots: []model.BuilderSlot{free, held}}, model.DispatchBlocked, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			limit := 0
+			status := toQueueStatus(tt.snapshot, &limit, nil)
+			var doctor doctorReport
+			doctor.record(tt.snapshot)
+			if status.DispatchState != tt.dispatch || doctor.DispatchState != tt.dispatch ||
+				status.ReadyToEdit != tt.edit || doctor.ReadyToEdit != tt.edit ||
+				status.Paused != tt.snapshot.Paused || *doctor.Paused != tt.snapshot.Paused {
+				t.Fatalf("status and doctor must distinguish dispatch, pause and manual edit clearance: %+v %+v", status, doctor)
+			}
+		})
+	}
+}
+
+func TestUnknownQueueOmitsDispatchState(t *testing.T) {
+	f := newFixture(t)
+	got := invoke(t.Context(), f.cli, f.cwd, "doctor", "--json")
+	if got.code == 0 || !json.Valid([]byte(got.stdout)) || strings.Contains(got.stdout, "dispatch_state") {
+		t.Fatalf("cannot determine dispatch without a registered queue: %+v", got)
 	}
 }
 

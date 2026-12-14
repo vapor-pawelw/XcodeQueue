@@ -211,7 +211,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 			return errors.New("this worker does not support job rechecks")
 		}
 		if _, token := snapshot.JobRecheck(*job); token == "" || token != cmd.ifBlock {
-			return fmt.Errorf("%s does not match an eligible process block. Check xq status %s --json", cmd.jobRef, cmd.jobRef)
+			return ineligibleProcessBlock(snapshot, *job)
 		}
 		if cmd.bazelLocation.Provided() && job.Diagnostic.Code != model.DiagToolUnverified &&
 			job.Outcome != model.OutcomeFailed {

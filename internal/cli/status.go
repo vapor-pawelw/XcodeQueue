@@ -37,7 +37,7 @@ func (q queue) writeStatus(out io.Writer, snapshot model.QueueSnapshot, job *mod
 		return json.NewEncoder(out).Encode(status)
 	}
 	var text strings.Builder
-	fmt.Fprintf(&text, "Queue paused: %t\nReady to edit: %t\n", status.Paused, status.ReadyToEdit)
+	describeQueueState(&text, status.DispatchState, status.Paused, status.ReadyToEdit)
 	describeQueueBuilders(&text, status.Builder, status.Builders, status.DispatchHeld)
 	if status.ActiveJobID != "" {
 		fmt.Fprintf(&text, "Active job: %s\n", status.ActiveJobID)
@@ -73,6 +73,7 @@ func toQueueStatus(snapshot model.QueueSnapshot, historyLimit *int, project func
 		GuardedCancel:  true,
 		SchemaVersion:  model.StatusSchemaVersion,
 		Paused:         snapshot.Paused,
+		DispatchState:  snapshot.DispatchState(),
 		Builder:        toBuilderStatus(snapshot),
 		ReadyToEdit:    readyToEdit(snapshot),
 		OmittedHistory: skip,
@@ -203,6 +204,10 @@ func readyToEdit(snapshot model.QueueSnapshot) bool {
 	return true
 }
 
+func describeQueueState(out *strings.Builder, dispatch model.DispatchState, paused, ready bool) {
+	fmt.Fprintf(out, "Job dispatch: %s\nQueue paused: %t\nReady to edit: %t (manual builder edits only)\n", dispatch, paused, ready)
+}
+
 func toJobStatus(job model.Job, repo model.Repository, now time.Time) model.JobStatus {
 	source := job.Request.Source
 	status := model.JobStatus{
@@ -271,6 +276,7 @@ func writeJobWithBuilder(out io.Writer, job model.JobStatus, snapshot model.Queu
 	describeJob(&text, job)
 	builders, _, held := poolStatus(snapshot)
 	describeQueueBuilders(&text, toBuilderStatus(snapshot), builders, held)
+	fmt.Fprintf(&text, "Job dispatch: %s\n", snapshot.DispatchState())
 	_, err := io.WriteString(out, text.String())
 	return err
 }
@@ -315,7 +321,11 @@ func describeJob(out *strings.Builder, job model.JobStatus) {
 		fmt.Fprintf(out, "  Last output: %s\n", job.LastOutputAt.Format(time.RFC3339Nano))
 	}
 	if job.Diagnostic != nil {
-		describeDiagnostic(out, *job.Diagnostic)
+		diagnostic := *job.Diagnostic
+		if job.Outcome != "" {
+			diagnostic.Message = "Recorded at completion: " + diagnostic.Message
+		}
+		describeDiagnostic(out, diagnostic)
 	}
 	for _, asset := range job.AssetDiagnostics {
 		fmt.Fprintf(out, "  Asset %s (%s)\n", asset.Path, asset.ObjectID)

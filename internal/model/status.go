@@ -14,6 +14,37 @@ const (
 	PoolStatusSchemaVersion = 2
 )
 
+// DispatchState describes queue-wide restrictions on starting jobs. An enabled
+// queue can be busy. The worker still enforces slot availability, FIFO order
+// and isolation when claiming a particular job.
+type DispatchState string
+
+const (
+	DispatchEnabled     DispatchState = "enabled"
+	DispatchPaused      DispatchState = "paused"
+	DispatchBlocked     DispatchState = "blocked"
+	DispatchMaintenance DispatchState = "maintenance"
+)
+
+func (s QueueSnapshot) DispatchState() DispatchState {
+	if s.Maintenance != nil {
+		return DispatchMaintenance
+	}
+	if s.DispatchHeld() {
+		return DispatchBlocked
+	}
+	for _, slot := range s.BuilderSlots() {
+		// A busy slot is expected to be unverified until restoration.
+		if slot.Block == nil && (slot.CheckoutVerified || slot.Active != nil) {
+			if s.Paused {
+				return DispatchPaused
+			}
+			return DispatchEnabled
+		}
+	}
+	return DispatchBlocked
+}
+
 // JobReference formats a durable admission sequence for CLI clients.
 func JobReference(sequence uint64) string {
 	return "job-" + strconv.FormatUint(sequence, 10)
@@ -100,6 +131,7 @@ type QueueStatus struct {
 	GuardedCancel bool                `json:"guarded_cancel,omitempty"`
 	SchemaVersion int                 `json:"schema_version"`
 	Paused        bool                `json:"paused"`
+	DispatchState DispatchState       `json:"dispatch_state,omitempty"`
 	Builder       BuilderStatus       `json:"builder"`
 	ReadyToEdit   bool                `json:"ready_to_edit"`
 	ActiveJobID   string              `json:"active_job_id,omitempty"`

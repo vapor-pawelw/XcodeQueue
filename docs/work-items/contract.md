@@ -89,6 +89,16 @@ working directory from the client event.
   `omitted_history` when they exclude completed jobs. The durable history
   stays intact. [Large asset reports](32-large-diagnostics.md) include a
   sample, a count and the local path to the complete report.
+- Queue status and ordinary doctor JSON include `dispatch_state` when a
+  snapshot is available. In priority order, `maintenance` covers an active
+  maintenance lease, `blocked` covers a shared hold or no usable slots,
+  `paused` covers a manual pause, and `enabled` permits normal dispatch.
+  The independent `paused` flag remains set during a block or maintenance
+  if the operator paused the queue. An active lease counts as busy,
+  so even a fully occupied queue can be enabled. A degraded pool can
+  dispatch on its healthy slot. The field describes queue policy at read
+  time. Job admission, worker liveness, a free slot and manual checkout
+  access are separate concerns. Older binaries omit the field.
 - Optional `title`, `branch_label` and `description` strings describe an
   admission for display. They are single-line UTF-8 with limits of 120,
   80 and 320 Unicode code points respectively. They do not change the

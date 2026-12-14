@@ -59,6 +59,10 @@ retry keeps the original labels. Do not put secrets in them.
 		`Use a job reference such as job-12. --history-limit N keeps every active
 and queued job plus the N most recently admitted completed jobs. Use zero
 for just the pending and active jobs. Stored history is preserved.
+Queue dispatch_state is enabled, paused, blocked or maintenance. An
+enabled queue can be busy. ready_to_edit controls manual builder edits
+and is always false while unpaused. Never wait for it to submit a job.
+Completed jobs keep their outcome and diagnostic after restoration.
 An eligible completed job exposes job.recheck_token in status JOB --json.
 
   xq status --history-limit 20 --json`},
@@ -93,8 +97,10 @@ the displayed queue. A mismatch leaves dispatch untouched.
 The next submission to an empty, healthy queue starts its own worker.
 Use xq doctor to inspect a builder that remains blocked.`},
 	{"doctor", "[--bazel JOB [--bazel-output-base PATH | --bazel-search-root DIR | --probe-idle]] [--json]", "Inspect builder health and recovery diagnostics.",
-		`Run this in a worktree of the affected repository. The command can print
-a report and return a nonzero exit code when it detects a problem.
+		`Run this in a worktree of the affected repository. Check dispatch_state
+for job dispatch and ready_to_edit only for manual builder edits.
+The command can print a report and return a nonzero exit code when it
+detects a problem.
 
 Use --bazel JOB for a redacted report on a completed job's current process
 block, including wrapper failures. The default report never contacts
@@ -118,10 +124,13 @@ independently of the outer command, including an Xcode exit 65 through a
 wrapper. The build stays failed. Cancellation and timeouts are ineligible.
 The worker repeats its safety checks before restoring the checkout. It
 never stops a process or changes pause state. Other queued jobs can start
-if dispatch is already enabled. A refusal leaves the block in place.
+if dispatch is already enabled. A refusal does not clear a block.
+Check xq status --history-limit 0 --json for current dispatch. If the
+block is already gone, stop rechecking. The job result stays in history.
 After a Bazel refusal, share only the last JSON line of stderr if present.
 It includes at_recheck and a passive observation of the same block.
-If missing, use xq doctor --bazel JOB --json without repeating recheck.
+If missing and the same block remains, use xq doctor --bazel JOB --json
+without repeating recheck.
 After a tool_activity_unverified block or a failed command with
 recorded Bazel activity, XQ can check the original server's retirement.
 Run doctor --bazel JOB first. For retired_records_match, review the same

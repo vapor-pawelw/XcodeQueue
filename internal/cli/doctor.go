@@ -18,6 +18,7 @@ type doctorReport struct {
 	Builder          *model.BuilderStatus      `json:"builder,omitempty"`
 	CheckoutVerified *bool                     `json:"checkout_verified,omitempty"`
 	Paused           *bool                     `json:"paused,omitempty"`
+	DispatchState    model.DispatchState       `json:"dispatch_state,omitempty"`
 	ReadyToEdit      bool                      `json:"ready_to_edit"`
 	Builders         []model.BuilderSlotStatus `json:"builders,omitempty"`
 	ActiveJobIDs     []string                  `json:"active_job_ids,omitempty"`
@@ -79,6 +80,7 @@ func (report *doctorReport) record(snapshot model.QueueSnapshot) {
 	report.Builder = &builder
 	report.CheckoutVerified = &snapshot.CheckoutVerified
 	report.Paused = &snapshot.Paused
+	report.DispatchState = snapshot.DispatchState()
 	report.ReadyToEdit = readyToEdit(snapshot)
 	report.Maintenance = snapshot.Maintenance != nil
 	if len(snapshot.Slots) != 0 {
@@ -105,8 +107,8 @@ func (report doctorReport) write(out io.Writer, asJSON bool) error {
 	}
 	if report.Builder != nil {
 		describeQueueBuilders(&text, *report.Builder, report.Builders, report.DispatchHeld)
-		fmt.Fprintf(&text, "Queue paused: %t\nCheckout verified: %t\nReady to edit: %t\n",
-			*report.Paused, *report.CheckoutVerified, report.ReadyToEdit)
+		describeQueueState(&text, report.DispatchState, *report.Paused, report.ReadyToEdit)
+		fmt.Fprintf(&text, "Checkout verified: %t\n", *report.CheckoutVerified)
 		if report.ActiveJobID != "" {
 			fmt.Fprintf(&text, "Active job: %s\n", report.ActiveJobID)
 		}

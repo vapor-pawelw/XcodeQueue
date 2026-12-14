@@ -187,7 +187,7 @@ func TestRecheckSkillMigrationRecognizesOnlyShippedCopies(t *testing.T) {
 	if text := readFile(t, skill); !strings.Contains(text, "retired_records_match") || !strings.Contains(text, "exit 65") {
 		t.Fatal("worktree skill missing the retired-server or Xcode failure check")
 	}
-	for _, rev := range []string{"9cf4d1b", "e8fc5c2", "44492de", "3ac5a26", "90d505f", "fecfd94", "08d3427", "5e87a25", "c5c628d"} {
+	for _, rev := range []string{"9cf4d1b", "e8fc5c2", "44492de", "3ac5a26", "90d505f", "fecfd94", "08d3427", "5e87a25", "c5c628d", "c80c697"} {
 		t.Run(rev, func(t *testing.T) {
 			path := rev + ":integrations/shared/SKILL.md"
 			if exec.CommandContext(t.Context(), "git", "cat-file", "-e", path).Run() != nil {

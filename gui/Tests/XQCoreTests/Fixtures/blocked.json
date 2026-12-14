@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "paused": true,
+  "dispatch_state": "blocked",
   "builder": {
     "mode": "main_worktree",
     "path": "/Users/example/repos/app",

@@ -97,7 +97,7 @@ func (c *CLI) observeBazelBlock(ctx context.Context, q queue, cmd *command) (por
 	}
 	_, token := snap.JobRecheck(*job)
 	if token == "" || (cmd.ifBlock != "" && cmd.ifBlock != token) {
-		return ports.BazelReport{}, errors.New("no eligible process block for this job. Check its current status locally")
+		return ports.BazelReport{}, ineligibleProcessBlock(snap, *job)
 	}
 	worker, ok := c.worker.(ports.BazelDiagnostics)
 	if !ok {
@@ -123,6 +123,19 @@ func (c *CLI) observeBazelBlock(ctx context.Context, q queue, cmd *command) (por
 		return ports.BazelReport{}, errors.New("the block changed during observation. Check the current status locally")
 	}
 	return report, ctx.Err()
+}
+
+// Another client may already have cleared the block. The job result is
+// historical, and the absence of a token alone says nothing about dispatch.
+func ineligibleProcessBlock(snapshot model.QueueSnapshot, job model.Job) error {
+	ref := model.JobReference(job.Sequence)
+	for _, slot := range snapshot.BuilderSlots() {
+		b := slot.Block
+		if b != nil && b.Active != nil && b.Active.JobID == job.ID {
+			return fmt.Errorf("%s still blocks a builder. This request is ineligible. Check xq status %s --json and xq status --history-limit 0 --json locally", ref, ref)
+		}
+	}
+	return fmt.Errorf("%s has no current process block to recheck. Check xq status --history-limit 0 --json for current dispatch", ref)
 }
 
 // Collect once, after recovery has released worker ownership, only for a

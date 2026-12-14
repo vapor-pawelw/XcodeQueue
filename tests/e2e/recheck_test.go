@@ -94,6 +94,9 @@ func TestRecheckFailedBuildFromReleasedWorker(t *testing.T) {
 	}
 	f.waitWorkerExit()
 	f.xq = current
+	if q := f.recheckStatus(); q.DispatchState != model.DispatchBlocked || q.Paused || q.ReadyToEdit {
+		t.Fatalf("the old worker's process block must prevent dispatch: %+v", q)
+	}
 	f.ok(f.task, "pause")
 	token := f.job(id).RecheckToken
 	if token == "" || !strings.Contains(f.ok(f.task, "status", id).stdout, "--if-block "+token) {
@@ -127,7 +130,9 @@ func TestRecheckFailedBuildFromReleasedWorker(t *testing.T) {
 	writeFile(t, launch, "999 999 111.000000\n")
 	f.refuse(f.task, check...)
 	writeFile(t, launch, original)
-	f.refuse(f.task, "recheck", id, "--if-block", "stale")
+	if r := f.refuse(f.task, "recheck", id, "--if-block", "stale"); !strings.Contains(r.stderr, "still blocks a builder") {
+		t.Fatalf("a stale token should not hide a current block: %s", r)
+	}
 	f.ok(f.task, check...)
 	f.waitRefReleased(id)
 	done, result := f.waitDone(id)
@@ -137,10 +142,34 @@ func TestRecheckFailedBuildFromReleasedWorker(t *testing.T) {
 		f.job(next).Phase != "queued" || exists(f.path("ran")) {
 		t.Fatalf("recheck changed the build result, checkout or pause: %s", result)
 	}
-	f.refuse(f.repo, check...)
+	if q := f.recheckStatus(); q.DispatchState != model.DispatchPaused || !q.Paused || !q.ReadyToEdit {
+		t.Fatalf("manual edit clearance should coincide with a pause: %+v", q)
+	}
 	f.ok(f.task, "resume")
 	if successor, r := f.waitDone(next); successor.Outcome != "succeeded" {
 		t.Fatalf("successor failed after recheck: %s", r)
+	}
+	// A second operator can have an obsolete request and see the original
+	// failure in history even though dispatch is now enabled.
+	if r := f.refuse(f.repo, check...); !strings.Contains(r.stderr, "has no current process block") ||
+		!strings.Contains(r.stderr, "status --history-limit 0") || strings.Contains(r.stderr, token) {
+		t.Fatalf("obsolete recheck should direct the caller to live queue state: %s", r)
+	}
+	for _, args := range [][]string{{"status", "--history-limit", "0", "--json"}, {"doctor", "--json"}} {
+		r := f.ok(f.task, args...)
+		var q model.QueueStatus
+		if err := json.Unmarshal([]byte(r.stdout), &q); err != nil || q.DispatchState != model.DispatchEnabled ||
+			q.ReadyToEdit || q.Paused || q.Builder.Health != model.BuilderHealthy || q.Builder.BlockReason != nil || len(q.Jobs) > 0 {
+			t.Fatalf("expected enabled dispatch without manual edit clearance: %s", r)
+		}
+	}
+	if r := f.ok(f.task, "status", id); !strings.Contains(r.stdout, "failed") ||
+		!strings.Contains(r.stdout, "Recorded at completion") || !strings.Contains(r.stdout, "Job dispatch: enabled") {
+		t.Fatalf("historical job status should distinguish current dispatch: %s", r)
+	}
+	fresh, _ := f.submit(f.task, nil, fixtureArgv("touch="+f.path("after-stale-request")))
+	if got, r := f.waitDone(fresh); got.Outcome != "succeeded" || !exists(f.path("after-stale-request")) || f.job(id).Outcome != "failed" {
+		t.Fatalf("new work should run while the old job stays failed: %s", r)
 	}
 }
 

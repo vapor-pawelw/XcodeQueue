@@ -468,6 +468,28 @@ The CLI also accepts the exact opaque IDs printed by older versions.
 
 ### Queue controls
 
+**Can I run the next test?** Check `xq status --history-limit 0` in the
+task worktree. If **Job dispatch** is **enabled**, submit the next needed
+job with `xq run`. First check whether that job is already waiting or
+active. A busy builder can take it later. **Ready to edit** applies only
+to manual changes in the builder. It is always false while unpaused,
+even on a healthy, idle queue.
+
+Both `xq status --json` and `xq doctor --json` report `dispatch_state` for
+a readable queue. A degraded pool can still dispatch on a healthy slot.
+
+| `dispatch_state` | What happens to queued jobs |
+| --- | --- |
+| `enabled` | Jobs can start in order as compatible slots become available. |
+| `paused` | Waiting jobs stay queued until the operator resumes dispatch. |
+| `maintenance` | Dispatch waits for maintenance or pool setup to finish. |
+| `blocked` | No builder can dispatch. Inspect the current block with `xq doctor`. |
+
+Wait deadlines continue to apply. With older helpers that omit the field,
+a successful `xq doctor --json` with `builder.health=healthy`, `paused=false`,
+`maintenance_active=false` and `dispatch_held` absent or false confirms
+normal dispatch. Use the same helper and repository for all checks.
+
 | Command | Effect |
 | --- | --- |
 | `xq status --history-limit 20` | Show every active and queued job plus 20 completed jobs. Use zero for live jobs only. |
@@ -548,6 +570,12 @@ activation may leave an admitted job waiting. Keep its reference, inspect
 The exit code describes the command. XQ also checks whether anything is
 still using the checkout. Use the updated `xq` for both status and
 verification.
+
+**A failed job stays failed after the builder is restored.** Its original
+diagnostic stays in history too. Even after a refused recheck, check
+[current dispatch](#queue-controls) before deciding that work is blocked.
+Another client may already have cleared the block. When it is gone,
+skip recovery and address the original failure before repeating the test.
 
 1. Run `xq doctor` from the affected repository. Use the job reference it
    reports, such as `job-12`. Process IDs are separate.

@@ -66,10 +66,15 @@ Use the five queue examples for `xq status --json` and
 `jobs` as an array, ordered by ascending admission sequence. An idle queue
 omits `active_job_id`. The job `id` and queue `active_job_id` use `job-N`,
 where `N` is the job's `sequence` in decimal. Health is `blocked` only with
-a block reason.
+a block reason. `dispatch_state` describes current job dispatch. It is
+`enabled` for both idle and busy queues, `paused` on a manual pause,
+`blocked` if no slot can dispatch, and `maintenance` during maintenance.
+Blocked or maintenance states take precedence over a pause. Older clients
+can omit the field.
 `ready_to_edit` is true exactly when the queue is paused, has neither an
 active nor maintenance lease, and has a healthy, verified checkout.
-Queued jobs can remain in a paused, ready-to-edit queue.
+Queued jobs can remain in a paused, ready-to-edit queue. This flag applies
+only to manual builder edits. It is always false when dispatch is enabled.
 
 A job emits either `phase` while nonterminal or `outcome` after completion.
 `source_path` is the absolute source worktree root. Detached submissions emit
