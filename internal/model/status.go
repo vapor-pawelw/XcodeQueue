@@ -58,15 +58,17 @@ func (s QueueSnapshot) JobRecheck(job Job) (int, string) {
 	if !job.ClientExitWithSurvivors() || s.Maintenance != nil || s.Active != nil {
 		return -1, ""
 	}
-	// A nonzero wait status describes the build result. It can only request
-	// another check for departed helpers, never an exception for a server.
-	// Keep existing success tokens valid across a CLI update.
+	// Keep existing tokens valid across a CLI update. A failed Xcode
+	// command can also request positive verification of a nested server.
 	domain := "xq-recheck-v1"
 	if job.Outcome == OutcomeFailed {
-		if job.Diagnostic.Code != DiagEscapedProcesses || *job.ExitCode > 255 {
+		if *job.ExitCode > 255 || job.Diagnostic.Code != DiagEscapedProcesses && !job.CanCheckBazel() {
 			return -1, ""
 		}
 		domain = "xq-recheck-failed-v1\x00" + strconv.Itoa(*job.ExitCode)
+		if job.Diagnostic.Code != DiagEscapedProcesses {
+			domain += "\x00" + job.Diagnostic.Code
+		}
 	}
 	index := -1
 	var block *BuilderBlock

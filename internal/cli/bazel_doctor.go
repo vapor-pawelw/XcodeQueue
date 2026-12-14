@@ -35,7 +35,7 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 		return errors.New("job not found in this queue")
 	}
 	_, token := snap.JobRecheck(*job)
-	if token == "" || job.Outcome != model.OutcomeSucceeded {
+	if token == "" || !job.CanCheckBazel() {
 		return errors.New("no eligible process block for this job. Check its current status locally")
 	}
 	worker, ok := c.worker.(ports.BazelDiagnostics)
@@ -58,7 +58,7 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 	if current == nil {
 		return errors.New("job changed during observation")
 	}
-	if _, now := after.JobRecheck(*current); now != token || current.Outcome != model.OutcomeSucceeded {
+	if _, now := after.JobRecheck(*current); now != token || !current.CanCheckBazel() {
 		return errors.New("the block changed during observation. Check the current status locally")
 	}
 	if cmd.json {
@@ -94,11 +94,11 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 		fmt.Fprintln(&text, "The builder remains blocked. Only a separate recheck can verify the checkout and restore it.")
 	} else {
 		fmt.Fprintln(&text, "Read-only observation. No command was sent to Bazel. This does not clear a block or confirm idle activity.")
-		if cmd.bazelOutputBase != "" && report.Block == model.DiagToolUnverified &&
+		if cmd.bazelOutputBase != "" &&
 			report.Observation == "no_live_candidates" && report.OutputBase == "retired_records_match" &&
 			report.LaunchMatches && report.ClientRecorded {
-			fmt.Fprintf(&text, "If the first recheck was refused while Bazel was running, review xq status %s --json.\n", report.Job)
-			fmt.Fprintln(&text, "For the same job and unchanged block token, verify once with the same original path.")
+			fmt.Fprintf(&text, "Review xq status %s --json and confirm the same job and block token.\n", report.Job)
+			fmt.Fprintln(&text, "Use the original path once, either for the initial check or after a refusal while Bazel was running.")
 			fmt.Fprintf(&text, "  xq recheck %s --if-block TOKEN --bazel-output-base PATH\n", report.Job)
 		}
 	}

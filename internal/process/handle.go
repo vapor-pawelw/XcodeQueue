@@ -273,12 +273,13 @@ wait:
 		h.evidenceErr == nil && leader != nil && result.ExitCode != nil {
 		spec := h.spec
 		spec.ClientExit = &ports.ClientExit{At: exitedAt, Code: *result.ExitCode, RequireIdleServer: signalledMembers}
+		xcodeFailure := model.IsXcodeBuildExit65(spec.Argv, *result.ExitCode)
 		server, probe := h.s.completionProbe(tools)
 		switch {
 		case !signalledMembers && len(escaped) != 0 && len(tools) == 0 && helpersExited(spec, since, leader, escaped):
 			h.log.note("verified helper exit after client exit %d", *result.ExitCode)
 			escaped = nil
-		case probe != nil && (!signalledMembers || *result.ExitCode == 0):
+		case probe != nil && (!signalledMembers || *result.ExitCode == 0 || xcodeFailure):
 			// A warm server still carries the job marker from its first
 			// invocation, even if the new client used it for this build.
 			needsToolCheck = false // Use the built-in verdict for this case.
@@ -288,7 +289,7 @@ wait:
 			} else {
 				h.log.note("%s completion check: %v", server, err)
 				if signalledMembers {
-					unverified(DiagToolUnverified, "the command succeeded, but after group cleanup XQ could not confirm an idle server: %v", err)
+					unverified(DiagToolUnverified, "the command exited with code %d, but after group cleanup XQ could not confirm an idle server: %v", *result.ExitCode, err)
 				} else if len(escaped) == 0 {
 					unverified(model.DiagServerUnverified, "could not verify that all %s clients and servers in the builder are idle: %v", server, err)
 				} else {

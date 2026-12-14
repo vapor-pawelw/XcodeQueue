@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,8 +18,8 @@ import (
 	"xcodequeue/internal/ports"
 )
 
-// The JVM removes its live records on idle shutdown. For a successful
-// client that needed group cleanup, require the original launch journal,
+// The JVM removes its live records on idle shutdown. For a completed
+// client that needs positive evidence, require the original launch journal,
 // a last Bazel client in that job's lifetime and a matching output base.
 // The client lock only serializes startup. It cannot certify an idle JVM,
 // so checkBazel requires *no* remaining server on either side of this check.
@@ -30,7 +29,7 @@ func checkRetiredBazel(ctx context.Context, c clientCompletion, since startTime,
 		return errors.New("could not match the original Bazel job launch")
 	}
 	tools, err := readEvidence(spec.Log)
-	if err != nil || (!slices.Contains(tools, "bazel") && !slices.Contains(tools, "bazelisk")) {
+	if err != nil || !recordedBazelClient(tools) {
 		return errors.New("the original worker did not record a Bazel client. A wrapper alone cannot confirm server activity")
 	}
 	base, err := retiredBazelBase(spec, since)

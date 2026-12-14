@@ -143,6 +143,52 @@ func TestPassiveRetiredServerObservation(t *testing.T) {
 	}
 }
 
+func TestFailedXcodeRequiresOriginalBazelEvidence(t *testing.T) {
+	for _, mode := range []string{"original", "no-client", "wrapper", "missing-launch", "missing-server", "general-recovery", "other-executable", "interrupted"} {
+		t.Run(mode, func(t *testing.T) {
+			c, base, _ := retiredFixture(t)
+			spec := c.spec
+			spec.Argv = []string{"xcodebuild", "test"}
+			spec.ClientExit.Code = 65
+			guard := spec.ClientExit.Recheck
+			log, err := LogPath(spec.Log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "no-client":
+				err = os.Remove(strings.TrimSuffix(log, ".log") + evidenceSuffix)
+			case "wrapper":
+				err = writeEvidence(spec.Log, []string{"steve"})
+			case "missing-launch":
+				err = os.Remove(strings.TrimSuffix(log, ".log") + launchSuffix)
+			case "missing-server":
+				err = os.Remove(filepath.Join(base, "server", "cmdline"))
+			case "general-recovery":
+				spec.ClientExit.Recheck = nil
+			case "other-executable":
+				spec.Argv = []string{"other", "xcodebuild"}
+			case "interrupted":
+				spec.ClientExit.Code = 8
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			activity, err := New(Options{}).Inspect(t.Context(), c.leader, spec)
+			if guard.StartupLock != nil {
+				defer guard.StartupLock.Close()
+			}
+			if mode == "original" {
+				if err != nil || activity != model.ActivityStopped || guard.StartupLock == nil {
+					t.Fatalf("matching retired server did not transfer its lock: %s %v", activity, err)
+				}
+			} else if err == nil || activity != model.ActivityUnverified || guard.StartupLock != nil {
+				t.Fatalf("insufficient evidence cleared the block: %s %v", activity, err)
+			}
+		})
+	}
+}
+
 func TestRetiredBazelRequiresMatchingEvidence(t *testing.T) {
 	for _, test := range []string{"old-lock", "later-client", "other-workspace", "missing-tool", "wrong-launch", "missing-cmdline",
 		"stale-server", "replaced-lock", "bad-hint", "live-record", "ordinary-recovery", "nonzero", "auto", "ambiguous",

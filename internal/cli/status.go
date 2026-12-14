@@ -98,15 +98,19 @@ func withRecheckHints(snapshot model.QueueSnapshot, reviewing string) model.Queu
 		if job == nil {
 			continue
 		}
-		index, token := snapshot.JobRecheck(*job)
-		if index != i || token == "" {
-			continue
-		}
 		block := *slot.Block
 		ref := model.JobReference(job.Sequence)
-		block.Diagnostic.Hint = fmt.Sprintf("Review xq status %s to recheck only that job's processes and checkout.", ref)
-		if reviewing == ref {
-			block.Diagnostic.Hint = fmt.Sprintf("Recheck this job's processes and checkout: xq recheck %s --if-block %s", ref, token)
+		// Older workers used the private launch marker next to the public
+		// reference. Both identify the same job. Change only the display.
+		if p := block.Active.Journal.Process; p != nil {
+			old := fmt.Sprintf("process group %d of job %s", p.GroupID, job.ID)
+			block.Diagnostic.Message = strings.Replace(block.Diagnostic.Message, old, fmt.Sprintf("process group %d for %s", p.GroupID, ref), 1)
+		}
+		if index, token := snapshot.JobRecheck(*job); index == i && token != "" {
+			block.Diagnostic.Hint = fmt.Sprintf("Review xq status %s to recheck only that job's processes and checkout.", ref)
+			if reviewing == ref {
+				block.Diagnostic.Hint = fmt.Sprintf("Recheck this job's processes and checkout: xq recheck %s --if-block %s", ref, token)
+			}
 		}
 		if len(snapshot.Slots) != 0 {
 			snapshot.Slots = slices.Clone(snapshot.Slots)

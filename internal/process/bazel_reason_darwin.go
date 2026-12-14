@@ -15,6 +15,8 @@ type bazelMismatch string
 func (m bazelMismatch) Error() string {
 	message := bazelrpc.ErrIdentity.Error()
 	switch m {
+	case checkClientEvidence:
+		message = "XQ could not confirm the original launch and recorded Bazel client"
 	case checkNonJava:
 		message = "XQ could not confirm that all extra job processes exited"
 	case checkProcessesChanged:
@@ -54,6 +56,9 @@ func bazelReason(err error) string {
 // Historical messages can contain arbitrary command text. Match only
 // diagnostics that XQ itself knows how to emit. Never copy their contents.
 func bazelExitReason(message string) string {
+	if message == "daemon tool interrupted, Bazel server verification requires a completed client" {
+		return string(checkCompletion)
+	}
 	for _, m := range bazelChecks {
 		if strings.Contains(message, m.Error()) {
 			return string(m)

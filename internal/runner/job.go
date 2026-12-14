@@ -628,9 +628,10 @@ func processDiag(job model.Job, id *model.ProcessIdentity, result model.ProcessR
 	if result.Diagnostic != nil {
 		detail = result.Diagnostic.Message
 	}
-	group := "processes carrying XQ_JOB_ID=" + job.ID
+	ref := model.JobReference(job.Sequence)
+	group := "processes for " + ref
 	if id != nil {
-		group = fmt.Sprintf("process group %d of job %s", id.GroupID, job.ID)
+		group = fmt.Sprintf("process group %d for %s", id.GroupID, ref)
 	}
 	if result.Activity == model.ActivityLive {
 		return model.Diagnostic{

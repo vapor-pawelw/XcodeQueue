@@ -88,8 +88,8 @@ Use xq doctor to inspect a builder that remains blocked.`},
 		`Run this in a worktree of the affected repository. The command can print
 a report and return a nonzero exit code when it detects a problem.
 
-Use --bazel JOB for a redacted report on a successful job with a current
-process block. The default report reads local evidence without contacting
+Use --bazel JOB for a redacted report on a current process block after a
+successful command or xcodebuild exit 65. The default report never contacts
 Bazel. For a retired server with a custom output base, supply its known path.
 
 With --probe-idle, XQ can ask each matching live server for its PID using
@@ -100,19 +100,19 @@ Only the --bazel report omits local paths, command arguments and tokens.`},
 	{"recheck", "JOB --if-block TOKEN [--bazel-output-base PATH]", "Verify a completed job's processes and restore its checkout.",
 		`Use job.recheck_token from xq status JOB --json for that exact admission.
 Eligible jobs include successful commands with unverified processes and
-normal nonzero exits with escaped_processes. For a failed job, the original
-launch must match, every helper must have exited and no daemon tool can be
-involved. The build remains failed. Cancelled and timed-out jobs are ineligible.
+normal nonzero exits with escaped_processes. Failed jobs need a matching
+launch and all helpers must have exited. After xcodebuild exit 65 XQ can
+also verify a recorded Bazel client and its original server. The build
+remains failed. Cancelled and timed-out jobs are ineligible.
 The worker repeats its safety checks before restoring the checkout. It
 never stops a process or changes pause state. Other queued jobs can start
 if dispatch is already enabled. A refusal leaves the block in place.
-If a successful test left a tool_activity_unverified block and its Bazel
-server has since exited, xq checks the original output base. For a custom
-wrapper, pass its absolute path with --bazel-output-base. The path alone
-cannot release a block. Do not start Bazel to look up the path.
-After a live refusal, use doctor --bazel JOB --bazel-output-base PATH
-to check for a later server exit. A follow-up with the same block token
-and original path repeats verification and refuses a live server.`},
+After a tool_activity_unverified block or a failed Xcode job with
+recorded Bazel activity, XQ can check the original server's retirement.
+If the server exited, use doctor --bazel JOB --bazel-output-base PATH
+to check a known custom output base. Do not start Bazel to find it.
+Use --bazel-output-base on the initial recheck or after a refusal while
+the server was live. XQ repeats verification and refuses a live server.`},
 	{"recover", "", "Recheck the queue and safely restore interrupted work.",
 		`Run xq doctor first. Resolve the reported issue and preserve any worktree
 edits before retrying. Pending jobs can resume if the queue is unpaused.`},

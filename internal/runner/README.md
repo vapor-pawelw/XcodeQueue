@@ -180,15 +180,17 @@ XQ_E2E_RACE=1 go test -count=1 ./tests/e2e -run 'Deadline'
 polling, process inspection, checkout restoration and pin release. It
 matches the block before requesting the lock and again after acquisition.
 It skips orphan recovery, maintenance and unrelated slots. A completed
-command with unverified processes may receive a token. A nonzero exit
-requires `escaped_processes`, a matching launch record, no remaining
-processes and no daemon tool evidence. The result remains failed.
+command with unverified processes may receive a token. A failed
+helper-only recheck requires `escaped_processes`, a matching launch
+record, no remaining activity and no daemon evidence. After Xcode exit
+65, the job-specific check can also verify a recorded Bazel or Bazelisk
+client against an idle or retired server. The result remains failed.
 No signal is sent to those processes. The command keeps
 the current pause state. Once the worker lock is released, pending work
 and waiting deadlines can reactivate a worker.
 
 An older worker may have recorded `tool_activity_unverified` after stopping
-a helper left by a successful command. The built-in check verifies the
+a helper left by a completed command. The built-in check verifies the
 original Bazel server is idle. If it has since exited, only the targeted
 recheck can use [evidence from its output base](../../docs/validation/target-mac.md#checking-a-previously-blocked-checkout).
 In that case the supervisor returns a shared startup lock. The runner

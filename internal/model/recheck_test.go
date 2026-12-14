@@ -109,7 +109,7 @@ func TestFailedRecheckRequiresNormalExitAndEscapedProcesses(t *testing.T) {
 	}
 }
 
-func TestPostExitToolBlockRequiresCompletedSuccess(t *testing.T) {
+func TestPostExitToolBlockRequiresCompletedSuccessOutsideXcode(t *testing.T) {
 	s, j := recheckExample()
 	// This is the diagnostic emitted by older workers when stopping a
 	// leftover helper after a zero exit. It was also used for real stops.
@@ -134,5 +134,53 @@ func TestPostExitToolBlockRequiresCompletedSuccess(t *testing.T) {
 		if _, token := s.JobRecheck(j); token != "" || j.ClientExitWithSurvivors() {
 			t.Errorf("%s could use the post-exit exception", name)
 		}
+	}
+}
+
+func TestRecheckOfFailedXcodeWithNestedBazel(t *testing.T) {
+	s, j := recheckExample()
+	j.Outcome, *j.ExitCode = OutcomeFailed, 65
+	j.Request.Argv = []string{"xcodebuild", "test"}
+	tokens := make(map[string]bool)
+	for _, diagnostic := range []string{DiagEscapedProcesses, DiagToolUnverified, DiagServerUnverified} {
+		j.Diagnostic.Code = diagnostic
+		slot, token := s.JobRecheck(j)
+		if !j.CanCheckBazel() || slot != 1 || token == "" || tokens[token] {
+			t.Fatalf("no distinct recheck for %s", diagnostic)
+		}
+		tokens[token] = true
+	}
+	j.Diagnostic.Code = DiagToolUnverified
+	for _, tc := range []struct {
+		command []string
+		code    int
+		allow   bool
+	}{
+		{[]string{"/usr/bin/xcodebuild", "test"}, 65, true},
+		{[]string{"/usr/bin/xcrun", "xcodebuild", "build"}, 65, true},
+		{[]string{"xcrun", "other", "xcodebuild"}, 65, false},
+		{[]string{"sh", "-c", "xcodebuild test"}, 65, false},
+		{[]string{"bazel", "test"}, 65, false},
+		{[]string{"xcodebuild-helper"}, 65, false},
+		{nil, 65, false},
+		{[]string{"xcodebuild"}, 8, false},
+		{[]string{"xcodebuild"}, 130, false},
+		{[]string{"xcodebuild"}, 0, false},
+	} {
+		j.Request.Argv, *j.ExitCode = tc.command, tc.code
+		if _, token := s.JobRecheck(j); (token != "") != tc.allow {
+			t.Errorf("unexpected eligibility for %q exit %d", tc.command, tc.code)
+		}
+	}
+	j.Request.Argv, *j.ExitCode = []string{"xcodebuild", "test"}, 65
+	for _, outcome := range []JobOutcome{OutcomeCancelled, OutcomeTimedOut, OutcomeSucceeded} {
+		j.Outcome = outcome
+		if _, token := s.JobRecheck(j); token != "" {
+			t.Fatalf("recheck offered after %s", outcome)
+		}
+	}
+	j.Outcome, j.CancelRequestedAt = OutcomeFailed, j.ExitedAt
+	if _, token := s.JobRecheck(j); token != "" {
+		t.Fatal("late cancellation permitted an Xcode recheck")
 	}
 }

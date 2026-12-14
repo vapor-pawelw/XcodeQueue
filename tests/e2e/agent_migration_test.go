@@ -160,8 +160,9 @@ await assert.rejects(hooks["tool.execute.before"]({tool: "bash"}, {args: {comman
 	help := f.runBinary(f.task, env, helper, "help", "recheck")
 	if !strings.Contains(installed, "job.recheck_token") || !strings.Contains(installed, "retired_records_match") ||
 		!strings.Contains(installed, "escaped_processes") || !strings.Contains(installed, ".xcfilelist") ||
+		!strings.Contains(installed, "exit 65") || !strings.Contains(installed, "server_activity_unverified") ||
 		!strings.Contains(installed, `--if-block "$TOKEN" --bazel-output-base "$BASE"`) ||
-		help.code != 0 || !strings.Contains(help.stdout, "--bazel-output-base") {
+		help.code != 0 || !strings.Contains(help.stdout, "--bazel-output-base") || !strings.Contains(help.stdout, "exit 65") {
 		t.Fatalf("expected the new skill and matching standalone helper: %s", help)
 	}
 	f.openCodePlugin(filepath.Join(f.home, ".config/opencode/plugins/xcodequeue.js"), []hookCase{
@@ -179,10 +180,10 @@ func TestRecheckSkillMigrationRecognizesOnlyShippedCopies(t *testing.T) {
 	f := newFixture(t)
 	f.ok(f.task, "install", "opencode")
 	skill := filepath.Join(f.task, ".opencode/skills/xcodequeue/SKILL.md")
-	if !strings.Contains(readFile(t, skill), "retired_records_match") {
-		t.Fatal("worktree skill missing the retired-server check")
+	if text := readFile(t, skill); !strings.Contains(text, "retired_records_match") || !strings.Contains(text, "exit 65") {
+		t.Fatal("worktree skill missing the retired-server or Xcode failure check")
 	}
-	for _, rev := range []string{"9cf4d1b", "e8fc5c2", "44492de", "3ac5a26", "90d505f"} {
+	for _, rev := range []string{"9cf4d1b", "e8fc5c2", "44492de", "3ac5a26", "90d505f", "fecfd94"} {
 		t.Run(rev, func(t *testing.T) {
 			path := rev + ":integrations/shared/SKILL.md"
 			if exec.CommandContext(t.Context(), "git", "cat-file", "-e", path).Run() != nil {

@@ -47,7 +47,12 @@ func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, l
 		r.Observation = "tool_record_unreadable"
 		return r
 	}
-	r.ClientRecorded = slices.Contains(tools, "bazel") || slices.Contains(tools, "bazelisk")
+	r.ClientRecorded = recordedBazelClient(tools)
+	if model.IsXcodeBuildExit65(spec.Argv, spec.ClientExit.Code) && len(tools) > 0 {
+		exit := *spec.ClientExit
+		exit.RequireIdleServer = true
+		spec.ClientExit = &exit
+	}
 	if tool, ok := s.daemonTool(spec.Argv[0]); ok {
 		tools = addTool(tools, tool)
 	}
@@ -99,7 +104,8 @@ func (s *Supervisor) probeObservedBazel(ctx context.Context, c clientCompletion,
 		return "launch_mismatch"
 	}
 	exit := c.spec.ClientExit
-	if exit == nil || exit.Code != 0 || exit.Recheck != nil || c.onExit || len(servers) == 0 {
+	if exit == nil || exit.Recheck != nil || c.onExit || len(servers) == 0 ||
+		exit.Code != 0 && !model.IsXcodeBuildExit65(c.spec.Argv, exit.Code) {
 		return "not_attempted"
 	}
 	for proc := range servers {

@@ -188,8 +188,9 @@ files against the current binary. After upgrading, repeat the install command
 to update the helper and any unmodified integration files.
 
 An agent can request one initial recheck of its own completed job using
-`job.recheck_token` from `xq status JOB --json`. A failed job is eligible
-only after a normal exit with `escaped_processes`. Its result stays failed.
+`job.recheck_token` from `xq status JOB --json`. This includes a normal
+failure with `escaped_processes` and an [Xcode exit 65 with nested
+Bazel activity](#when-xcode-runs-bazel). Its result stays failed.
 If the original Bazel server later exits, the skill allows
 [one follow-up with the original output base](#after-a-live-server-exits).
 XQ verifies the checkout before releasing it. Queue-wide recovery, stopping
@@ -394,7 +395,7 @@ The CLI also accepts the exact opaque IDs printed by older versions.
 | `xq pause --abort --if-active job-12` | Pause and stop this job in one operation if it is still active and cancellable. |
 | `xq resume` | Resume dispatch. Resuming an empty, healthy queue leaves startup to the next submission. |
 | `xq doctor` | Inspect builder health and recovery diagnostics. |
-| `xq doctor --bazel JOB --json` | Diagnose a successful job's process block without contacting Bazel or releasing the builder. |
+| `xq doctor --bazel JOB --json` | Diagnose a process block after a successful command or Xcode exit 65 without contacting Bazel or releasing the builder. |
 | `xq recheck job-12 --if-block TOKEN` | Ask XQ to verify one completed job that left processes behind. Use the command from `xq status job-12`. |
 | `xq recover` | Recheck an interrupted or blocked queue after addressing the problem. An unpaused queue can start waiting jobs. |
 
@@ -479,12 +480,32 @@ exit. Use the updated `xq` for both status and verification.
 #### Xcode helpers after a failed build
 
 An older worker can report `escaped_processes` when `ibtoold` outlives
-`xcodebuild`. Let the helpers exit naturally. For a normal nonzero exit,
+`xcodebuild`. Let the helpers exit naturally. For a helper-only failure,
 the recheck requires a matching launch record, no remaining activity and
 no daemon tool evidence. A refusal leaves the block in place. A successful
 recheck restores the checkout and keeps the original build error, exit
 code and logs. Inspect `xq logs JOB` and fix the build inputs before
 submitting another job. Cancellation and timeouts cannot use this path.
+
+#### When Xcode runs Bazel
+
+A build phase can run Bazel before `xcodebuild` exits with code 65. XQ
+keeps that failure and separately verifies whether the builder is free.
+The code alone cannot tell you whether compilation, setup or a test failed.
+Look in `xq logs JOB --tail 2000` for the first error or failing test.
+
+Older workers could mark the nested tool as interrupted when they stopped
+a leftover process after Xcode exited. Use the updated CLI from the same
+repository and run `xq status JOB`. The process group and the numbered job
+refer to the same launch. Check the source, commit and command before using
+the printed `recheck` command once.
+
+For `xcodebuild` and `xcrun xcodebuild` with exit 65, XQ can check the
+recorded Bazel or Bazelisk client against the original launch. It verifies
+each live server under its command lock. If the JVM has already exited,
+only a job-specific recheck can use [the original output base](#after-a-live-server-exits).
+A busy server or missing evidence keeps the checkout blocked. A successful
+verification preserves the failed job and its logs.
 
 #### Persistent Bazel servers
 
@@ -495,8 +516,8 @@ warm. A busy server gets one more check after 250 ms, with the slot held.
 The check can update Bazel's own command log. Use `xq logs JOB` for the
 original command's output.
 
-After a successful command, extra processes outside the command group
-can take a little longer to finish. When XQ recognizes the original
+After a successful command or Xcode exit 65, extra processes outside the
+command group can take longer to finish. When XQ recognizes the original
 server, it holds the slot for up to 10 seconds for those helpers to exit
 on their own. It then verifies the same server and checks for new
 processes before restoring the checkout. Jobs with no extra helpers skip
@@ -524,9 +545,10 @@ worktree of the same repository, run
 xq doctor --bazel job-12 --json
 ```
 
-This works with existing process blocks on successful jobs. It makes no
-request to Bazel and leaves the queue in place. `at_exit` is the worker's
-recorded reason. `observation` and `candidates` describe what XQ sees now.
+This works with existing process blocks after success or Xcode exit 65.
+It makes no request to Bazel and leaves the queue in place. `at_exit` is
+the worker's recorded reason. `observation` and `candidates` describe
+what XQ sees now.
 For example, the JVM can match while a separate helper still holds the
 job open. A matching record alone never authorizes checkout restoration.
 
@@ -535,7 +557,7 @@ arguments, log text, PIDs and control tokens. If the refused recheck
 printed a code such as `[bazel:command_exit]`, include just that code
 alongside the report. It describes the earlier attempt. Keep the full
 error, ordinary `doctor` and `status` output local. See the
-[report guide](docs/validation/target-mac.md#diagnosing-a-successful-job-without-contacting-bazel)
+[report guide](docs/validation/target-mac.md#diagnosing-a-blocked-job-without-contacting-bazel)
 and [Bazel checks and their limits](docs/validation/target-mac.md#persistent-bazel-servers).
 
 If `observation` says `live_records_match` after a refused recheck, you can
@@ -551,10 +573,10 @@ diagnostic cannot start a server, restore files or dispatch a job.
 
 #### After a live server exits
 
-If XQ refused a recheck while the server was live, the server can later
-exit on its own. At that point `--probe-idle` has no server to ask.
-Use the **original absolute output base** from the build configuration
-as `BASE`. Keep the job reference and token from the first check.
+The server can exit before the initial recheck or after a refusal while
+it was still live. At that point `--probe-idle` has no server to ask.
+If you know the **original absolute output base** from the build configuration,
+set `BASE` to that path. Keep the job reference and token from `xq status`.
 
 ```sh
 xq doctor --bazel "$JOB" --bazel-output-base "$BASE" --json
@@ -562,10 +584,11 @@ xq status "$JOB" --json
 ```
 
 Look for `no_live_candidates`, `retired_records_match`, and both
-`launch_matches` and `bazel_client_recorded` set to true. For the same
-successful `tool_activity_unverified` job, check the source, commit,
-command and unchanged `job.recheck_token` against the original attempt.
-Only then request one follow-up with that token and the same path.
+`launch_matches` and `bazel_client_recorded` set to true. Check the source,
+commit, command, outcome, exit code and unchanged `job.recheck_token`.
+For a `tool_activity_unverified` job or Xcode exit 65 with recorded Bazel
+activity, use the following command once with the same token and path.
+This replaces the initial recheck if you have not tried it yet.
 
 ```sh
 xq recheck "$JOB" --if-block "$TOKEN" --bazel-output-base "$BASE"
@@ -575,7 +598,7 @@ xq status --history-limit 0
 XQ repeats its checks under lock and refuses if a server is live. A
 successful recheck can start waiting jobs on an unpaused queue. Check
 their status before submitting more work. If the evidence is incomplete
-or the follow-up fails, stop and preserve the block.
+or verification fails, stop and preserve the block.
 
 ## State, logs, and cleanup
 

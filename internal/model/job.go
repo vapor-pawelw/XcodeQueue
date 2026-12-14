@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"path/filepath"
+	"time"
+)
 
 type JobPhase string
 
@@ -79,10 +82,36 @@ type Job struct {
 	AssetDiagnostics  []AssetDiagnostic
 }
 
+// IsXcodeBuildExit65 identifies the outer command's result. It is not a
+// Bazel exit code or evidence that a nested tool finished. Never infer it
+// from shell text, a command argument or the build log.
+func IsXcodeBuildExit65(argv []string, code int) bool {
+	if code != 65 || len(argv) == 0 {
+		return false
+	}
+	switch filepath.Base(argv[0]) {
+	case "xcodebuild":
+		return true
+	case "xcrun":
+		return len(argv) > 1 && argv[1] == "xcodebuild"
+	}
+	return false
+}
+
+// CanCheckBazel is an additional condition on an eligible job recheck.
+// The process supervisor must still verify the original client and JVM.
+func (j Job) CanCheckBazel() bool {
+	if j.ExitCode == nil {
+		return false
+	}
+	return j.Outcome == OutcomeSucceeded && *j.ExitCode == 0 ||
+		j.Outcome == OutcomeFailed && IsXcodeBuildExit65(j.Request.Argv, *j.ExitCode)
+}
+
 // ClientExitWithSurvivors identifies a completed client, never an
 // interrupted launch or an exit inferred from a missing process. Older
-// supervisors also reported tool_activity_unverified after a successful
-// client when they had to signal a leftover member of its group. That
+// supervisors also reported tool_activity_unverified after a normal
+// exit when they had to signal a leftover member of its group. That
 // case requires positive evidence of an idle or retired server, even on
 // an otherwise empty scan.
 func (j Job) ClientExitWithSurvivors() bool {
@@ -96,7 +125,7 @@ func (j Job) ClientExitWithSurvivors() bool {
 	case DiagEscapedProcesses, DiagServerUnverified:
 		return success || j.Outcome == OutcomeFailed && *j.ExitCode > 0
 	case DiagToolUnverified:
-		return success
+		return j.CanCheckBazel()
 	default:
 		return false
 	}

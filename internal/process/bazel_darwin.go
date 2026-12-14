@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"xcodequeue/internal/fileid"
+	"xcodequeue/internal/model"
 	"xcodequeue/internal/ports"
 	"xcodequeue/internal/process/bazelrpc"
 )
@@ -42,6 +43,8 @@ func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expect
 	if err != nil || exited.before(since) {
 		return checkClientTime
 	}
+	code := spec.ClientExit.Code
+	xcodeFailure := model.IsXcodeBuildExit65(spec.Argv, code)
 	hasHelpers := false
 	for _, p := range scan.marked {
 		if exited.before(p.Start) || p.Start.before(since) {
@@ -49,11 +52,11 @@ func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expect
 		}
 		hasHelpers = hasHelpers || p.Comm != "java"
 	}
-	// A successful test can leave both the warm JVM and short-lived
+	// A completed test can leave both the warm JVM and short-lived
 	// helpers. Wait only in the supervising worker, before any RPC. A
 	// recheck or recovery must still give an immediate verdict on survivors.
 	original := expected
-	if hasHelpers && c.onExit && spec.ClientExit.Code == 0 {
+	if hasHelpers && c.onExit && (code == 0 || xcodeFailure) {
 		scan, original, err = s.awaitBazelHelpers(ctx, c, since)
 		if err != nil {
 			return err
@@ -68,11 +71,23 @@ func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expect
 	if original != nil && (len(original) == 0 || !maps.Equal(original, before)) {
 		return checkServerChanged
 	}
-	code := spec.ClientExit.Code
-	// After stopping a leftover group member, only a targeted recheck
-	// can use a retired server's evidence. An empty scan is insufficient.
-	if spec.ClientExit.RequireIdleServer {
-		if code != 0 || len(before) == 0 && (c.onExit || spec.ClientExit.Recheck == nil) {
+	// Preserve the ordinary batch path at normal exit. Never use an
+	// empty scan as a fallback after signalling a remaining group member.
+	if len(before) == 0 && c.onExit && !spec.ClientExit.RequireIdleServer {
+		return ctx.Err()
+	}
+	// A normal Xcode exit says nothing about a nested Bazel invocation.
+	// Verify the actual client, then require positive proof from the
+	// original JVM. Only a targeted recheck may use retirement evidence.
+	if xcodeFailure && (!launchMatches(spec.Log, *leader) || !recordedBazelClient(c.tools)) {
+		return checkClientEvidence
+	}
+	requireServer := spec.ClientExit.RequireIdleServer || xcodeFailure
+	if requireServer {
+		if code != 0 && !xcodeFailure {
+			return checkCompletion
+		}
+		if len(before) == 0 && (c.onExit || spec.ClientExit.Recheck == nil) {
 			return errors.New("no original Bazel server could confirm completion after group cleanup")
 		}
 		if hint := spec.ClientExit.Recheck; hint != nil && hint.BazelOutputBase != "" && len(before) != 0 {
@@ -83,19 +98,12 @@ func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expect
 				return errors.New("a Bazel server started after client exit")
 			}
 		}
+	} else if len(before) == 0 && !recordedBazelClient(c.tools) {
+		return checkClientEvidence
 	}
-	if len(before) == 0 {
-		// On the normal exit path batch mode has no daemon to clear.
-		if c.onExit {
-			return ctx.Err()
-		}
-		if !spec.ClientExit.RequireIdleServer && !slices.Contains(c.tools, "bazel") && !slices.Contains(c.tools, "bazelisk") {
-			return checkClientEvidence
-		}
-	}
-	// 1 and 3 are completed build and test failures. An interruption (8)
-	// or unknown result never authorizes a request.
-	if code != 0 && code != 1 && code != 3 {
+	// 1 and 3 are completed Bazel build and test failures. Exit 65 is
+	// specific to the outer Xcode invocation, never a Bazel result.
+	if code != 0 && code != 1 && code != 3 && !xcodeFailure {
 		return errors.New("Bazel client completion is uncertain")
 	}
 	// A client may still be closing its connection. Retry a busy verdict
@@ -115,7 +123,7 @@ func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expect
 		}
 		return nil
 	}
-	if spec.ClientExit.RequireIdleServer && len(before) == 0 {
+	if requireServer && len(before) == 0 {
 		return checkRetiredBazel(ctx, c, since, rescan)
 	}
 	if err == nil {
@@ -150,6 +158,10 @@ func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expect
 		c.note("verified idle Bazel server activity via the command lock")
 	}
 	return ctx.Err()
+}
+
+func recordedBazelClient(tools []string) bool {
+	return slices.Contains(tools, "bazel") || slices.Contains(tools, "bazelisk")
 }
 
 // Keep the slot occupied for at most this long while extra processes exit

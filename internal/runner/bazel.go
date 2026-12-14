@@ -11,12 +11,23 @@ import (
 	"xcodequeue/internal/ports"
 )
 
+// Use the same evidence requirements for inspection and recovery. A
+// failed Xcode job with a server diagnostic must not turn into a generic
+// helper-only recheck if its daemon file goes missing.
+func clientExit(job model.Job, recheck *ports.ToolRecheck) *ports.ClientExit {
+	return &ports.ClientExit{
+		At: *job.ExitedAt, Code: *job.ExitCode, Recheck: recheck,
+		RequireIdleServer: job.Diagnostic.Code == model.DiagToolUnverified ||
+			job.Diagnostic.Code == model.DiagServerUnverified && job.Outcome == model.OutcomeFailed && job.CanCheckBazel(),
+	}
+}
+
 // DiagnoseBazel constructs the same process spec as recovery. Never call
 // Inspect (it can write evidence), enroll a builder or invoke recovery.
 func (r *Runner) DiagnoseBazel(ctx context.Context, snap model.QueueSnapshot, job model.Job, opts ports.BazelDiagnosticOptions) (ports.BazelReport, error) {
 	index, token := snap.JobRecheck(job)
-	if token == "" || job.Outcome != model.OutcomeSucceeded {
-		return ports.BazelReport{}, errors.New("no current process block for this successful job")
+	if token == "" || !job.CanCheckBazel() {
+		return ports.BazelReport{}, errors.New("no eligible process block for this job")
 	}
 	observer, ok := r.deps.Process.(ports.BazelObserver)
 	if !ok {
@@ -41,7 +52,7 @@ func (r *Runner) DiagnoseBazel(ctx context.Context, snap model.QueueSnapshot, jo
 	}
 	journal := snap.BuilderSlots()[index].Block.Active.Journal
 	spec := w.processSpec(job)
-	spec.ClientExit = &ports.ClientExit{At: *job.ExitedAt, Code: *job.ExitCode, RequireIdleServer: job.Diagnostic.Code == model.DiagToolUnverified}
+	spec.ClientExit = clientExit(job, nil)
 	var skipped string
 	if opts.ProbeIdle {
 		var cancel context.CancelFunc

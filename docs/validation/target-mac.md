@@ -210,7 +210,7 @@ to its own servers during cleanup.
 
 ```sh
 XQ_TEST_BAZEL="$tools_dir/bazel" XQ_E2E_RACE=1 \
-  go test -race -count=1 -run '^TestBazel(IdleServer|BuilderPool)$' -v ./tests/e2e
+  go test -race -count=1 -run '^Test(BazelIdleServer|BazelBuilderPool|XcodeBazelFailure)$' -v ./tests/e2e
 ```
 
 The test submits `info --nofetch workspace` directly and through a local
@@ -339,12 +339,36 @@ above check correctness without imposing a performance threshold.
   (1 and 3) when it can independently verify the server. An interrupted,
   cancelled or timed-out client cannot use this exception. After XQ has
   signalled a leftover group member, the automatic check requires exit 0
-  and a verified idle server. All servers must have existed when the client
-  exited. A replacement JVM cannot clear this block.
+  or a normal Xcode exit 65 with a matching launch and recorded Bazel
+  client. Both require a verified idle server. All servers must have
+  existed when the client exited. A replacement JVM cannot clear this block.
   For an ordinary uninterrupted exit, a server that has since exited
   requires a recorded Bazel client and clean process scans.
   XQ cannot exclude a new command started outside the queue after its
   final observation. Keep the builder reserved for queued work.
+
+### Xcode failure with a nested Bazel client
+
+`TestXcodeBazelFailure` runs a real Bazel client and a stand-in for
+`xcodebuild test`. A FIFO keeps the client running until the worker has
+recorded it. The outer command exits 65 and leaves a group member behind.
+At `fecfd94` XQ reported `tool_activity_unverified` and offered no
+recheck. The updated worker restored the checkout after checking an idle
+server, both on a cold start and when reusing an earlier job's JVM. A
+busy server kept the checkout blocked. The upgrade cases covered the
+original idle JVM and a two-builder queue whose server retired with a
+custom output base. Rechecks preserved the failed outcome, code 65 and
+build output. The suite ran with the race detector on Bazel 7.6.1, 8.4.2
+and 9.0.0.
+
+I also ran Xcode 27.3 (27C5035i) and Bazel 9.0.0 on macOS arm64 with a
+disposable iOS project. An Xcode build phase ran `bazel info workspace`,
+left a group helper behind and failed deliberately. The released CLI
+reproduced the interruption message. A targeted recheck with the updated
+CLI restored the checkout. With the new worker, verification completed
+automatically. Both runs retained the server PID and allowed a queued
+successor. This fixture exercises build supervision independently of a
+project's test suite.
 
 ### Checking a previously blocked checkout
 
@@ -362,15 +386,16 @@ the token. If the server exits on its own, follow the
 [retired-server procedure](../../README.md#after-a-live-server-exits)
 once for the same block. The agent needs its original token and the
 confirmed absolute output base. It must not poll for the transition.
-`process_unverified` describes the builder block. The associated successful
+`process_unverified` describes the builder block. The associated completed
 job can retain its `tool_activity_unverified` diagnostic even after the
 builder is healthy.
 
-#### Diagnosing a successful job without contacting Bazel
+#### Diagnosing a blocked job without contacting Bazel
 
-Use the job number of the **blocked success**, even if a newer job is
-waiting. Run the new binary directly from a worktree of the same repository
-or pass its path with `-C`. The installed helper can stay in place.
+Use the job number that **holds the builder**, even if a newer job is
+waiting. The report supports success and Xcode exit 65. Run the new
+binary from a worktree of the same repository or pass its path with
+`-C`. The installed helper can stay in place.
 
 ```sh
 xq -C /path/to/worktree doctor --bazel job-12 --json
@@ -389,7 +414,7 @@ verification by the exact `recheck` command from `xq status JOB`.
 
 | Field or value | How to interpret it |
 | --- | --- |
-| `at_exit` | Worker diagnostic. Older workers may have recorded only `identity_unspecified` or no specific check. |
+| `at_exit` | Worker diagnostic. `client_completion` can mean an older worker skipped the server check after stopping a leftover group member. |
 | `log_survivors` | Optional hints from the worker's final notes in the last 200 lines, capped at 64 KiB. Job output can imitate a note. These categories never authorize a release. |
 | `observation` | Current check. Processes may have changed since exit. Inspect every candidate, especially when more than one survived. |
 | `source`, `started` | A process inherited this job's marker or was found in the builder. A warm server can predate the job. |
@@ -441,10 +466,11 @@ to that decision.
 
 #### When the original JVM has already exited
 
-After a successful command with `tool_activity_unverified`, only
-`recheck JOB --if-block TOKEN` can use the following evidence. General
-recovery still requires the live-server check. A missing PID file, elapsed
-time or empty process list alone never releases the slot.
+For a successful job with `tool_activity_unverified` or Xcode exit 65
+with recorded Bazel activity, only `recheck JOB --if-block TOKEN` can
+use the following evidence. A failed Xcode job with a daemon block also
+requires this targeted check when the server is live. A missing PID file,
+elapsed time or empty process list alone never releases the slot.
 
 - XQ matches the original launch journal and the worker's observation of
   a Bazel or Bazelisk client. A short wrapper invocation can finish

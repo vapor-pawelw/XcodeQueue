@@ -213,8 +213,9 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 		if _, token := snapshot.JobRecheck(*job); token == "" || token != cmd.ifBlock {
 			return fmt.Errorf("%s does not match an eligible process block. Check xq status %s --json", cmd.jobRef, cmd.jobRef)
 		}
-		if cmd.bazelOutputBase != "" && job.Diagnostic.Code != model.DiagToolUnverified {
-			return errors.New("--bazel-output-base applies only to a successful tool_activity_unverified job after Bazel exits")
+		if cmd.bazelOutputBase != "" && job.Diagnostic.Code != model.DiagToolUnverified &&
+			!(job.Outcome == model.OutcomeFailed && job.CanCheckBazel()) {
+			return errors.New("--bazel-output-base requires a post-cleanup Bazel block or an eligible failed Xcode job after Bazel exits")
 		}
 		if err := worker.Recheck(ctx, q.reg, job.ID, cmd.ifBlock, cmd.bazelOutputBase); err != nil {
 			return err

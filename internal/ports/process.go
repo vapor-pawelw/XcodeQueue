@@ -40,8 +40,8 @@ type ProcessSpec struct {
 type ClientExit struct {
 	At   time.Time
 	Code int
-	// XQ had to stop a group member after the client exited successfully.
-	// An empty scan alone cannot clear the tool's outstanding work.
+	// XQ had to stop a group member after client exit or recorded
+	// unverified daemon activity. An empty scan cannot clear this block.
 	RequireIdleServer bool
 	Recheck           *ToolRecheck // Only set for a token-checked job recheck.
 }

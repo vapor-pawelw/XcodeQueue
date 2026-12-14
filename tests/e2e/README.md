@@ -41,8 +41,8 @@ updated CLI can recheck the original block on the same idle JVM. Archives
 and shallow clones skip checks for missing revisions. Use
 [`scripts/check.sh`](../../scripts/check.sh) to include the macOS and adapter suites.
 
-Run `-run '^TestBazel(IdleServer|BuilderPool)$'` with `XQ_TEST_BAZEL` to
-include both server fixtures. They exercise the command lock, missing
+Run `-run '^Test(BazelIdleServer|BazelBuilderPool|XcodeBazelFailure)$'` with
+`XQ_TEST_BAZEL` to include the server fixtures. They exercise the command lock, missing
 server metadata, a transient client, multiple output bases and an upgrade
 from one builder to two. The `recheck` case also verifies that optional
 live probes preserve the block, admission, checkout and JVM, and skip
@@ -55,6 +55,13 @@ dispatch and the wrapper's custom base. The wrapper case starts with a
 refused live recheck, confirms the same JVM after the extra helper exits,
 and verifies the original block and token after the JVM exits. Only the
 disposable fixtures ask Bazel to shut down.
+
+`TestXcodeBazelFailure` uses an Xcode stand-in that runs a real Bazel
+client, leaves a process in its group and exits 65. It checks automatic
+verification on new and reused servers, refusal during a competing
+command and rechecks of existing blocks written by `fecfd94`. A busy
+server keeps the builder blocked. An idle or verifiably retired server
+permits restoring the checkout while preserving the original failure.
 
 ## Isolation
 
