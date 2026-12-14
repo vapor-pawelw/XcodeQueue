@@ -315,7 +315,7 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 	_, probe := s.completionProbe(tools)
 	if exit := spec.ClientExit; exit != nil && exit.Code != 0 {
 		xcodeFailure := model.IsXcodeBuildExit65(spec.Argv, exit.Code)
-		if xcodeFailure && (len(tools) > 0 || exit.RequireIdleServer || exit.Recheck != nil && exit.Recheck.BazelOutputBase != "") {
+		if xcodeFailure && (len(tools) > 0 || exit.RequireIdleServer || exit.Recheck != nil && exit.Recheck.Provided()) {
 			// A failed outer command cannot infer completion of the nested
 			// tool. Only the exact block's recheck may request this proof.
 			if !failedRecheck || probe == nil {

@@ -31,6 +31,10 @@ func (f *fixture) bazelReport(id, base string, extra ...string) ports.BazelRepor
 		t.Fatal(err)
 	}
 	paths = append(paths, evidence...)
+	location := filepath.Join(f.stateDir, "logs", f.storedJobID(id)+".bazel")
+	if exists(location) {
+		paths = append(paths, location)
+	}
 	files := make(map[string]os.FileInfo)
 	for _, path := range paths {
 		info, err := os.Stat(path)

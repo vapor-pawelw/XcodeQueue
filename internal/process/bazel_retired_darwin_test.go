@@ -38,6 +38,8 @@ func TestRetiredBazelLock(t *testing.T) {
 		return
 	}
 	c, base, since := retiredFixture(t)
+	c.spec.BazelOutputBase = ""
+	c.spec.ClientExit.Recheck.SearchRoot = filepath.Dir(base)
 	observer, err := os.OpenFile(filepath.Join(base, "lock"), os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +78,11 @@ func TestRetiredBazelLock(t *testing.T) {
 
 func retiredFixture(t *testing.T) (clientCompletion, string, startTime) {
 	t.Helper()
+	return retiredFixtureAt(t, t.TempDir())
+}
+
+func retiredFixtureAt(t *testing.T, base string) (clientCompletion, string, startTime) {
+	t.Helper()
 	spec := newSpec(t, []string{"steve", "test"})
 	builder, err := filepath.EvalSymlinks(spec.Directory)
 	if err != nil {
@@ -83,7 +90,7 @@ func retiredFixture(t *testing.T) (clientCompletion, string, startTime) {
 	}
 	spec.BuilderRoot = builder
 	spec.Directory = filepath.Join(builder, "app")
-	install, base := t.TempDir(), t.TempDir()
+	install := t.TempDir()
 	spec.BazelOutputBase = base
 	jar := filepath.Join(install, "A-server.jar")
 	java := filepath.Join(install, "embedded_tools/jdk/bin/java")
@@ -135,10 +142,10 @@ func retiredFixture(t *testing.T) (clientCompletion, string, startTime) {
 func TestPassiveRetiredServerObservation(t *testing.T) {
 	c, base, since := retiredFixture(t)
 	c.spec.ClientExit.Recheck = nil
-	if got := observeBazelBase(c.spec, since, ""); got != "retired_records_match" {
+	if got := observeBazelBase(t.Context(), c.spec, since, ports.BazelLocation{}); got != "retired_records_match" {
 		t.Fatal(got)
 	}
-	if got := observeBazelBase(c.spec, since, filepath.Join(base, "private-missing-path")); got != "hint_unavailable" {
+	if got := observeBazelBase(t.Context(), c.spec, since, ports.BazelLocation{OutputBase: filepath.Join(base, "private-missing-path")}); got != "hint_unavailable" {
 		t.Fatal(got)
 	}
 }
@@ -249,7 +256,7 @@ func TestRetiredBazelRequiresMatchingEvidence(t *testing.T) {
 				}
 			case "bad-hint":
 				c.spec.Argv = append(c.spec.Argv, "--output_base", base)
-				guard.BazelOutputBase = t.TempDir()
+				guard.OutputBase = t.TempDir()
 			case "live-record":
 				check(os.WriteFile(filepath.Join(server, "server.pid.txt"), []byte("123"), 0600))
 			case "ordinary-recovery":
@@ -259,8 +266,8 @@ func TestRetiredBazelRequiresMatchingEvidence(t *testing.T) {
 			case "auto":
 				c.onExit = true
 			case "ambiguous":
-				guard.BazelOutputBase = t.TempDir()
-				check(os.WriteFile(filepath.Join(guard.BazelOutputBase, "lock"), []byte("busy"), 0600))
+				guard.OutputBase = t.TempDir()
+				check(os.WriteFile(filepath.Join(guard.OutputBase, "lock"), []byte("busy"), 0600))
 			}
 			var err error
 			if test == "replaced-lock" {
@@ -302,7 +309,7 @@ func TestRetiredBazelBaseLocations(t *testing.T) {
 	spec.BazelOutputBase = ""
 	for _, flags := range [][]string{nil, {"--output_base", alias}, {"--output_user_root=" + roots[1]}} {
 		spec.Argv = append(c.spec.Argv, flags...)
-		if got, err := retiredBazelBase(spec, since); err != nil || got != physical {
+		if got, err := retiredBazelBase(t.Context(), spec, since); err != nil || got != physical {
 			t.Fatalf("flags %q: base %q error %v", flags, got, err)
 		}
 	}

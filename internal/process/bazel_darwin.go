@@ -90,8 +90,8 @@ func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expect
 		if len(before) == 0 && (c.onExit || spec.ClientExit.Recheck == nil) {
 			return errors.New("no original Bazel server could confirm completion after group cleanup")
 		}
-		if hint := spec.ClientExit.Recheck; hint != nil && hint.BazelOutputBase != "" && len(before) != 0 {
-			return errors.New("a Bazel server is still running. Recheck without --bazel-output-base")
+		if hint := spec.ClientExit.Recheck; hint != nil && hint.Provided() && len(before) != 0 {
+			return errors.New("a Bazel server is still running. Check the live server without output base options")
 		}
 		for server := range before {
 			if exited.before(server.Start) {
@@ -352,35 +352,37 @@ func (s *Supervisor) visitBazelProcesses(ctx context.Context, spec ports.Process
 	return ctx.Err()
 }
 
-func bazelServer(spec ports.ProcessSpec, p procInfo) (bazelrpc.Server, error) {
+// Match the live JVM to its own files without reading the RPC connection
+// record. Only the canonical base directory is useful after a shutdown.
+func verifiedBazelDirectory(spec ports.ProcessSpec, p procInfo) (string, error) {
 	switch {
 	case p.Comm != "java":
-		return bazelrpc.Server{}, checkNonJava
+		return "", checkNonJava
 	case p.Zombie || p.Exiting:
-		return bazelrpc.Server{}, checkServerState
+		return "", checkServerState
 	case p.PPID != 1:
-		return bazelrpc.Server{}, checkServerParent
+		return "", checkServerParent
 	case p.PGID != p.PID:
-		return bazelrpc.Server{}, checkServerGroup
+		return "", checkServerGroup
 	}
 	sid, err := processSession(p.PID)
 	if err != nil || sid != p.PID {
-		return bazelrpc.Server{}, checkServerSession
+		return "", checkServerSession
 	}
 	size, err := argMax()
 	if err != nil || size <= 0 {
-		return bazelrpc.Server{}, checkServerArgs
+		return "", checkServerArgs
 	}
 	buf := make([]byte, size)
 	data, argc, err := execStrings(p.PID, buf)
 	if err != nil || argc < 1 {
-		return bazelrpc.Server{}, checkServerArgs
+		return "", checkServerArgs
 	}
 	var argv []string
 	for range argc {
 		arg, rest, ok := bytes.Cut(data, []byte{0})
 		if !ok {
-			return bazelrpc.Server{}, checkServerArgs
+			return "", checkServerArgs
 		}
 		argv = append(argv, string(arg))
 		data = rest
@@ -388,9 +390,13 @@ func bazelServer(spec ports.ProcessSpec, p procInfo) (bazelrpc.Server, error) {
 	executable, _, _ := bytes.Cut(buf[4:], []byte{0})
 	cwd, err := processCwd(p.PID)
 	if err != nil {
-		return bazelrpc.Server{}, checkProcessCwd
+		return "", checkProcessCwd
 	}
-	dir, err := bazelServerDirectory(spec, p.PID, string(executable), cwd, argv)
+	return bazelServerDirectory(spec, p.PID, string(executable), cwd, argv)
+}
+
+func bazelServer(spec ports.ProcessSpec, p procInfo) (bazelrpc.Server, error) {
+	dir, err := verifiedBazelDirectory(spec, p)
 	if err != nil {
 		return bazelrpc.Server{}, err
 	}

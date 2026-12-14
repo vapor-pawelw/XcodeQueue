@@ -85,11 +85,11 @@ func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, l
 	case r.Unknown != 0:
 		r.Observation = "unattributed_process"
 	case r.Observation == "no_live_candidates" && spec.ClientExit.RequireIdleServer:
-		r.OutputBase = observeBazelBase(spec, since, opts.OutputBase)
-	case opts.OutputBase != "":
+		r.OutputBase = observeBazelBase(ctx, spec, since, opts.BazelLocation)
+	case opts.Provided():
 		r.OutputBase = "not_used"
 	}
-	if opts.ProbeIdle && r.Observation == "live_records_match" && opts.OutputBase == "" {
+	if opts.ProbeIdle && r.Observation == "live_records_match" && !opts.Provided() {
 		c := clientCompletion{spec: spec, leader: &leader, tools: tools, scan: scan}
 		r.IdleProbe = s.probeObservedBazel(ctx, c, since, r.LaunchMatches, servers)
 	}
@@ -269,8 +269,8 @@ func loggedBazelSurvivors(tail []byte) []string {
 
 // A historical block can outlive its JVM. Read the same files as recheck,
 // but only ask the OS about contention. Never take the Bazel startup lock.
-func observeBazelBase(spec ports.ProcessSpec, since startTime, hint string) string {
-	base, err := locateBazelBase(spec, since, hint)
+func observeBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTime, hint ports.BazelLocation) string {
+	base, err := locateBazelBase(ctx, spec, since, hint)
 	if err != nil {
 		return bazelReason(err)
 	}

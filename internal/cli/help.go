@@ -84,20 +84,24 @@ xq status --json before editing a builder.`},
 the displayed queue. A mismatch leaves dispatch untouched.
 The next submission to an empty, healthy queue starts its own worker.
 Use xq doctor to inspect a builder that remains blocked.`},
-	{"doctor", "[--bazel JOB [--bazel-output-base PATH | --probe-idle]] [--json]", "Inspect builder health and recovery diagnostics.",
+	{"doctor", "[--bazel JOB [--bazel-output-base PATH | --bazel-search-root DIR | --probe-idle]] [--json]", "Inspect builder health and recovery diagnostics.",
 		`Run this in a worktree of the affected repository. The command can print
 a report and return a nonzero exit code when it detects a problem.
 
 Use --bazel JOB for a redacted report on a current process block after a
 successful command or xcodebuild exit 65. The default report never contacts
-Bazel. For a retired server with a custom output base, supply its known path.
+Bazel. After shutdown, XQ looks for the job's original records in the
+saved output base and standard Bazel caches, including rules_xcodeproj.
+For a custom cache, pass --bazel-search-root DIR to search up to five
+levels below it, or --bazel-output-base PATH for the exact base.
+Use absolute paths. Each option limits the search to that location.
 
 With --probe-idle, XQ can ask each matching live server for its PID using
 the nonblocking command lock. This can update Bazel's own command log.
 Neither mode clears the block, restores files or starts a worker.
 Exit 0 means the report was collected, even if a probe failed or was skipped.
 Only the --bazel report omits local paths, command arguments and tokens.`},
-	{"recheck", "JOB --if-block TOKEN [--bazel-output-base PATH]", "Verify a completed job's processes and restore its checkout.",
+	{"recheck", "JOB --if-block TOKEN [--bazel-output-base PATH | --bazel-search-root DIR]", "Verify a completed job's processes and restore its checkout.",
 		`Use job.recheck_token from xq status JOB --json for that exact admission.
 Eligible jobs include successful commands with unverified processes and
 normal nonzero exits with escaped_processes. Failed jobs need a matching
@@ -109,10 +113,10 @@ never stops a process or changes pause state. Other queued jobs can start
 if dispatch is already enabled. A refusal leaves the block in place.
 After a tool_activity_unverified block or a failed Xcode job with
 recorded Bazel activity, XQ can check the original server's retirement.
-If the server exited, use doctor --bazel JOB --bazel-output-base PATH
-to check a known custom output base. Do not start Bazel to find it.
-Use --bazel-output-base on the initial recheck or after a refusal while
-the server was live. XQ repeats verification and refuses a live server.`},
+Run doctor --bazel JOB first. For retired_records_match, review the same
+job and token. Repeat any --bazel-output-base PATH or --bazel-search-root
+DIR option from the report. Do not start Bazel to find a path. XQ repeats
+verification and refuses retirement while a server is live.`},
 	{"recover", "", "Recheck the queue and safely restore interrupted work.",
 		`Run xq doctor first. Resolve the reported issue and preserve any worktree
 edits before retrying. Pending jobs can resume if the queue is unpaused.`},

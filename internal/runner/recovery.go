@@ -236,8 +236,8 @@ func (w *worker) verifyCheckout(ctx context.Context, builder model.Builder) erro
 }
 
 type recheckTarget struct {
-	jobID, token    string
-	bazelOutputBase string
+	jobID, token  string
+	bazelLocation ports.BazelLocation
 }
 
 func (t recheckTarget) slot(s model.QueueSnapshot) (int, error) {
@@ -315,7 +315,7 @@ func (w *worker) verifyAndClearBlock(ctx context.Context, snap model.QueueSnapsh
 			return fmt.Errorf("%w: the builder block names unknown job %s", ports.ErrRecoveryUnsafe, b.Active.JobID)
 		}
 		if target != nil {
-			recheck = &ports.ToolRecheck{BazelOutputBase: target.bazelOutputBase}
+			recheck = &ports.ToolRecheck{BazelLocation: target.bazelLocation}
 			defer func() {
 				if recheck.StartupLock != nil {
 					_ = recheck.StartupLock.Close()

@@ -75,13 +75,17 @@ func writeEvidence(loc ports.LogLocation, tools []string) error {
 	if err != nil {
 		return err
 	}
+	return writeJobEvidence(path, []byte(strings.Join(tools, "\n")+"\n"))
+}
+
+func writeJobEvidence(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".evidence-*")
 	if err != nil {
 		return fmt.Errorf("write daemon evidence: %w", err)
 	}
 	defer os.Remove(tmp.Name())
-	_, werr := tmp.WriteString(strings.Join(tools, "\n") + "\n")
+	_, werr := tmp.Write(data)
 	if werr == nil {
 		werr = tmp.Chmod(0o600)
 	}

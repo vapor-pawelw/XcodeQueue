@@ -43,8 +43,9 @@ type handle struct {
 
 	// Daemon tools observed in the session or group and the first failure to
 	// record them as durable evidence. Only touched by the supervise goroutine.
-	daemonTools []string
-	evidenceErr error
+	daemonTools   []string
+	evidenceErr   error
+	bazelLocation []byte // Retain a verified location across slow group cleanup.
 
 	mu       sync.Mutex
 	reason   model.StopReason
@@ -288,6 +289,9 @@ wait:
 				escaped = nil
 			} else {
 				h.log.note("%s completion check: %v", server, err)
+				if server == "Bazel" && (signalledMembers || xcodeFailure) {
+					h.saveBazelLocation()
+				}
 				if signalledMembers {
 					unverified(DiagToolUnverified, "the command exited with code %d, but after group cleanup XQ could not confirm an idle server: %v", *result.ExitCode, err)
 				} else if len(escaped) == 0 {
@@ -434,6 +438,9 @@ func (h *handle) terminate() ([]procInfo, bool, error) {
 		// Give short-lived helpers a chance to exit normally. Never defer
 		// an explicit stop or timeout. Only a fresh empty group scan
 		// eliminates the need for signals.
+		// A JVM can retire before a leftover helper responds to SIGTERM.
+		// Capture its location before the final scan of signal targets.
+		h.captureBazelLocation()
 		until := time.Now().Add(helperExitGrace)
 		for lastErr == nil && time.Now().Before(until) {
 			h.recordDaemons(live)
@@ -448,7 +455,7 @@ func (h *handle) terminate() ([]procInfo, bool, error) {
 		h.log.note("stopping %d processes left after exit: %s", len(live), describe(live))
 	}
 	for _, step := range steps {
-		h.signal(step.sig, live)
+		h.signal(step.sig, signalGroups(h.identity.GroupID, live, leftovers && lastErr == nil))
 		end := time.Now().Add(step.wait)
 		for time.Now().Before(end) {
 			time.Sleep(opts.PollPeriod)
@@ -461,13 +468,26 @@ func (h *handle) terminate() ([]procInfo, bool, error) {
 	return live, true, lastErr
 }
 
-func (h *handle) signal(sig syscall.Signal, live []procInfo) {
-	groups := []int{h.identity.GroupID}
+// The unreaped leader reserves its group even after a normal exit.
+// On macOS signalling a group containing only that zombie can return EPERM.
+// Keep the original target on explicit stops and inconclusive scans.
+func signalGroups(leader int, live []procInfo, onlySurvivors bool) []int {
+	var groups []int
+	if !onlySurvivors {
+		groups = append(groups, leader)
+	}
 	for _, p := range live {
 		if p.PGID > 0 && !containsInt(groups, p.PGID) {
 			groups = append(groups, p.PGID)
 		}
 	}
+	if len(groups) == 0 {
+		return []int{leader}
+	}
+	return groups
+}
+
+func (h *handle) signal(sig syscall.Signal, groups []int) {
 	h.log.note("sending %v to process groups %v", sig, groups)
 	for _, g := range groups {
 		if err := syscall.Kill(-g, sig); err != nil && !errors.Is(err, syscall.ESRCH) {

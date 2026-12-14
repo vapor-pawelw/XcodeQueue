@@ -49,9 +49,9 @@ type ClientExit struct {
 // ToolRecheck lets Inspect hold a retired server's startup lock through
 // checkout restoration. The runner releases it on success and refusal.
 type ToolRecheck struct {
-	BazelOutputBase string // Optional location hint for a custom wrapper.
-	StartupLock     io.Closer
-	ProbeFailure    string // Preserve a refused completion check even for a live survivor.
+	BazelLocation
+	StartupLock  io.Closer
+	ProbeFailure string // Preserve a refused completion check even for a live survivor.
 }
 
 // Process is owned by internal/process (XQ-04). The implementation provides

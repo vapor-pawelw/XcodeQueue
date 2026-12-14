@@ -62,6 +62,10 @@ verification on new and reused servers, refusal during a competing
 command and rechecks of existing blocks written by `fecfd94`. A busy
 server keeps the builder blocked. An idle or verifiably retired server
 permits restoring the checkout while preserving the original failure.
+The `retired` case uses a scoped cache search for the older worker's
+unpublished output path. The `remembered` case checks that a blocked
+job keeps its custom location in a private file and that the updated
+CLI can use it after the JVM exits without an explicit path.
 
 ## Isolation
 

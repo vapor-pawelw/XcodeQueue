@@ -43,7 +43,7 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 		return errors.New("this worker does not support Bazel diagnostics")
 	}
 	report, err := worker.DiagnoseBazel(ctx, snap, *job, ports.BazelDiagnosticOptions{
-		OutputBase: cmd.bazelOutputBase, ProbeIdle: cmd.probeIdle,
+		BazelLocation: cmd.bazelLocation, ProbeIdle: cmd.probeIdle,
 	})
 	if err != nil {
 		return err
@@ -94,12 +94,23 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 		fmt.Fprintln(&text, "The builder remains blocked. Only a separate recheck can verify the checkout and restore it.")
 	} else {
 		fmt.Fprintln(&text, "Read-only observation. No command was sent to Bazel. This does not clear a block or confirm idle activity.")
-		if cmd.bazelOutputBase != "" &&
-			report.Observation == "no_live_candidates" && report.OutputBase == "retired_records_match" &&
+		if report.Observation == "no_live_candidates" && report.OutputBase == "retired_records_match" &&
 			report.LaunchMatches && report.ClientRecorded {
 			fmt.Fprintf(&text, "Review xq status %s --json and confirm the same job and block token.\n", report.Job)
-			fmt.Fprintln(&text, "Use the original path once, either for the initial check or after a refusal while Bazel was running.")
-			fmt.Fprintf(&text, "  xq recheck %s --if-block TOKEN --bazel-output-base PATH\n", report.Job)
+			var option string
+			switch {
+			case cmd.bazelLocation.OutputBase != "":
+				option = " --bazel-output-base PATH"
+			case cmd.bazelLocation.SearchRoot != "":
+				option = " --bazel-search-root PATH"
+			}
+			fmt.Fprintln(&text, "Use the same options once, for the first check or when new retirement evidence resolves a previous refusal.")
+			fmt.Fprintf(&text, "  xq recheck %s --if-block TOKEN%s\n", report.Job, option)
+		} else if report.OutputBase == "output_base_not_found" || report.OutputBase == "search_incomplete" {
+			fmt.Fprintln(&text, "If the wrapper uses a custom cache, inspect that directory without starting Bazel.")
+			fmt.Fprintf(&text, "  xq doctor --bazel %s --bazel-search-root PATH\n", report.Job)
+		} else if report.OutputBase == "hint_unavailable" || report.OutputBase == "search_root_unavailable" {
+			fmt.Fprintf(&text, "Check the path or try automatic discovery with xq doctor --bazel %s.\n", report.Job)
 		}
 	}
 	_, err = io.WriteString(out, text.String())

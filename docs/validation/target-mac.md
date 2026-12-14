@@ -370,6 +370,23 @@ automatically. Both runs retained the server PID and allowed a queued
 successor. This fixture exercises build supervision independently of a
 project's test suite.
 
+### Finding an output base after the JVM retires
+
+An additional real Xcode fixture used Bazel 9.0.0, an older worker and a
+nested `rules_xcodeproj.noindex/build_output_base` inside a disposable
+user cache. No workspace symlinks or output-base flags were available
+to the queue. After the JVM shut down on its own, `08d3427` reported
+`output_base_not_found`. The updated CLI reported `retired_records_match`
+without a hint. In a separate build the worker retained the location of
+a verified JVM in a custom directory before group cleanup. Both targeted
+checks restored the original Git revision, kept Xcode's exit 65 and
+allowed the next job to finish.
+
+The `retired` and `remembered` cases of `TestXcodeBazelFailure` cover an
+older pool worker with an explicitly scoped cache search and a new
+single-builder worker with a private per-job record. These cases and
+`busy` passed with local Bazel 7.6.1, 8.4.2 and 9.0.0 binaries.
+
 ### Checking a previously blocked checkout
 
 Run the updated binary from the affected repository. `xq doctor` exits
@@ -381,11 +398,11 @@ unverified checkout or a stale block prevents release. Check
 `xq status --history-limit 0` for current builder health. The original
 job diagnostic remains part of history.
 
-An earlier refusal while the original JVM was running does not consume
-the token. If the server exits on its own, follow the
+A refusal leaves the block token intact. If the original server exits
+or a previously unknown location is found, the
 [retired-server procedure](../../README.md#after-a-live-server-exits)
-once for the same block. The agent needs its original token and the
-confirmed absolute output base. It must not poll for the transition.
+allows one follow-up when there is new evidence of retirement.
+The agent must verify the original job and token and avoid polling.
 `process_unverified` describes the builder block. The associated completed
 job can retain its `tool_activity_unverified` diagnostic even after the
 builder is healthy.
@@ -401,9 +418,11 @@ binary from a worktree of the same repository or pass its path with
 xq -C /path/to/worktree doctor --bazel job-12 --json
 ```
 
-If a wrapper chose a custom output base and you already know its **original**
-path, append `--bazel-output-base /known/path`. It is only consulted when
-checking records after a server exits. Do not start a client to discover it.
+Start without a hint. For a wrapper's custom cache, append
+`--bazel-search-root /known/cache`. If you know the original output base,
+you can use `--bazel-output-base /known/base` instead. These mutually
+exclusive options apply only after the JVM exits. Do not start a new
+client to discover the path.
 
 The report compares the original launch with the job's saved process identity,
 inspects the same live candidates as completion, and checks server files and
@@ -424,6 +443,12 @@ verification by the exact `recheck` command from `xq status JOB`.
 | `client_connected`, `client_present` | Another client or connection is visible. Leave the builder alone. |
 | `live_records_match` | The passive identity checks match. No request was made to test the command lock. |
 | `no_live_candidates`, `output_base` | The original server may have exited. For eligible tool blocks XQ also reports the result of reading the remaining output-base records. |
+| `output_base_not_found` | No matching client in the known locations. For a custom cache, try `--bazel-search-root` with that directory. |
+| `hint_unavailable`, `search_root_unavailable` | An explicit location cannot be used. Check the path or omit that option for automatic discovery. |
+| `search_incomplete` | The cache exceeds the search budget or cannot be read. Use a narrower cache root or the exact directory. |
+| `multiple_output_bases` | Several clients could match. Keep the block and the original records. |
+| `location_record_unreadable`, `recorded_base_changed` | The worker's saved location, directory identity or client lock cannot be confirmed. A different path cannot override this. |
+| `retired_records_match` | The observed records match the original job. Only a separate, token-checked recheck can restore the checkout. |
 
 Only the dedicated `--bazel` report is intended for sharing. It emits
 fixed categories, counts and a numbered job reference. Keep ordinary status,
@@ -478,9 +503,17 @@ elapsed time or empty process list alone never releases the slot.
 - XQ considers the recorded command's output path, the slot output base
   and [Bazel's workspace-derived locations](https://bazel.build/versions/9.0.0/remote/output-directories).
   Bazel 9 [changed the default macOS cache location](https://github.com/bazelbuild/bazel/blob/9.0.0/src/main/cpp/blaze_util_darwin.cc#L90-L125).
-  If a wrapper chose an undisclosed location, pass its original absolute
-  output base with `--bazel-output-base PATH`. This is a location hint.
-  All identity, timing and checkout checks still apply.
+  A worker that identifies the live JVM can retain a small private
+  `logs/<stored-job-id>.bazel` file on refusal. It binds the launch time,
+  canonical directory and filesystem identities of that directory and
+  its lock. It contains no command arguments or server connection data.
+- For older jobs XQ checks the `DO_NOT_BUILD_HERE` workspace marker in
+  the current user's Bazel caches. This includes nested directories used by
+  [rules_xcodeproj](https://github.com/MobileNativeFoundation/rules_xcodeproj/blob/main/xcodeproj/internal/templates/runner.sh#L259).
+  Discovery examines at most five levels, 4,096 directories and 32,768
+  entries. It skips linked subdirectories, build products and installed
+  tools. An explicit search root restricts this lookup to the named
+  directory. A matching marker alone cannot establish retirement.
 - XQ checks the saved JVM arguments, installation, workspace and last
   client record. The client must have used that base during the job.
   The private server directory must reflect cleanup after the client's

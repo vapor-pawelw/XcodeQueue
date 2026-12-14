@@ -201,7 +201,7 @@ echo 'generated workspace'
 					t.Fatal("upgrade did not offer to recheck the original successful job")
 				}
 				if retired {
-					f.checkRetiredBazel(id, token, base, commit, server, retiredHelper)
+					f.checkRetiredBazel(id, token, base, commit, server, retiredHelper, false)
 					break
 				}
 				check := []string{"recheck", id, "--if-block", token}
@@ -390,7 +390,7 @@ echo 'generated workspace'
 
 // The original server reaches its idle timeout, sometimes after an earlier
 // refusal. Only the original job may release the slot.
-func (f *fixture) checkRetiredBazel(id, token, base, commit string, server int, wrapperHelper string) {
+func (f *fixture) checkRetiredBazel(id, token, base, commit string, server int, wrapperHelper string, useSearchRoot bool) {
 	t := f.t
 	t.Helper()
 	pidFile := filepath.Join(base, "server", "server.pid.txt")
@@ -426,6 +426,13 @@ func (f *fixture) checkRetiredBazel(id, token, base, commit string, server int, 
 			t.Fatalf("hidden base should not be guessed: %+v", report)
 		}
 		hint = []string{"--bazel-output-base", base}
+		if useSearchRoot {
+			hint = []string{"--bazel-search-root", filepath.Dir(base)}
+			if got := f.bazelReport(id, base, "--bazel-search-root", f.path("cache")); got.OutputBase != "output_base_not_found" {
+				t.Fatal("searched outside the specified root", got)
+			}
+			f.refuse(f.task, append(check, "--bazel-search-root", f.path("cache"))...)
+		}
 	}
 	report := f.bazelReport(id, base, hint...)
 	if report.Observation != "no_live_candidates" || report.OutputBase != "retired_records_match" ||
@@ -440,10 +447,10 @@ func (f *fixture) checkRetiredBazel(id, token, base, commit string, server int, 
 	f.refuse(f.task, append(check, "--bazel-output-base", f.path("cache"))...)
 	if hiddenBase {
 		f.refuse(f.task, check...)
-		check = append(check, "--bazel-output-base", base)
-		got := f.ok(f.task, "doctor", "--bazel", id, "--bazel-output-base", base)
-		if !strings.Contains(got.stdout, "xq recheck "+id+" --if-block TOKEN --bazel-output-base PATH") ||
-			strings.Contains(got.stdout, token) || strings.Contains(got.stdout, base) {
+		check = append(check, hint...)
+		got := f.ok(f.task, "doctor", "--bazel", id, hint[0], hint[1])
+		if !strings.Contains(got.stdout, "xq recheck "+id+" --if-block TOKEN "+hint[0]+" PATH") ||
+			strings.Contains(got.stdout, token) || strings.Contains(got.stdout, hint[1]) {
 			t.Fatal("expected a redacted retired-server hint for this job", got)
 		}
 	}

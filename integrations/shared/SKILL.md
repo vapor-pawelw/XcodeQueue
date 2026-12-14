@@ -63,7 +63,7 @@ Use the public `job-N` reference. An older worker can name that same job by its 
 - `job.outcome` is `failed`, `job.exit_code` is positive and `job.diagnostic.code` is `escaped_processes`.
 - `xcodebuild` or `xcrun xcodebuild` returned `failed` with exit 65 and `tool_activity_unverified` or `server_activity_unverified`. XQ must verify the nested Bazel activity. The long-lived server may still be busy.
 
-Otherwise report the block and stop. Keep the token locally as `TOKEN`. Request **one initial recheck**. Waiting jobs may start if the queue is unpaused. If the original Bazel server may have exited and you know its custom output base, see the retired-server check below before choosing the command.
+Otherwise report the block and stop. Keep the token locally as `TOKEN`. Request **one initial recheck**. Waiting jobs may start if the queue is unpaused. If the original Bazel server may have exited, check the records below before choosing the command.
 
 ```sh
 xq recheck JOB --if-block "$TOKEN"
@@ -80,25 +80,28 @@ A report never authorizes release. If the command is unavailable, the token is m
 
 ### If the original Bazel server has exited
 
-For your own `tool_activity_unverified` job or Xcode exit 65 with recorded Bazel activity, check the original records before the first recheck or once after a refusal while the server was live. Do not poll, repeat the initial recheck or proceed if the attempt history is unclear. Set `BASE` to the original absolute output base from the build configuration. Never guess it or start Bazel to find it.
+For your own `tool_activity_unverified` job or Xcode exit 65 with recorded Bazel activity, start with the passive report. Use the same updated executable for the report, status and recheck.
 
 ```sh
-xq doctor --bazel JOB --bazel-output-base "$BASE" --json
+xq doctor --bazel JOB --json
 xq status JOB --json
 ```
 
-Confirm the same source, commit, command, outcome, exit code and unchanged `job.recheck_token` from the original status. Require `launch_matches=true` and `bazel_client_recorded=true`.
+XQ can locate the original output base without build logs or symlinks. If an earlier path gave `hint_unavailable`, omit it. For `output_base_not_found` and a custom cache, add **one** option to the report. Use `--bazel-search-root "$CACHE"` for the wrapper's known cache directory or `--bazel-output-base "$BASE"` for its exact output base. Use absolute paths. Check the wrapper configuration or the generated Xcode project's `BAZEL_OUTPUT_BASE` setting locally. Never guess a path or start Bazel to find it.
 
-- For `observation=live_records_match`, use the plain command above only if this is the initial recheck.
-- For `observation=no_live_candidates` and `output_base=retired_records_match`, use the command below once instead.
-- Otherwise, or if any evidence is missing or changed, report the block and stop.
+Confirm the original source, commit, command, outcome, exit code and unchanged `job.recheck_token`. Require `launch_matches=true` and `bazel_client_recorded=true`.
 
-```sh
-xq recheck JOB --if-block "$TOKEN" --bazel-output-base "$BASE"
-xq status --history-limit 0
-```
+- With `observation=live_records_match`, only the initial plain recheck is eligible.
+- With `observation=no_live_candidates` and `output_base=retired_records_match`, use the **one** command matching the successful report. This can be the initial check or one follow-up when new evidence resolves an earlier live-server or missing-location refusal.
+- Otherwise stop. Never poll for retirement, repeat a refused retirement check or proceed with unclear attempt history.
 
-If refused, report the block and stop. After success, check for already queued work before submitting anything else.
+| Location used by the matching report | Single recheck command |
+| --- | --- |
+| Automatic | `xq recheck JOB --if-block "$TOKEN"` |
+| Known cache directory | `xq recheck JOB --if-block "$TOKEN" --bazel-search-root "$CACHE"` |
+| Exact output base | `xq recheck JOB --if-block "$TOKEN" --bazel-output-base "$BASE"` |
+
+If refused, report the block and stop. After success, check `xq status --history-limit 0` and the status of any waiting job before submitting anything else.
 
 ## Diagnose setup and builder issues
 

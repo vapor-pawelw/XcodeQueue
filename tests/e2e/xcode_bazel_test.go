@@ -14,7 +14,7 @@ import (
 // clean up. The client, JVM, command lock and released worker are real.
 func TestXcodeBazelFailure(t *testing.T) {
 	bazel := localBazel(t)
-	for _, mode := range []string{"automatic", "warm", "busy", "upgrade", "retired"} {
+	for _, mode := range []string{"automatic", "warm", "busy", "upgrade", "retired", "remembered"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)
 			current := f.xq
@@ -35,6 +35,12 @@ func TestXcodeBazelFailure(t *testing.T) {
 			var survivor string
 			if mode == "retired" {
 				idle = "5"
+				survivor = f.releasePath("xcode-helper")
+			}
+			if mode == "remembered" {
+				// The additional helper outlives the exit grace period. By
+				// the time of recheck the custom JVM will have retired too.
+				idle = "18"
 				survivor = f.releasePath("xcode-helper")
 			}
 			args := []string{"--ignore_all_rc_files", "--output_user_root=" + f.path("cache"), "--output_base=" + base, "--max_idle_secs=" + idle}
@@ -108,7 +114,11 @@ exit 65
 			if warmPID != 0 && server != warmPID {
 				t.Fatal("expected to reuse the original server")
 			}
+			location := filepath.Join(f.stateDir, "logs", f.storedJobID(id)+".bazel")
 			if mode == "automatic" || mode == "warm" {
+				if exists(location) {
+					t.Fatal("healthy job retained an unnecessary location record")
+				}
 				if job.Diagnostic != nil || job.RecheckToken != "" || !strings.Contains(f.ok(f.repo, "logs", id).stdout, "verified idle Bazel server") {
 					t.Fatalf("idle server not verified after Xcode exit: %s", outcome)
 				}
@@ -132,7 +142,25 @@ exit 65
 					t.Fatalf("missing the original client diagnosis: %+v", report)
 				}
 				if mode == "retired" {
-					f.checkRetiredBazel(id, token, base, commit, server, survivor)
+					f.checkRetiredBazel(id, token, base, commit, server, survivor, true)
+				} else if mode == "remembered" {
+					info, err := os.Stat(location)
+					if err != nil || info.Mode().Perm() != 0600 || !strings.Contains(readFile(t, location), base) {
+						t.Fatalf("no private output location after refusal: %v", err)
+					}
+					f.release(survivor)
+					f.eventually("original fixture JVM retired", func() (bool, string) {
+						return !alive(server) && !exists(pidFile), "server still live"
+					})
+					report := f.bazelReport(id, base)
+					if report.Observation != "no_live_candidates" || report.OutputBase != "retired_records_match" {
+						t.Fatalf("did not find the wrapper's original output base: %+v", report)
+					}
+					f.refuse(f.task, "recheck", id, "--if-block", token, "--bazel-output-base", f.path("cache"))
+					f.ok(f.task, "recheck", id, "--if-block", token)
+					if exists(pidFile) || !f.recheckStatus().ReadyToEdit {
+						t.Fatal("recheck restarted Bazel or failed to restore the checkout")
+					}
 				} else {
 					f.refuse(f.task, "recover")
 					f.checkLiveBazelReport(id, base, commit, token, server)
@@ -156,7 +184,7 @@ exit 65
 			}
 			f.waitRefReleased(id)
 			if got := f.checkoutState(f.builder); got != before || f.recheckStatus().Builder.Health != "healthy" ||
-				(mode != "retired" && !alive(server)) || !strings.Contains(f.ok(f.task, "logs", id).stdout, "fixture test failed") {
+				(mode != "retired" && mode != "remembered" && !alive(server)) || !strings.Contains(f.ok(f.task, "logs", id).stdout, "fixture test failed") {
 				t.Fatalf("lost builder state, server or original test output: %+v", got)
 			}
 		})

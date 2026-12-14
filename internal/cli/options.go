@@ -34,9 +34,9 @@ type command struct {
 	capture  bool
 	includes []string
 
-	historyLimit    *int // nil includes all completed jobs.
-	bazelOutputBase string
-	probeIdle       bool
+	historyLimit  *int // nil includes all completed jobs.
+	bazelLocation ports.BazelLocation
+	probeIdle     bool
 }
 
 func parse(args []string) (command, error) {
@@ -66,13 +66,17 @@ func parse(args []string) (command, error) {
 		})
 	}
 	if cmd.name == "doctor" || cmd.name == "recheck" {
-		flags.Func("bazel-output-base", "", func(path string) error {
-			if !filepath.IsAbs(path) || filepath.Clean(path) == "/" || cmd.bazelOutputBase != "" {
-				return errors.New("expected one absolute Bazel output base path")
-			}
-			cmd.bazelOutputBase = path
-			return nil
-		})
+		location := func(name string, target *string) {
+			flags.Func(name, "", func(path string) error {
+				if !filepath.IsAbs(path) || filepath.Clean(path) == "/" || cmd.bazelLocation.Provided() {
+					return errors.New("expected one absolute Bazel output base or search root")
+				}
+				*target = path
+				return nil
+			})
+		}
+		location("bazel-output-base", &cmd.bazelLocation.OutputBase)
+		location("bazel-search-root", &cmd.bazelLocation.SearchRoot)
 	}
 	switch cmd.name {
 	case "init":
@@ -198,10 +202,10 @@ func parse(args []string) (command, error) {
 		return command{}, errors.New("xq run: --include requires --snapshot")
 	case cmd.historyLimit != nil && cmd.jobRef != "":
 		return command{}, errors.New("xq status: --history-limit cannot be used with a job reference")
-	case cmd.name == "doctor" && cmd.bazelOutputBase != "" && cmd.jobRef == "":
-		return command{}, errors.New("xq doctor: --bazel-output-base requires --bazel JOB")
-	case cmd.probeIdle && (cmd.jobRef == "" || cmd.bazelOutputBase != ""):
-		return command{}, errors.New("xq doctor: --probe-idle requires --bazel JOB and does not accept a replacement output base")
+	case cmd.name == "doctor" && cmd.bazelLocation.Provided() && cmd.jobRef == "":
+		return command{}, errors.New("xq doctor: --bazel-output-base and --bazel-search-root require --bazel JOB")
+	case cmd.probeIdle && (cmd.jobRef == "" || cmd.bazelLocation.Provided()):
+		return command{}, errors.New("xq doctor: --probe-idle requires --bazel JOB and does not accept output base options")
 	case cmd.name == "recheck" && cmd.ifBlock == "":
 		return command{}, errors.New("xq recheck requires --if-block TOKEN from xq status JOB --json")
 	case cmd.ifQueue != "" && cmd.abort:

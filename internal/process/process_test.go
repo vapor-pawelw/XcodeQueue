@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -315,6 +316,22 @@ func TestStopAfterNaturalExitIsIgnored(t *testing.T) {
 	case <-h.Stopping():
 		t.Fatal("natural exit must not signal stopping")
 	default:
+	}
+}
+
+func TestSignalGroupsAfterExit(t *testing.T) {
+	members := []procInfo{{PGID: 22}, {PGID: 22}, {PGID: 33}}
+	if got := signalGroups(11, members, true); !slices.Equal(got, []int{22, 33}) {
+		t.Fatalf("included a group with no live members: %v", got)
+	}
+	if got := signalGroups(11, append(members, procInfo{PGID: 11}), true); !slices.Equal(got, []int{22, 33, 11}) {
+		t.Fatalf("lost survivors in the leader's group: %v", got)
+	}
+	if got := signalGroups(11, members, false); !slices.Equal(got, []int{11, 22, 33}) {
+		t.Fatalf("explicit stop dropped original group: %v", got)
+	}
+	if got := signalGroups(11, nil, false); !slices.Equal(got, []int{11}) {
+		t.Fatalf("lost the original group on failed scan: %v", got)
 	}
 }
 

@@ -255,8 +255,8 @@ func (r *Runner) Recover(ctx context.Context, reg model.Registration) error {
 
 // Recheck retries only the selected completed job's process block. It
 // never removes a pause, recovers an orphan or visits another slot's block.
-func (r *Runner) Recheck(ctx context.Context, reg model.Registration, jobID, token, bazelOutputBase string) error {
-	return r.recover(ctx, reg, &recheckTarget{jobID: jobID, token: token, bazelOutputBase: bazelOutputBase})
+func (r *Runner) Recheck(ctx context.Context, reg model.Registration, jobID, token string, location ports.BazelLocation) error {
+	return r.recover(ctx, reg, &recheckTarget{jobID: jobID, token: token, bazelLocation: location})
 }
 
 func (r *Runner) recover(ctx context.Context, reg model.Registration, target *recheckTarget) (err error) {

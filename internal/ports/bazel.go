@@ -29,11 +29,20 @@ type BazelReport struct {
 	IdleProbe      string           `json:"idle_probe,omitempty"`
 }
 
+// BazelLocation narrows lookup of a retired server. Neither path is
+// evidence of completion. The CLI accepts at most one of them.
+type BazelLocation struct {
+	OutputBase string
+	SearchRoot string
+}
+
+func (l BazelLocation) Provided() bool { return l.OutputBase != "" || l.SearchRoot != "" }
+
 // ProbeIdle is an explicit request to contact already verified live servers.
 // The zero value and the retired-server path are always passive.
 type BazelDiagnosticOptions struct {
-	OutputBase string
-	ProbeIdle  bool
+	BazelLocation
+	ProbeIdle bool
 }
 
 // DiagnosticStore reads an immutable revision without creating lock files.

@@ -26,3 +26,6 @@ func fileBirth(info os.FileInfo) time.Time { return info.ModTime() }
 func (*Supervisor) checkBazel(context.Context, clientCompletion) error {
 	return errUnsupported
 }
+
+func (*handle) captureBazelLocation() {}
+func (*handle) saveBazelLocation()    {}

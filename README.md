@@ -191,8 +191,8 @@ An agent can request one initial recheck of its own completed job using
 `job.recheck_token` from `xq status JOB --json`. This includes a normal
 failure with `escaped_processes` and an [Xcode exit 65 with nested
 Bazel activity](#when-xcode-runs-bazel). Its result stays failed.
-If the original Bazel server later exits, the skill allows
-[one follow-up with the original output base](#after-a-live-server-exits).
+If new evidence confirms that the original Bazel server has exited,
+the skill allows [one targeted follow-up](#after-a-live-server-exits).
 XQ verifies the checkout before releasing it. Queue-wide recovery, stopping
 a daemon and changing the pause state remain operator actions.
 
@@ -531,11 +531,10 @@ Starting a new server or running `bazel shutdown` can replace the evidence
 XQ needs.
 
 If the original Bazel server exited on its own, the job-specific recheck
-can verify the records it left in the output base. If a wrapper chose a
-custom directory that XQ cannot locate, add
-`--bazel-output-base /absolute/path/to/output-base` to the printed command.
-Use the original path from the wrapper configuration. Running `bazel info`
-to look it up could start another server.
+can verify the records it left in the output base. XQ searches standard
+Bazel caches and nested Xcode build directories even when there are no
+`bazel-bin` links or output paths in the log. See
+[how to check the original records](#after-a-live-server-exits).
 
 If verification fails, leave the checkout untouched. **Collect a report
 while the original processes are still running.** For example, from any
@@ -573,32 +572,50 @@ diagnostic cannot start a server, restore files or dispatch a job.
 
 #### After a live server exits
 
-The server can exit before the initial recheck or after a refusal while
-it was still live. At that point `--probe-idle` has no server to ask.
-If you know the **original absolute output base** from the build configuration,
-set `BASE` to that path. Keep the job reference and token from `xq status`.
+Use the updated CLI in the same repository. Choose the **completed job
+holding the builder**, even if another job is waiting. The account helper
+is `~/.local/share/xcodequeue/agents/xq`. Your shell may have a different
+version on `PATH`.
 
 ```sh
-xq doctor --bazel "$JOB" --bazel-output-base "$BASE" --json
+JOB=job-12
+xq doctor --bazel "$JOB" --json
 xq status "$JOB" --json
 ```
 
-Look for `no_live_candidates`, `retired_records_match`, and both
-`launch_matches` and `bazel_client_recorded` set to true. Check the source,
-commit, command, outcome, exit code and unchanged `job.recheck_token`.
+Start without a path. XQ looks for the original workspace and client
+records. It can do this for a job run by an older worker. If a wrapper
+uses a custom cache, choose one of the following options for `doctor`.
+Do not run `bazel info` to find the path. It can start a new server.
+
+| What you know | Option to add |
+| --- | --- |
+| The wrapper's own cache directory | `--bazel-search-root "$CACHE"` |
+| The original output base itself | `--bazel-output-base "$BASE"` |
+
+Use absolute paths from the wrapper configuration or a generated Xcode
+project's `BAZEL_OUTPUT_BASE` setting. A missing explicit path gives
+`hint_unavailable` or `search_root_unavailable`. Omit that option to try
+automatic discovery.
+
 For a `tool_activity_unverified` job or Xcode exit 65 with recorded Bazel
-activity, use the following command once with the same token and path.
-This replaces the initial recheck if you have not tried it yet.
+activity, look for **both** `observation=no_live_candidates` and
+`output_base=retired_records_match`. Require `launch_matches=true` and
+`bazel_client_recorded=true`. Confirm the source, commit, command, outcome,
+exit code and unchanged `job.recheck_token` locally. Set `TOKEN` to that
+token. Add the same location option to `recheck` only if you used one
+for the matching report.
 
 ```sh
-xq recheck "$JOB" --if-block "$TOKEN" --bazel-output-base "$BASE"
+xq recheck "$JOB" --if-block "$TOKEN"
 xq status --history-limit 0
 ```
 
-XQ repeats its checks under lock and refuses if a server is live. A
-successful recheck can start waiting jobs on an unpaused queue. Check
-their status before submitting more work. If the evidence is incomplete
-or verification fails, stop and preserve the block.
+Use this once, either as the initial check or when new records resolve a
+previous live-server or missing-location refusal. XQ repeats the checks
+under lock. A refusal keeps the block in place. A successful recheck
+preserves the original test result and can start waiting jobs if the
+queue is unpaused. Check those jobs before submitting more work.
 
 ## State, logs, and cleanup
 

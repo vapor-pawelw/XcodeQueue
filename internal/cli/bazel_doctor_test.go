@@ -15,7 +15,12 @@ func TestDoctorBazelUsage(t *testing.T) {
 	for _, args := range [][]string{
 		{"--bazel"}, {"--bazel", ""}, {"--bazel", "--json"},
 		{"--bazel", "job-6", "--bazel", "job-6"},
-		{"--bazel-output-base", "/base"},
+		{"--bazel-output-base", "/base"}, {"--bazel-search-root", "/cache"},
+		{"--bazel", "job-6", "--bazel-search-root", "relative"},
+		{"--bazel", "job-6", "--bazel-search-root", "/"},
+		{"--bazel", "job-6", "--bazel-output-base", "/a", "--bazel-search-root", "/b"},
+		{"--bazel", "job-6", "--bazel-search-root", "/a", "--bazel-search-root", "/b"},
+		{"--bazel", "job-6", "--bazel-search-root", "/a", "--probe-idle"},
 		{"--bazel", "job-6", "--bazel-output-base", "relative"},
 		{"--bazel", "job-6", "--bazel-output-base", "/"},
 		{"--bazel", "job-6", "--bazel-output-base", "/one", "--bazel-output-base", "/two"},

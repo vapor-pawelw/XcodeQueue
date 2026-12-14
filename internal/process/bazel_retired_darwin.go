@@ -32,7 +32,7 @@ func checkRetiredBazel(ctx context.Context, c clientCompletion, since startTime,
 	if err != nil || !recordedBazelClient(tools) {
 		return errors.New("the original worker did not record a Bazel client. A wrapper alone cannot confirm server activity")
 	}
-	base, err := retiredBazelBase(spec, since)
+	base, err := retiredBazelBase(ctx, spec, since)
 	if err != nil {
 		return err
 	}
@@ -61,7 +61,7 @@ func checkRetiredBazel(ctx context.Context, c clientCompletion, since startTime,
 	if members, err := liveMembers(c.leader); err != nil || len(members) != 0 {
 		return errors.New("the original job group could not be verified stopped")
 	}
-	if current, err := retiredBazelBase(spec, since); err != nil || current != base {
+	if current, err := retiredBazelBase(ctx, spec, since); err != nil || current != base {
 		return errors.New("the Bazel output base changed during verification")
 	}
 	after, err := retiredBazelEvidence(spec, base, lock, since)
@@ -76,29 +76,79 @@ func checkRetiredBazel(ctx context.Context, c clientCompletion, since startTime,
 	return nil
 }
 
-// Look only at the job's own output base, slot and the standard Bazel
-// locations for this workspace. Never run 'bazel info' to discover a path.
-func retiredBazelBase(spec ports.ProcessSpec, since startTime) (string, error) {
-	return locateBazelBase(spec, since, spec.ClientExit.Recheck.BazelOutputBase)
+// Keep location discovery independent of liveness. Never run Bazel to
+// find a path: that could replace the records we need to inspect.
+func retiredBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTime) (string, error) {
+	return locateBazelBase(ctx, spec, since, spec.ClientExit.Recheck.BazelLocation)
 }
 
-func locateBazelBase(spec ports.ProcessSpec, since startTime, supplied string) (string, error) {
+var checkHint = &bazelRecordError{"hint_mismatch", "the supplied Bazel location does not match the recorded job"}
+
+func locateBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTime, loc ports.BazelLocation) (string, error) {
 	root := bazelBuilderRoot(spec)
 	dir, err := filepath.EvalSymlinks(spec.Directory)
 	if root == "" || err != nil || dir != root && !strings.HasPrefix(dir, root+"/") {
 		return "", checkBuilder
 	}
-	paths, err := bazelOutputPaths(spec, root, dir, supplied)
+	recorded, err := recordedBazelBase(spec.Log, since)
 	if err != nil {
 		return "", err
 	}
 	var hint string
-	if path := supplied; path != "" {
-		hint, err = filepath.EvalSymlinks(path)
+	if loc.OutputBase != "" {
+		hint, err = filepath.EvalSymlinks(loc.OutputBase)
 		if err != nil || hint == "/" {
 			return "", &bazelRecordError{"hint_unavailable", "could not resolve the supplied Bazel output base"}
 		}
 	}
+	paths, roots, err := bazelOutputPaths(spec, root, dir, hint, recorded)
+	if err != nil {
+		return "", err
+	}
+	found, err := recentBazelBase(paths, since)
+	if err != nil {
+		return "", err
+	}
+
+	// Explicit startup flags in the command remain authoritative. With
+	// neither a recorded location nor an exact hint, look for a wrapper's
+	// workspace marker. If the caller narrows the search, require a match
+	// inside that root even when a direct candidate was available.
+	if loc.SearchRoot != "" || (hint == "" && recorded == "" && len(roots) > 0) {
+		searchRoots := roots
+		if loc.SearchRoot != "" {
+			searchRoots = []string{loc.SearchRoot}
+		}
+		matches, err := searchBazelBases(ctx, root, dir, searchRoots, loc.SearchRoot != "")
+		if err != nil {
+			return "", err
+		}
+		candidate, err := recentBazelBase(matches, since)
+		if err != nil {
+			return "", err
+		}
+		switch {
+		case found != "" && candidate != "" && found != candidate:
+			// A wrapper may have used both the outer and nested bases.
+			return "", checkMultipleBases
+		case loc.SearchRoot != "" && (found != "" || len(roots) == 0) && candidate != found:
+			return "", checkHint
+		case candidate != "":
+			found = candidate
+		}
+	}
+	if found == "" {
+		return "", &bazelRecordError{"output_base_not_found", "could not locate the original Bazel output base. Use doctor --bazel JOB --bazel-search-root PATH for a custom cache without starting Bazel"}
+	}
+	if recorded != "" && found != recorded || hint != "" && found != hint {
+		return "", checkHint
+	}
+	return found, nil
+}
+
+// Do not open the lock during discovery. Closing another descriptor to
+// this inode would release the process's fcntl guard during the second scan.
+func recentBazelBase(paths []string, since startTime) (string, error) {
 	var found string
 	for _, path := range paths {
 		base, err := filepath.EvalSymlinks(path)
@@ -119,20 +169,14 @@ func locateBazelBase(spec ports.ProcessSpec, since startTime, supplied string) (
 			continue
 		}
 		if found != "" && found != base {
-			return "", &bazelRecordError{"multiple_output_bases", "multiple Bazel output bases were used in this checkout"}
+			return "", checkMultipleBases
 		}
 		found = base
-	}
-	if found == "" {
-		return "", &bazelRecordError{"output_base_not_found", "could not locate the original Bazel output base. For a custom path use --bazel-output-base without starting Bazel"}
-	}
-	if hint != "" && hint != found {
-		return "", &bazelRecordError{"hint_mismatch", "the supplied Bazel output base does not match the recorded job"}
 	}
 	return found, nil
 }
 
-func bazelOutputPaths(spec ports.ProcessSpec, root, dir, supplied string) ([]string, error) {
+func bazelOutputPaths(spec ports.ProcessSpec, root, dir, supplied, recorded string) ([]string, []string, error) {
 	var output, userRoot string
 	for i, arg := range spec.Argv {
 		key, value, hasValue := strings.Cut(arg, "=")
@@ -149,19 +193,19 @@ func bazelOutputPaths(spec ports.ProcessSpec, root, dir, supplied string) ([]str
 			value = spec.Argv[i+1]
 		}
 		if !filepath.IsAbs(value) || *dest != "" {
-			return nil, &bazelRecordError{"ambiguous_flags", "ambiguous Bazel output path in the recorded command"}
+			return nil, nil, &bazelRecordError{"ambiguous_flags", "ambiguous Bazel output path in the recorded command"}
 		}
 		*dest = value
 	}
 	if output != "" {
-		return []string{output}, nil
+		return []string{output}, nil, nil
 	}
 
 	var paths []string
 	roots := []string{userRoot}
 	if userRoot == "" {
 		roots = bazelDefaultRoots()
-		for _, path := range []string{spec.BazelOutputBase, supplied} {
+		for _, path := range []string{spec.BazelOutputBase, supplied, recorded} {
 			if path != "" {
 				paths = append(paths, path)
 			}
@@ -174,10 +218,13 @@ func bazelOutputPaths(spec ports.ProcessSpec, root, dir, supplied string) ([]str
 			paths = append(paths, filepath.Join(r, key))
 		}
 		if ws == root {
-			return paths, nil
+			if userRoot != "" {
+				return paths, nil, nil
+			}
+			return paths, roots, nil
 		}
 	}
-	return nil, checkWorkspace
+	return nil, nil, checkWorkspace
 }
 
 func bazelDefaultRoots() []string {
@@ -191,7 +238,8 @@ func bazelDefaultRoots() []string {
 	// The operator requesting a recheck can have different XDG settings
 	// from the original worker.
 	cache, _ := os.UserCacheDir()
-	for _, path := range []string{os.Getenv("XDG_CACHE_HOME"), cache} {
+	home, _ := os.UserHomeDir()
+	for _, path := range []string{os.Getenv("XDG_CACHE_HOME"), cache, filepath.Join(home, ".cache")} {
 		if filepath.IsAbs(path) {
 			roots = append(roots, filepath.Join(path, "bazel", name))
 		}
@@ -246,8 +294,7 @@ func retiredBazelEvidence(spec ports.ProcessSpec, base string, lock *os.File, si
 		return zero, checkWorkspaceFile
 	}
 	jobDir, err := filepath.EvalSymlinks(spec.Directory)
-	if err != nil || jobDir != layout.workspace &&
-		!strings.HasPrefix(jobDir, layout.workspace+"/") && !strings.HasPrefix(layout.workspace, jobDir+"/") {
+	if err != nil || !relatedBazelWorkspace(jobDir, layout.workspace) {
 		return zero, &bazelRecordError{"other_workspace", "the retired server belongs to a different workspace in the builder"}
 	}
 	if !retiredClientMatches(client, layout.workspace, exit) {
