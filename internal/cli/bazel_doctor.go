@@ -22,44 +22,9 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 	if err != nil {
 		return errors.New("cannot read the registered queue for this report")
 	}
-	state, ok := q.store.(ports.DiagnosticStore)
-	if !ok {
-		return errors.New("the queue does not support passive diagnostics")
-	}
-	snap, err := state.DiagnosticSnapshot(ctx)
-	if err != nil || snap.Registration != q.reg {
-		return errors.New("cannot read a consistent queue for this report")
-	}
-	job := resolveJob(snap, cmd.jobRef)
-	if job == nil {
-		return errors.New("job not found in this queue")
-	}
-	_, token := snap.JobRecheck(*job)
-	if token == "" || !job.CanCheckBazel() {
-		return errors.New("no eligible process block for this job. Check its current status locally")
-	}
-	worker, ok := c.worker.(ports.BazelDiagnostics)
-	if !ok {
-		return errors.New("this worker does not support Bazel diagnostics")
-	}
-	report, err := worker.DiagnoseBazel(ctx, snap, *job, ports.BazelDiagnosticOptions{
-		BazelLocation: cmd.bazelLocation, ProbeIdle: cmd.probeIdle,
-	})
+	report, err := c.observeBazelBlock(ctx, q, cmd)
 	if err != nil {
 		return err
-	}
-	// A timer or another operator can move the queue while we inspect it.
-	// Never present an observation as belonging to a later block.
-	after, err := state.DiagnosticSnapshot(ctx)
-	if err != nil || after.Registration != q.reg {
-		return errors.New("could not confirm the same queue after observation")
-	}
-	current := findStoredJob(after, job.ID)
-	if current == nil {
-		return errors.New("job changed during observation")
-	}
-	if _, now := after.JobRecheck(*current); now != token || !current.CanCheckBazel() {
-		return errors.New("the block changed during observation. Check the current status locally")
 	}
 	if cmd.json {
 		return json.NewEncoder(out).Encode(report)
@@ -115,4 +80,69 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 	}
 	_, err = io.WriteString(out, text.String())
 	return err
+}
+
+func (c *CLI) observeBazelBlock(ctx context.Context, q queue, cmd *command) (ports.BazelReport, error) {
+	state, ok := q.store.(ports.DiagnosticStore)
+	if !ok {
+		return ports.BazelReport{}, errors.New("the queue does not support passive diagnostics")
+	}
+	snap, err := state.DiagnosticSnapshot(ctx)
+	if err != nil || snap.Registration != q.reg {
+		return ports.BazelReport{}, errors.New("cannot read a consistent queue for this report")
+	}
+	job := resolveJob(snap, cmd.jobRef)
+	if job == nil {
+		return ports.BazelReport{}, errors.New("job not found in this queue")
+	}
+	_, token := snap.JobRecheck(*job)
+	if token == "" || (cmd.ifBlock != "" && cmd.ifBlock != token) {
+		return ports.BazelReport{}, errors.New("no eligible process block for this job. Check its current status locally")
+	}
+	worker, ok := c.worker.(ports.BazelDiagnostics)
+	if !ok {
+		return ports.BazelReport{}, errors.New("this worker does not support Bazel diagnostics")
+	}
+	report, err := worker.DiagnoseBazel(ctx, snap, *job, ports.BazelDiagnosticOptions{
+		BazelLocation: cmd.bazelLocation, ProbeIdle: cmd.name == "doctor" && cmd.probeIdle,
+	})
+	if err != nil {
+		return ports.BazelReport{}, err
+	}
+	// A timer or another operator can move the queue while we inspect it.
+	// Never present an observation as belonging to a later block.
+	after, err := state.DiagnosticSnapshot(ctx)
+	if err != nil || after.Registration != q.reg {
+		return ports.BazelReport{}, errors.New("could not confirm the same queue after observation")
+	}
+	current := findStoredJob(after, job.ID)
+	if current == nil {
+		return ports.BazelReport{}, errors.New("job changed during observation")
+	}
+	if _, now := after.JobRecheck(*current); now != token {
+		return ports.BazelReport{}, errors.New("the block changed during observation. Check the current status locally")
+	}
+	return report, ctx.Err()
+}
+
+// Collect once, after recovery has released worker ownership, only for a
+// refused Bazel probe. Observe the same registration, admission and block
+// on both sides of the read. Never retry recovery or send another command.
+func (c *CLI) recheckFailure(ctx context.Context, q queue, cmd *command, cause error) error {
+	var refusal *ports.BazelRefusal
+	if !errors.As(cause, &refusal) || refusal.Code == "" || ctx.Err() != nil {
+		return cause
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	report, err := c.observeBazelBlock(ctx, q, cmd)
+	if err != nil {
+		return cause
+	}
+	report.AtRecheck = refusal.Code
+	line, err := json.Marshal(report)
+	if err != nil {
+		return cause
+	}
+	return fmt.Errorf("%w\nFor support, share only this JSON line. No further command was sent to Bazel.\n%s", cause, line)
 }

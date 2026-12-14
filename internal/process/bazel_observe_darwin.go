@@ -48,11 +48,6 @@ func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, l
 		return r
 	}
 	r.ClientRecorded = recordedBazelClient(tools)
-	if model.IsXcodeBuildExit65(spec.Argv, spec.ClientExit.Code) && len(tools) > 0 {
-		exit := *spec.ClientExit
-		exit.RequireIdleServer = true
-		spec.ClientExit = &exit
-	}
 	if tool, ok := s.daemonTool(spec.Argv[0]); ok {
 		tools = addTool(tools, tool)
 	}
@@ -84,7 +79,7 @@ func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, l
 		r.Observation = "group_active"
 	case r.Unknown != 0:
 		r.Observation = "unattributed_process"
-	case r.Observation == "no_live_candidates" && spec.ClientExit.RequireIdleServer:
+	case r.Observation == "no_live_candidates" && spec.ClientExit.NeedsServerProof():
 		r.OutputBase = observeBazelBase(ctx, spec, since, opts.BazelLocation)
 	case opts.Provided():
 		r.OutputBase = "not_used"
@@ -105,7 +100,7 @@ func (s *Supervisor) probeObservedBazel(ctx context.Context, c clientCompletion,
 	}
 	exit := c.spec.ClientExit
 	if exit == nil || exit.Recheck != nil || c.onExit || len(servers) == 0 ||
-		exit.Code != 0 && !model.IsXcodeBuildExit65(c.spec.Argv, exit.Code) {
+		!model.MayCheckDaemonExit(exit.Code) {
 		return "not_attempted"
 	}
 	for proc := range servers {
@@ -169,7 +164,7 @@ func (s *Supervisor) observeBazelCandidates(ctx context.Context, spec ports.Proc
 				r.Observation = string(checkSurvivorTime)
 			case c.Check != "matched":
 				r.Observation = c.Check
-			case spec.ClientExit.RequireIdleServer && c.Started == "after_exit":
+			case spec.ClientExit.NeedsServerProof() && c.Started == "after_exit":
 				r.Observation = "replacement_server"
 			}
 		}

@@ -16,6 +16,7 @@ type BazelReport struct {
 	Platform       string           `json:"platform"`
 	Block          string           `json:"block"`
 	AtExit         string           `json:"at_exit"`
+	AtRecheck      string           `json:"at_recheck,omitempty"`
 	LogSurvivors   []string         `json:"log_survivors,omitempty"`
 	Observation    string           `json:"observation"`
 	ClientRecorded bool             `json:"bazel_client_recorded"`
@@ -28,6 +29,16 @@ type BazelReport struct {
 	OutputBase     string           `json:"output_base,omitempty"`
 	IdleProbe      string           `json:"idle_probe,omitempty"`
 }
+
+// BazelRefusal carries a fixed probe classification through recovery.
+// Err is for the local operator only. Never copy it into a support report.
+type BazelRefusal struct {
+	Code string
+	Err  error
+}
+
+func (e *BazelRefusal) Error() string { return e.Err.Error() }
+func (e *BazelRefusal) Unwrap() error { return e.Err }
 
 // BazelLocation narrows lookup of a retired server. Neither path is
 // evidence of completion. The CLI accepts at most one of them.

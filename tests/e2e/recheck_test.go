@@ -48,7 +48,12 @@ func TestRecheckFailedBuildFromReleasedWorker(t *testing.T) {
 		t.Fatal("updated helper cannot recheck the original process block")
 	}
 	check := []string{"recheck", id, "--if-block", token}
-	f.refuse(f.task, "doctor", "--bazel", id, "--json")
+	// A process block can be inspected regardless of the outer executable.
+	// A helper-only job has no daemon to probe or discharge via a hint.
+	if got := f.ok(f.task, "doctor", "--bazel", id, "--json", "--probe-idle"); !strings.Contains(got.stdout, `"observation":"no_bazel_probe"`) ||
+		!strings.Contains(got.stdout, `"idle_probe":"not_attempted"`) {
+		t.Fatalf("unexpected helper diagnosis: %s", got)
+	}
 	f.refuse(f.task, append(check, "--bazel-output-base", f.home)...)
 	next, _ := f.submit(f.task, nil, fixtureArgv("touch="+f.path("ran")))
 	for _, path := range []string{first, last} {

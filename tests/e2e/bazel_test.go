@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -27,6 +28,56 @@ func localBazel(t *testing.T) string {
 	return bazel
 }
 
+// Released workers recorded a nested client only by its kernel command
+// name. A symlink named bazel still exposes the actual file's name on
+// Darwin. Only the upgrade fixtures need a conventional installation.
+func legacyBazel(t *testing.T, path string) string {
+	t.Helper()
+	actual, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name := filepath.Base(actual); name == "bazel" || strings.HasPrefix(name, "bazel-") {
+		return path
+	}
+	return copyBazel(t, actual, "bazel")
+}
+
+func copyBazel(t *testing.T, path, name string) string {
+	t.Helper()
+	dest := filepath.Join(t.TempDir(), name)
+	if out, err := exec.Command("/bin/cp", "-L", path, dest).CombinedOutput(); err != nil {
+		t.Fatalf("stage fixture client: %v: %s", err, out)
+	}
+	return dest
+}
+
+// Keep the real client present until a released worker has sampled it.
+// Only this fixture owns the fresh output base. Closing the descriptor
+// also releases the client if an assertion fails, without a helper process.
+func (f *fixture) submitWithBazelSample(dir, base string, argv []string) string {
+	f.t.Helper()
+	if err := os.MkdirAll(base, 0700); err != nil {
+		f.t.Fatal(err)
+	}
+	lock, err := os.OpenFile(filepath.Join(base, "lock"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer lock.Close()
+	fl := syscall.Flock_t{Type: syscall.F_WRLCK, Whence: 0, Len: 1}
+	if err := syscall.FcntlFlock(lock.Fd(), syscall.F_SETLK, &fl); err != nil {
+		f.t.Fatal(err)
+	}
+	id, _ := f.submit(dir, nil, argv)
+	path := filepath.Join(f.stateDir, "logs", f.storedJobID(id)+".daemons")
+	f.eventually("released worker observed the Bazel client", func() (bool, string) {
+		tools, err := os.ReadFile(path)
+		return err == nil && strings.Contains("\n"+string(tools), "\nbazel\n"), string(tools)
+	})
+	return id
+}
+
 func installBazelWorkspace(f *fixture, script string) {
 	t := f.t
 	t.Helper()
@@ -44,7 +95,7 @@ func installBazelWorkspace(f *fixture, script string) {
 }
 
 func TestBazelIdleServer(t *testing.T) {
-	bazel := localBazel(t)
+	executable := localBazel(t)
 	for _, mode := range []string{"direct", "steve", "recheck", "draining", "draining-relay", "no-idle-tasks", "expired", "failed", "cancelled", "upgrade", "replacement", "retired", "retired-wrapper"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)
@@ -52,7 +103,9 @@ func TestBazelIdleServer(t *testing.T) {
 			draining := mode == "draining" || mode == "draining-relay"
 			retired := mode == "retired" || mode == "retired-wrapper"
 			upgrade := mode == "upgrade" || mode == "replacement" || retired
+			bazel := executable
 			if upgrade {
+				bazel = legacyBazel(t, executable)
 				f.xq = releasedBinary(t, "9cf4d1b")
 			}
 			// The wrapper waits for real Bazel. A second surviving process
@@ -146,7 +199,12 @@ echo 'generated workspace'
 				argv = append([]string{"./steve", "focus", fixtureBinary, release, mode}, argv...)
 			}
 			subdir := filepath.Join(f.task, "app")
-			id, _ := f.submit(subdir, nil, argv)
+			var id string
+			if upgrade {
+				id = f.submitWithBazelSample(subdir, base, argv)
+			} else {
+				id, _ = f.submit(subdir, nil, argv)
+			}
 			if mode == "cancelled" {
 				f.awaitFile(release + ".pid")
 				f.ok(f.task, "cancel", id)
@@ -282,8 +340,13 @@ echo 'generated workspace'
 				if report := f.bazelReport(id, base); report.AtExit != "marked_non_java" || report.Observation != "server_info_file" {
 					t.Fatalf("lost initial or current observation: %+v", report)
 				}
-				if got := f.refuse(f.task, recheck...); !strings.Contains(got.stderr, "[bazel:server_info_file]") {
+				got := f.refuse(f.task, recheck...)
+				if !strings.Contains(got.stderr, "[bazel:server_info_file]") {
 					t.Fatal("missing server record hid the failed check", got)
+				}
+				if r := f.refusedBazelReport(got, id, job.RecheckToken); r.AtExit != "marked_non_java" ||
+					r.AtRecheck != "server_info_file" || r.Observation != "server_info_file" {
+					t.Fatal("refusal lost the original or current observation", r)
 				}
 				if err := os.Rename(info+".away", info); err != nil {
 					t.Fatal(err)

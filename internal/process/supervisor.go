@@ -313,16 +313,17 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 		tools = addTool(tools, tool)
 	}
 	_, probe := s.completionProbe(tools)
-	if exit := spec.ClientExit; exit != nil && exit.Code != 0 {
-		xcodeFailure := model.IsXcodeBuildExit65(spec.Argv, exit.Code)
-		if xcodeFailure && (len(tools) > 0 || exit.RequireIdleServer || exit.Recheck != nil && exit.Recheck.Provided()) {
-			// A failed outer command cannot infer completion of the nested
-			// tool. Only the exact block's recheck may request this proof.
-			if !failedRecheck || probe == nil {
-				return model.ActivityUnverified, fmt.Errorf("%w: a failed Xcode build needs a job-specific recheck and recorded Bazel activity", ErrToolActivityUnverified)
+	if exit := spec.ClientExit; exit != nil && exit.Code != 0 &&
+		(len(tools) > 0 || exit.RequireIdleServer || exit.Recheck != nil && exit.Recheck.Provided()) {
+		// A failed outer command cannot infer completion of a nested tool.
+		// Only the exact block's recheck may request this proof. A supplied
+		// location must never silently select the helper-only recovery path.
+		if !failedRecheck || probe == nil {
+			refusal := fmt.Errorf("%w: a failed command needs a job-specific recheck and recorded Bazel activity", ErrToolActivityUnverified)
+			if failedRecheck {
+				exit.Recheck.ProbeFailure = &ports.BazelRefusal{Code: "no_bazel_probe", Err: refusal}
 			}
-		} else if failedRecheck && len(tools) > 0 {
-			return model.ActivityUnverified, fmt.Errorf("%w: a failed job's helper recheck cannot verify daemon activity", ErrToolActivityUnverified)
+			return model.ActivityUnverified, refusal
 		}
 	}
 	scan, err := scanJob(spec, since, identity)
@@ -334,9 +335,6 @@ func (s *Supervisor) Inspect(ctx context.Context, identity *model.ProcessIdentit
 		probeErr = probe(ctx, clientCompletion{spec: spec, leader: identity, tools: tools, scan: scan})
 		if probeErr == nil {
 			return model.ActivityStopped, nil
-		}
-		if recheck := spec.ClientExit.Recheck; recheck != nil {
-			recheck.ProbeFailure = probeErr.Error()
 		}
 	}
 	switch {

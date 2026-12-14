@@ -1,9 +1,6 @@
 package model
 
-import (
-	"path/filepath"
-	"time"
-)
+import "time"
 
 type JobPhase string
 
@@ -83,30 +80,13 @@ type Job struct {
 	AssetDiagnostics  []AssetDiagnostic
 }
 
-// IsXcodeBuildExit65 identifies the outer command's result. It is not a
-// Bazel exit code or evidence that a nested tool finished. Never infer it
-// from shell text, a command argument or the build log.
-func IsXcodeBuildExit65(argv []string, code int) bool {
-	if code != 65 || len(argv) == 0 {
-		return false
-	}
-	switch filepath.Base(argv[0]) {
-	case "xcodebuild":
-		return true
-	case "xcrun":
-		return len(argv) > 1 && argv[1] == "xcodebuild"
-	}
-	return false
-}
-
-// CanCheckBazel is an additional condition on an eligible job recheck.
-// The process supervisor must still verify the original client and JVM.
-func (j Job) CanCheckBazel() bool {
-	if j.ExitCode == nil {
-		return false
-	}
-	return j.Outcome == OutcomeSucceeded && *j.ExitCode == 0 ||
-		j.Outcome == OutcomeFailed && IsXcodeBuildExit65(j.Request.Argv, *j.ExitCode)
+// MayCheckDaemonExit is a veto, never evidence of completion. A client
+// can propagate Bazel's interrupted status (8) or a shell signal status.
+// The same conservative exclusions apply through any number of wrappers.
+// Neither the outer executable nor a particular failure code can identify
+// a tool or authorize a restore.
+func MayCheckDaemonExit(code int) bool {
+	return code >= 0 && code < 128 && code != 8
 }
 
 // ClientExitWithSurvivors identifies a completed client, never an
@@ -114,19 +94,23 @@ func (j Job) CanCheckBazel() bool {
 // supervisors also reported tool_activity_unverified after a normal
 // exit when they had to signal a leftover member of its group. That
 // case requires positive evidence of an idle or retired server, even on
-// an otherwise empty scan.
+// an otherwise empty scan. A failed job with only escaped helpers may
+// independently prove their exit without any daemon check.
 func (j Job) ClientExitWithSurvivors() bool {
 	if j.Phase != "" || j.CancelRequestedAt != nil || j.Diagnostic == nil || j.ExitCode == nil ||
 		j.StartedAt == nil || j.ExitedAt == nil || j.FinishedAt == nil ||
 		j.StartedAt.IsZero() || j.ExitedAt.Before(*j.StartedAt) || j.FinishedAt.Before(*j.ExitedAt) {
 		return false
 	}
-	success := j.Outcome == OutcomeSucceeded && *j.ExitCode == 0
+	code := *j.ExitCode
+	if !(j.Outcome == OutcomeSucceeded && code == 0 || j.Outcome == OutcomeFailed && code > 0 && code <= 255) {
+		return false
+	}
 	switch j.Diagnostic.Code {
-	case DiagEscapedProcesses, DiagServerUnverified:
-		return success || j.Outcome == OutcomeFailed && *j.ExitCode > 0
-	case DiagToolUnverified:
-		return j.CanCheckBazel()
+	case DiagEscapedProcesses:
+		return true
+	case DiagServerUnverified, DiagToolUnverified:
+		return MayCheckDaemonExit(code)
 	default:
 		return false
 	}

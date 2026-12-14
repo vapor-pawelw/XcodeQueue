@@ -69,6 +69,9 @@ type scanResult struct {
 	marked  []procInfo
 	unknown []procInfo
 	reasons []string
+	// The same OS snapshot also includes JVMs predating this job. A warm
+	// server retains its original marker even when a new client uses it.
+	jvms []procInfo
 }
 
 func (r scanResult) describeUnknown() string {
@@ -146,6 +149,9 @@ func scanJob(spec ports.ProcessSpec, since startTime, leader *model.ProcessIdent
 	}
 	var res scanResult
 	for _, p := range procs {
+		if !p.Zombie && p.Comm == "java" {
+			res.jvms = append(res.jvms, p)
+		}
 		if p.Zombie || p.PID == s.self || p.Start.before(since) {
 			continue
 		}

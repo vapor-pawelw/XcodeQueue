@@ -27,7 +27,11 @@ import (
 // Require a completed, nonblocking info request from each original server
 // and repeat the process and server checks before returning the checkout.
 func (s *Supervisor) checkBazel(ctx context.Context, c clientCompletion) error {
-	return s.verifyBazel(ctx, c, nil)
+	err := s.verifyBazel(ctx, c, nil)
+	if exit := c.spec.ClientExit; err != nil && exit != nil && exit.Recheck != nil {
+		exit.Recheck.ProbeFailure = &ports.BazelRefusal{Code: bazelReason(err), Err: err}
+	}
+	return err
 }
 
 // An explicit diagnostic can only check the nonempty set of servers it
@@ -44,7 +48,7 @@ func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expect
 		return checkClientTime
 	}
 	code := spec.ClientExit.Code
-	xcodeFailure := model.IsXcodeBuildExit65(spec.Argv, code)
+	canProbe := model.MayCheckDaemonExit(code)
 	hasHelpers := false
 	for _, p := range scan.marked {
 		if exited.before(p.Start) || p.Start.before(since) {
@@ -56,7 +60,7 @@ func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expect
 	// helpers. Wait only in the supervising worker, before any RPC. A
 	// recheck or recovery must still give an immediate verdict on survivors.
 	original := expected
-	if hasHelpers && c.onExit && (code == 0 || xcodeFailure) {
+	if hasHelpers && c.onExit && canProbe {
 		scan, original, err = s.awaitBazelHelpers(ctx, c, since)
 		if err != nil {
 			return err
@@ -76,17 +80,20 @@ func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expect
 	if len(before) == 0 && c.onExit && !spec.ClientExit.RequireIdleServer {
 		return ctx.Err()
 	}
-	// A normal Xcode exit says nothing about a nested Bazel invocation.
-	// Verify the actual client, then require positive proof from the
-	// original JVM. Only a targeted recheck may use retirement evidence.
-	if xcodeFailure && (!launchMatches(spec.Log, *leader) || !recordedBazelClient(c.tools)) {
-		return checkClientEvidence
+	if !canProbe {
+		return checkCompletion
 	}
-	requireServer := spec.ClientExit.RequireIdleServer || xcodeFailure
-	if requireServer {
-		if code != 0 && !xcodeFailure {
-			return checkCompletion
+	// Match the durable observations, not the command name added to the
+	// probe's tool set. A shell, xcrun and a direct invocation use the same
+	// proof. A failed command cannot stand in for the nested client's exit.
+	if code != 0 {
+		recorded, err := readEvidence(spec.Log)
+		if err != nil || !recordedBazelClient(recorded) || !launchMatches(spec.Log, *leader) {
+			return checkClientEvidence
 		}
+	}
+	requireServer := spec.ClientExit.NeedsServerProof()
+	if requireServer {
 		if len(before) == 0 && (c.onExit || spec.ClientExit.Recheck == nil) {
 			return errors.New("no original Bazel server could confirm completion after group cleanup")
 		}
@@ -100,11 +107,6 @@ func (s *Supervisor) verifyBazel(ctx context.Context, c clientCompletion, expect
 		}
 	} else if len(before) == 0 && !recordedBazelClient(c.tools) {
 		return checkClientEvidence
-	}
-	// 1 and 3 are completed Bazel build and test failures. Exit 65 is
-	// specific to the outer Xcode invocation, never a Bazel result.
-	if code != 0 && code != 1 && code != 3 && !xcodeFailure {
-		return errors.New("Bazel client completion is uncertain")
 	}
 	// A client may still be closing its connection. Retry a busy verdict
 	// once, never a changed identity or an invalid reply. A retry requires

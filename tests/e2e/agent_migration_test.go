@@ -160,7 +160,8 @@ await assert.rejects(hooks["tool.execute.before"]({tool: "bash"}, {args: {comman
 	help := f.runBinary(f.task, env, helper, "help", "recheck")
 	if !strings.Contains(installed, "job.recheck_token") || !strings.Contains(installed, "retired_records_match") ||
 		!strings.Contains(installed, "escaped_processes") || !strings.Contains(installed, ".xcfilelist") ||
-		!strings.Contains(installed, "exit 65") || !strings.Contains(installed, "server_activity_unverified") ||
+		!strings.Contains(installed, "exit 65 through a shell") || !strings.Contains(installed, "server_activity_unverified") ||
+		!strings.Contains(installed, "at_recheck") || !strings.Contains(help.stdout, "at_recheck") ||
 		!strings.Contains(installed, `--if-block "$TOKEN" --bazel-output-base "$BASE"`) ||
 		!strings.Contains(installed, `--if-block "$TOKEN" --bazel-search-root "$CACHE"`) ||
 		help.code != 0 || !strings.Contains(help.stdout, "--bazel-search-root") || !strings.Contains(help.stdout, "--bazel-output-base") || !strings.Contains(help.stdout, "exit 65") {
@@ -186,7 +187,7 @@ func TestRecheckSkillMigrationRecognizesOnlyShippedCopies(t *testing.T) {
 	if text := readFile(t, skill); !strings.Contains(text, "retired_records_match") || !strings.Contains(text, "exit 65") {
 		t.Fatal("worktree skill missing the retired-server or Xcode failure check")
 	}
-	for _, rev := range []string{"9cf4d1b", "e8fc5c2", "44492de", "3ac5a26", "90d505f", "fecfd94", "08d3427", "5e87a25"} {
+	for _, rev := range []string{"9cf4d1b", "e8fc5c2", "44492de", "3ac5a26", "90d505f", "fecfd94", "08d3427", "5e87a25", "c5c628d"} {
 		t.Run(rev, func(t *testing.T) {
 			path := rev + ":integrations/shared/SKILL.md"
 			if exec.CommandContext(t.Context(), "git", "cat-file", "-e", path).Run() != nil {

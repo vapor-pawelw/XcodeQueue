@@ -99,8 +99,9 @@
 // result unverified. Recovery calls Inspect under exclusive worker ownership
 // before any external signal. Inspect records live daemon tools it finds, so
 // a later inspection does not lose that information if the client exits.
-// A wrapped client that exits before a worker sample or recovery inspection
-// may still be missed. Inspect treats a tool named by argv[0] or by the
+// A wrapped Bazel client that exits between samples can also be recorded
+// from its verified server, workspace and startup file for this launch.
+// Inspect treats a tool named by argv[0] or by the
 // evidence as involved. For interrupted or unknown outcomes it requires
 // at least one applicable ToolCheck per tool and a stopped verdict from
 // each applicable check. External checks cannot clear a live marked process.
@@ -120,16 +121,18 @@
 // while the job still holds the checkout. A fresh scan must confirm the same
 // processes and server records. An earlier server may retain its first job's
 // marker, so the probe also checks JVMs and clients in the builder.
-// If an original server and other marked helpers remain after success or
-// xcodebuild exit 65, the supervising worker can wait up to ten seconds
+// If an original server and other marked helpers remain after a normal
+// exit, the supervising worker can wait up to ten seconds
 // for the helpers to exit. It must verify their identities are gone and recheck
 // the same server set before making the command-lock request.
 // Any unidentified survivor prevents clearance. After group cleanup the
 // built-in check requires at least one verified idle server. All observed
-// servers must predate the leader's exit. A failed Xcode invocation must
+// servers must predate the leader's exit. A failed command must
 // match the original launch and recorded Bazel or Bazelisk client. Only a
 // job-specific recheck can verify the original server's retirement. Missing
-// command results, cancellations and timeouts cannot use this path. See
+// command results, cancellations and timeouts cannot use this path.
+// Bazel's interruption code and possible shell signal statuses veto the
+// daemon check. No exit code confirms that a server is idle. See
 // docs/validation/target-mac.md for the tested versions and limitations.
 //
 // # Logs

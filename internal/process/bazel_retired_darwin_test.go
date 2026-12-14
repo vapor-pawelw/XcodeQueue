@@ -150,8 +150,8 @@ func TestPassiveRetiredServerObservation(t *testing.T) {
 	}
 }
 
-func TestFailedXcodeRequiresOriginalBazelEvidence(t *testing.T) {
-	for _, mode := range []string{"original", "no-client", "wrapper", "missing-launch", "missing-server", "general-recovery", "other-executable", "interrupted"} {
+func TestFailedCommandRequiresOriginalBazelEvidence(t *testing.T) {
+	for _, mode := range []string{"original", "no-client", "wrapper", "missing-launch", "missing-server", "general-recovery", "other-executable", "name-only", "interrupted", "shell-signal"} {
 		t.Run(mode, func(t *testing.T) {
 			c, base, _ := retiredFixture(t)
 			spec := c.spec
@@ -174,9 +174,16 @@ func TestFailedXcodeRequiresOriginalBazelEvidence(t *testing.T) {
 			case "general-recovery":
 				spec.ClientExit.Recheck = nil
 			case "other-executable":
-				spec.Argv = []string{"other", "xcodebuild"}
+				spec.Argv = []string{"other"}
+				spec.ClientExit.Code = 42
+			case "name-only":
+				spec.Argv = []string{"bazel"}
+				err = os.Remove(strings.TrimSuffix(log, ".log") + evidenceSuffix)
 			case "interrupted":
 				spec.ClientExit.Code = 8
+			case "shell-signal":
+				spec.Argv = []string{"sh", "-c", "exit 130"}
+				spec.ClientExit.Code = 130
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -185,7 +192,7 @@ func TestFailedXcodeRequiresOriginalBazelEvidence(t *testing.T) {
 			if guard.StartupLock != nil {
 				defer guard.StartupLock.Close()
 			}
-			if mode == "original" {
+			if mode == "original" || mode == "other-executable" {
 				if err != nil || activity != model.ActivityStopped || guard.StartupLock == nil {
 					t.Fatalf("matching retired server did not transfer its lock: %s %v", activity, err)
 				}
@@ -198,7 +205,7 @@ func TestFailedXcodeRequiresOriginalBazelEvidence(t *testing.T) {
 
 func TestRetiredBazelRequiresMatchingEvidence(t *testing.T) {
 	for _, test := range []string{"old-lock", "later-client", "other-workspace", "missing-tool", "wrong-launch", "missing-cmdline",
-		"stale-server", "replaced-lock", "bad-hint", "live-record", "ordinary-recovery", "nonzero", "auto", "ambiguous",
+		"stale-server", "replaced-lock", "bad-hint", "live-record", "ordinary-recovery", "interrupted", "auto", "ambiguous",
 		"sibling-project", "live-client", "retargeted-client"} {
 		t.Run(test, func(t *testing.T) {
 			c, base, since := retiredFixture(t)
@@ -261,8 +268,8 @@ func TestRetiredBazelRequiresMatchingEvidence(t *testing.T) {
 				check(os.WriteFile(filepath.Join(server, "server.pid.txt"), []byte("123"), 0600))
 			case "ordinary-recovery":
 				c.spec.ClientExit.Recheck = nil
-			case "nonzero":
-				c.spec.ClientExit.Code = 3
+			case "interrupted":
+				c.spec.ClientExit.Code = 8
 			case "auto":
 				c.onExit = true
 			case "ambiguous":

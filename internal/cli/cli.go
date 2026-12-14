@@ -214,11 +214,11 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 			return fmt.Errorf("%s does not match an eligible process block. Check xq status %s --json", cmd.jobRef, cmd.jobRef)
 		}
 		if cmd.bazelLocation.Provided() && job.Diagnostic.Code != model.DiagToolUnverified &&
-			!(job.Outcome == model.OutcomeFailed && job.CanCheckBazel()) {
-			return errors.New("Bazel location options require a post-cleanup Bazel block or an eligible failed Xcode job after Bazel exits")
+			job.Outcome != model.OutcomeFailed {
+			return errors.New("Bazel location options require a post-cleanup Bazel block or a failed job with recorded Bazel activity")
 		}
 		if err := worker.Recheck(ctx, q.reg, job.ID, cmd.ifBlock, cmd.bazelLocation); err != nil {
-			return err
+			return c.recheckFailure(ctx, q, cmd, err)
 		}
 		_, err := fmt.Fprintf(stdout, "Verified processes and restored the builder for %s.\n", cmd.jobRef)
 		return err

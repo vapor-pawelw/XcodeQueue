@@ -85,7 +85,7 @@ Use the public `job-N` reference. An older worker can name that same job by its 
 
 - `job.outcome` is `succeeded` and `job.exit_code` is 0.
 - `job.outcome` is `failed`, `job.exit_code` is positive and `job.diagnostic.code` is `escaped_processes`.
-- `xcodebuild` or `xcrun xcodebuild` returned `failed` with exit 65 and `tool_activity_unverified` or `server_activity_unverified`. XQ must verify the nested Bazel activity. The long-lived server may still be busy.
+- A command returned `failed` with `tool_activity_unverified` or `server_activity_unverified`. This includes Xcode exit 65 through a shell or project wrapper. The token scopes the check to the original block. Only XQ can verify the server. Keep the project's normal invocation.
 
 Otherwise report the block and stop. Keep the token locally as `TOKEN`. Request **one initial recheck**. Waiting jobs may start if the queue is unpaused. If the original Bazel server may have exited, check the records below before choosing the command.
 
@@ -96,19 +96,21 @@ Otherwise report the block and stop. Keep the token locally as `TOKEN`. Request 
 
 Report the original build or test failure even when recheck succeeds. Inspect the captured log for the first build error or failed test. Exit 65 alone does not identify it. If verification fails, preserve the block and the checkout.
 
-If the same job stays blocked after a refused recheck of a successful Bazel, Bazelisk or Steve command or an Xcode exit 65, collect the read-only report immediately.
+After a refusal involving Bazel, report the build and test results separately from the block. If the last stderr line is XQ's redacted JSON for this job with `at_recheck`, include just that JSON line. It captures the refusal and the subsequent observation. Never repeat a recheck to collect diagnostics.
+
+If this report is missing and the same job still holds the block, immediately collect and include the passive report instead.
 
 ```sh
 "$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" doctor --bazel "$JOB" --json
 ```
 
-Report the job number, test result and redacted JSON. If XQ included a short diagnostic code such as `[bazel:command_exit]` in the recheck refusal, include that code separately. It describes the original attempt. The later observation may differ. Keep full stderr, ordinary status, logs, tokens and local paths private. Only use `--probe-idle` when the user explicitly asks for a live server check.
+With older versions, also include any short code such as `[bazel:command_exit]` from the refusal. Keep the rest of stderr, ordinary status, logs, tokens and local paths private. Use `--probe-idle` only when the user explicitly asks for a live server check.
 
 A report never authorizes release. If the command is unavailable, the token is missing or the target changed, report the block and stop.
 
 ### If the original Bazel server has exited
 
-For your own `tool_activity_unverified` job or Xcode exit 65 with recorded Bazel activity, start with the passive report. Use the same updated executable for the report, status and recheck.
+For your own `tool_activity_unverified` job or failed command with recorded Bazel activity, start with the passive report. Use the same updated executable for the report, status and recheck.
 
 ```sh
 "$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" doctor --bazel "$JOB" --json

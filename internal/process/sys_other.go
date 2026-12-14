@@ -27,5 +27,6 @@ func (*Supervisor) checkBazel(context.Context, clientCompletion) error {
 	return errUnsupported
 }
 
-func (*handle) captureBazelLocation() {}
-func (*handle) saveBazelLocation()    {}
+func (*handle) captureBazelLocation()                {}
+func (*handle) saveBazelLocation()                   {}
+func (*handle) recordBazelUse(scanResult, time.Time) {}

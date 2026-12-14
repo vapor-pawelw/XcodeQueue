@@ -80,14 +80,15 @@ func TestBazelReportOnlyEmitsFixedCategories(t *testing.T) {
 		}
 	}
 	for message, want := range map[string]string{
-		"private message [bazel:private]":                   "not_recorded",
-		bazelrpc.ErrIdentity.Error() + " [bazel:private]":   "identity_unspecified",
-		"original failure: " + bazelrpc.ErrIdentity.Error(): "identity_unspecified",
-		"original failure: " + checkServerInfo.Error():      "server_info_file",
-		bazelrpc.ErrBusy.Error():                            "client_connected",
-		bazelrpc.ErrReply.Error():                           "command_reply",
-		bazelrpc.ErrReply.Error() + " [bazel:private]":      "command_reply",
-		bazelrpc.ErrReply.Error() + " [bazel:command_pid]":  "command_pid",
+		"private message [bazel:private]":                                          "not_recorded",
+		"old helper: Bazel completion check: Bazel client completion is uncertain": "client_completion",
+		bazelrpc.ErrIdentity.Error() + " [bazel:private]":                          "identity_unspecified",
+		"original failure: " + bazelrpc.ErrIdentity.Error():                        "identity_unspecified",
+		"original failure: " + checkServerInfo.Error():                             "server_info_file",
+		bazelrpc.ErrBusy.Error():                                                   "client_connected",
+		bazelrpc.ErrReply.Error():                                                  "command_reply",
+		bazelrpc.ErrReply.Error() + " [bazel:private]":                             "command_reply",
+		bazelrpc.ErrReply.Error() + " [bazel:command_pid]":                         "command_pid",
 	} {
 		if got := bazelExitReason(message); got != want {
 			t.Fatalf("exit check = %q, want %q", got, want)
@@ -264,6 +265,19 @@ func TestBazelRecheckRequiresPositiveEvidence(t *testing.T) {
 		if verify(t.Context(), c) == nil {
 			t.Errorf("cleared unsuccessful or interrupted exit %d", code)
 		}
+		// In the original worker a normal exit without a server or any
+		// remaining process needs no daemon exception (e.g. batch mode).
+		// A status veto must not manufacture a permanent block there.
+		c.onExit = true
+		if err := verify(t.Context(), c); err != nil {
+			t.Errorf("blocked normal batch exit %d without a survivor: %v", code, err)
+		}
+		c.spec.ClientExit.RequireIdleServer = true
+		if verify(t.Context(), c) == nil {
+			t.Errorf("cleared unverified cleanup on an empty scan after exit %d", code)
+		}
+		c.spec.ClientExit.RequireIdleServer = false
+		c.onExit = false
 	}
 	c.spec.ClientExit.Code = 0
 	for _, tools := range [][]string{nil, {"steve"}, {"other"}, {"bazel", "other"}} {

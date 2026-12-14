@@ -12,13 +12,13 @@ import (
 )
 
 // Use the same evidence requirements for inspection and recovery. A
-// failed Xcode job with a server diagnostic must not turn into a generic
+// failed job with a server diagnostic must not turn into a generic
 // helper-only recheck if its daemon file goes missing.
 func clientExit(job model.Job, recheck *ports.ToolRecheck) *ports.ClientExit {
 	return &ports.ClientExit{
 		At: *job.ExitedAt, Code: *job.ExitCode, Recheck: recheck,
 		RequireIdleServer: job.Diagnostic.Code == model.DiagToolUnverified ||
-			job.Diagnostic.Code == model.DiagServerUnverified && job.Outcome == model.OutcomeFailed && job.CanCheckBazel(),
+			job.Diagnostic.Code == model.DiagServerUnverified && job.Outcome == model.OutcomeFailed,
 	}
 }
 
@@ -26,7 +26,7 @@ func clientExit(job model.Job, recheck *ports.ToolRecheck) *ports.ClientExit {
 // Inspect (it can write evidence), enroll a builder or invoke recovery.
 func (r *Runner) DiagnoseBazel(ctx context.Context, snap model.QueueSnapshot, job model.Job, opts ports.BazelDiagnosticOptions) (ports.BazelReport, error) {
 	index, token := snap.JobRecheck(job)
-	if token == "" || !job.CanCheckBazel() {
+	if token == "" {
 		return ports.BazelReport{}, errors.New("no eligible process block for this job")
 	}
 	observer, ok := r.deps.Process.(ports.BazelObserver)

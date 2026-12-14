@@ -57,6 +57,79 @@ func identifyBazelBase(base string, since startTime) (bazelLocationRecord, bool)
 	return bazelLocationRecord{Start: since.String(), Base: base, Identity: id, Lock: lockID}, true
 }
 
+// A fast client may run entirely between samples. Its server provides a
+// second, independent source of evidence: Bazel's own client record in the
+// output base. This only enlists the adapter. The normal completion probe
+// still has to account for every survivor and acquire every command lock.
+func (h *handle) recordBazelUse(scan scanResult, exit time.Time) {
+	if len(scan.jvms) == 0 || recordedBazelClient(h.daemonTools) || len(h.s.opts.ToolChecks) != 0 {
+		return
+	}
+	if _, enabled := h.s.daemonTool("bazel"); !enabled {
+		return
+	}
+	root := bazelBuilderRoot(h.spec)
+	if root == "" || !launchMatches(h.spec.Log, h.identity) {
+		return
+	}
+	for _, p := range scan.jvms {
+		if startTimeOf(exit).before(p.Start) {
+			continue
+		}
+		ws, err := processCwd(p.PID)
+		if err != nil || ws != root && !strings.HasPrefix(ws, root+"/") {
+			continue
+		}
+		dir, err := verifiedBazelDirectory(h.spec, p)
+		if err != nil || !bazelClientInWindow(filepath.Dir(dir), ws, h.start, exit) {
+			continue
+		}
+		if now, err := readProc(p.PID); err != nil || now != p {
+			continue
+		}
+		h.daemonTools = addTool(h.daemonTools, "bazel")
+		h.persistTools()
+		h.log.note("verified Bazel client record for this launch")
+		return
+	}
+}
+
+// Only the original supervisor reads the startup file here. Rechecks use
+// their existing descriptor so closing another one cannot drop a held lock.
+func bazelClientInWindow(base, workspace string, since startTime, exit time.Time) bool {
+	if !serverRecordMatches(base, "DO_NOT_BUILD_HERE", workspace) {
+		return false
+	}
+	f, err := os.OpenFile(filepath.Join(base, "lock"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	raw, written, err := readBazelClient(base, f, since, exit)
+	if err != nil {
+		return false
+	}
+	client, ok := matchBazelClient(raw, workspace)
+	if !ok {
+		return false
+	}
+	p, err := client.owner(exit)
+	if err != nil {
+		return false
+	}
+	if p == nil {
+		return true
+	}
+	// Another client can take the same workspace's command lock before
+	// the wrapper exits. A live client is a reason to run the check too.
+	// Verify its identity without relying on the executable's filename.
+	if p.Start.before(since) || startTimeOf(written).before(p.Start) {
+		return false
+	}
+	cwd, err := processCwd(client.pid)
+	return err == nil && cwd == client.cwd
+}
+
 func (h *handle) captureBazelLocation() {
 	if !recordedBazelClient(h.daemonTools) || h.start == (startTime{}) || len(h.bazelLocation) != 0 {
 		return

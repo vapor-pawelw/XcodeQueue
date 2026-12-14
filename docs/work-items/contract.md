@@ -53,7 +53,7 @@ working directory from the client event.
 | `xq pause --abort` | Pause and request cancellation of the only active job. Multiple active jobs require a target. |
 | `xq pause --abort --if-active JOB [--if-job TOKEN]` | Atomically pause and request cancellation of a matching active job. A refusal leaves pause and the jobs unchanged. |
 | `xq recheck JOB --if-block TOKEN [--bazel-output-base PATH \| --bazel-search-root DIR]` | Revalidate a completed job's process block and restore the corresponding checkout if verified. Preserve the job result, pause and all other blocks. |
-| `xq doctor --bazel JOB [--bazel-output-base PATH \| --bazel-search-root DIR] [--json]` | Observe an existing process block on macOS after success or Xcode exit 65. Report fixed diagnostic categories without contacting the server or changing the queue. Exit 0 confirms report collection only. |
+| `xq doctor --bazel JOB [--bazel-output-base PATH \| --bazel-search-root DIR] [--json]` | Observe a completed job's eligible process block on macOS, including wrapper failures. Report fixed diagnostic categories without contacting the server or changing the queue. Exit 0 confirms report collection only. |
 | `xq doctor --bazel JOB --probe-idle [--json]` | Optionally contact the same live server set using the nonblocking command check. May update Bazel's own log. Reports `idle_probe` without restoring files or changing the queue. Exit 0 confirms report collection only. |
 | `xq doctor [--json]` / `xq recover` | Inspect diagnostics or explicitly recover interrupted work. Recovery preserves pause, rechecks pending deadlines and can dispatch work if unpaused. |
 | `xq route [--json]` | Read-only check of the actual build directory. Return `queue` for registered Git repositories or `direct` for unrelated folders. An unresolved registration is an error. |
@@ -103,11 +103,13 @@ working directory from the client event.
   XQ requires a recorded normal exit, no cancellation and complete launch
   and checkout evidence. Failed jobs with exit codes 1–255 qualify for
   `escaped_processes`. A helper-only recheck also requires a matching launch
-  record, no daemon tool evidence and no remaining activity. For
-  `xcodebuild` or `xcrun xcodebuild` exit 65, XQ additionally accepts
-  `server_activity_unverified` and `tool_activity_unverified`. A failed
-  job's daemon check requires a recorded Bazel or Bazelisk client and
-  proof of an idle or retired server. The job remains failed.
+  record, no daemon tool evidence and no remaining activity. Failed jobs
+  with `server_activity_unverified` or `tool_activity_unverified` may
+  request verification regardless of the outer command. The daemon check
+  excludes Bazel's interrupt status (8) and possible shell signal statuses
+  (128–255). It requires a matching launch, a recorded Bazel or Bazelisk
+  client and proof of an idle or retired server. The job remains failed.
+  A location hint cannot select helper-only recovery.
   For successful jobs the eligible diagnostics are `escaped_processes`,
   `server_activity_unverified` and `tool_activity_unverified`. For the last
   case the built-in check requires an idle Bazel server that existed at
@@ -118,6 +120,12 @@ working directory from the client event.
   the worker verifies the target again and repeats the normal process and
   checkout checks. An unpaused queue can dispatch pending jobs after the
   block clears.
+- After a refused Bazel completion check, `recheck` keeps exit status 1
+  and empty stdout. The last line of stderr can contain the redacted
+  `doctor --bazel` JSON with an extra `at_recheck` category. The CLI
+  takes one passive observation after releasing worker ownership. It
+  omits the report if the requested block changes or the read fails.
+  The report is informational and never triggers another recovery attempt.
 - Use a short OS-locked transaction for state mutations and atomic replacement for
   durable state. The same mutation that claims a job checks pause and builder health.
   Abort-and-pause sets pause and records cancellation for the requested active job

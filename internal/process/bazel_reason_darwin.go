@@ -56,7 +56,8 @@ func bazelReason(err error) string {
 // Historical messages can contain arbitrary command text. Match only
 // diagnostics that XQ itself knows how to emit. Never copy their contents.
 func bazelExitReason(message string) string {
-	if message == "daemon tool interrupted, Bazel server verification requires a completed client" {
+	if message == "daemon tool interrupted, Bazel server verification requires a completed client" ||
+		strings.HasSuffix(message, "Bazel completion check: Bazel client completion is uncertain") {
 		return string(checkCompletion)
 	}
 	for _, m := range bazelChecks {

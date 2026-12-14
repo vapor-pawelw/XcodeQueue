@@ -57,15 +57,21 @@ and verifies the original block and token after the JVM exits. Only the
 disposable fixtures ask Bazel to shut down.
 
 `TestXcodeBazelFailure` uses an Xcode stand-in that runs a real Bazel
-client, leaves a process in its group and exits 65. It checks automatic
+client and fails directly or through a shell. It checks automatic
 verification on new and reused servers, refusal during a competing
-command and rechecks of existing blocks written by `fecfd94`. A busy
+command and rechecks of existing blocks written by `fecfd94` and
+`c5c628d`. The `busy-warm` case uses a renamed client and a JVM with
+an older job's marker. Only the legacy cases hold the startup lock
+until the older worker has recorded the client. A busy
 server keeps the builder blocked. An idle or verifiably retired server
 permits restoring the checkout while preserving the original failure.
 The `retired` case uses a scoped cache search for the older worker's
 unpublished output path. The `remembered` case checks that a blocked
 job keeps its custom location in a private file and that the updated
-CLI can use it after the JVM exits without an explicit path.
+CLI can use it after the JVM exits without an explicit path. The
+`lost-evidence` case lets the JVM retire during the helper wait and
+verifies that removal of the client record prevents recovery. To run
+real Swift builds, use the [native fixture](../../docs/validation/target-mac.md#native-xcode-and-bazel-builds).
 
 ## Isolation
 

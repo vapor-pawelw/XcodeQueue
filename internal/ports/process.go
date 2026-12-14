@@ -46,12 +46,19 @@ type ClientExit struct {
 	Recheck           *ToolRecheck // Only set for a token-checked job recheck.
 }
 
+// NeedsServerProof applies once daemon activity is involved. A nonzero
+// result belongs to the outer command and says nothing about a nested
+// client. In particular it cannot be interpreted as a Bazel exit code.
+func (e ClientExit) NeedsServerProof() bool {
+	return e.RequireIdleServer || e.Code != 0
+}
+
 // ToolRecheck lets Inspect hold a retired server's startup lock through
 // checkout restoration. The runner releases it on success and refusal.
 type ToolRecheck struct {
 	BazelLocation
 	StartupLock  io.Closer
-	ProbeFailure string // Preserve a refused completion check even for a live survivor.
+	ProbeFailure *BazelRefusal // Preserve a refused completion check even for a live survivor.
 }
 
 // Process is owned by internal/process (XQ-04). The implementation provides

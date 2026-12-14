@@ -13,6 +13,25 @@ import (
 	"xcodequeue/internal/ports"
 )
 
+// Only the final JSON line may be shared. The preceding operator message
+// and the arguments to recheck can contain local paths and block tokens.
+func (f *fixture) refusedBazelReport(r result, id, token string) ports.BazelReport {
+	f.t.Helper()
+	lines := strings.Split(strings.TrimSpace(r.stderr), "\n")
+	line := lines[len(lines)-1]
+	var report ports.BazelReport
+	if r.code != 1 || r.stdout != "" || !strings.HasPrefix(lines[0], "xq recheck:") ||
+		json.Unmarshal([]byte(line), &report) != nil || report.SchemaVersion != 1 ||
+		report.Job != id || report.AtRecheck == "" || report.IdleProbe != "" ||
+		!report.LaunchMatches || report.ClientRecorded != (report.AtRecheck != "no_bazel_probe") || strings.Contains(line, token) ||
+		strings.Contains(line, f.root) || strings.Contains(line, "/private/") ||
+		strings.Contains(line, "--") || strings.Contains(line, f.storedJobID(id)) {
+		f.t.Fatalf("expected a redacted report after a Bazel refusal: %s", r)
+	}
+	f.t.Logf("Bazel refusal report %s", line)
+	return report
+}
+
 // Always run from outside the fixture repository, as a diagnostic-only
 // binary copied from another Mac would be used. Only an explicit live
 // probe can update Bazel's own command log.

@@ -297,7 +297,7 @@ above check correctness without imposing a performance threshold.
   group and surviving job processes. After a natural exit it allows up
   to 250 ms for the remaining group members to exit before sending signals.
   The elapsed time alone never clears a slot.
-- On a successful exit with extra marked processes **outside** the
+- On a normal exit with extra marked processes **outside** the
   session, the worker first identifies the original Bazel servers. It
   waits up to 10 seconds in total for the extra helpers to exit naturally.
   It sends them no signals. It checks each original PID and start time,
@@ -335,30 +335,85 @@ above check correctness without imposing a performance threshold.
   when enabled. Use `xq logs JOB` to inspect the submitted command.
   `xq status` and the default `xq doctor` do not issue these requests.
   The explicit `doctor --bazel JOB --probe-idle` option can send one.
-- The supervisor preserves ordinary [Bazel build and test failures](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/java/com/google/devtools/build/lib/util/ExitCode.java)
-  (1 and 3) when it can independently verify the server. An interrupted,
-  cancelled or timed-out client cannot use this exception. After XQ has
-  signalled a leftover group member, the automatic check requires exit 0
-  or a normal Xcode exit 65 with a matching launch and recorded Bazel
-  client. Both require a verified idle server. All servers must have
-  existed when the client exited. A replacement JVM cannot clear this block.
-  For an ordinary uninterrupted exit, a server that has since exited
-  requires a recorded Bazel client and clean process scans.
+- The worker records daemon clients seen in the job's process group.
+  For a client missed between samples, it checks the verified server's
+  workspace and the client record in the original output base. The last
+  writer must match the workspace and the launch window. If that PID
+  is still alive, XQ checks the process start time and physical working
+  directory. This only triggers verification. The server still has to
+  answer under its command lock. A stale record from a previous build
+  is ignored. Retirement verification also requires the client to be gone.
+- The outer command's result stays intact. Scripts can propagate a
+  [Bazel build or test failure](https://github.com/bazelbuild/bazel/blob/7.6.1/src/main/java/com/google/devtools/build/lib/util/ExitCode.java)
+  or use their own failure codes. XQ never parses shell text to identify
+  the client. A failed command needs a matching launch and recorded
+  Bazel client to verify a live JVM. After XQ has signalled a leftover
+  group member, an empty process scan is insufficient. Every server
+  must have existed when the command exited. Cancellation, timeouts,
+  signals and incomplete launches cannot use this check. XQ also refuses
+  the daemon check for status 8 (a possible Bazel interrupt) and 128–255
+  (possible shell signal results).
   XQ cannot exclude a new command started outside the queue after its
   final observation. Keep the builder reserved for queued work.
 
 ### Xcode failure with a nested Bazel client
 
+The regression suite covers direct invocations, `zsh -c` and an
+`env` plus shell wrapper that maps the failure to 42. A worker from
+`c5c628d` reproduces the wrapper block with `escaped_processes` and an
+unchanged token. The updated helper inspects the same job, refuses a
+busy server, and verifies either the original live server or its retirement.
+If the worker's client record disappears after a failed daemon check,
+the new block cannot fall back to helper-only recovery.
+
+`TestBazelBetweenSamples` runs with a one-hour sampling interval. A cold
+and warm invocation must both reach the command-lock check. An unrelated
+command in the same workspace must leave the JVM alone, even if its log
+mentions Bazel. Run both tests with a real, local Bazel binary.
+
+```sh
+XQ_TEST_BAZEL=/absolute/path/to/bazel go test -count=1 -timeout 10m \
+  -run '^(TestBazelBetweenSamples|TestXcodeBazelFailure)$' ./internal/process ./tests/e2e
+```
+
 `TestXcodeBazelFailure` runs a real Bazel client and a stand-in for
-`xcodebuild test`. A FIFO keeps the client running until the worker has
-recorded it. The outer command exits 65 and leaves a group member behind.
+`xcodebuild test`. Only the upgrade cases hold the fixture's startup
+lock to let an older worker record its client. Current workers see
+ordinary invocations, including a busy warm server used by a renamed
+client. Some cases leave a group member behind after exit 65.
 At `fecfd94` XQ reported `tool_activity_unverified` and offered no
 recheck. The updated worker restored the checkout after checking an idle
 server, both on a cold start and when reusing an earlier job's JVM. A
 busy server kept the checkout blocked. The upgrade cases covered the
 original idle JVM and a two-builder queue whose server retired with a
 custom output base. Rechecks preserved the failed outcome, code 65 and
-build output. The suite ran with the race detector on Bazel 7.6.1, 8.4.2
+build output. A separate case lets the server retire during helper
+cleanup. The worker must remember the original output base before
+waiting, and missing evidence must keep the block intact.
+
+### Native Xcode and Bazel builds
+
+With full Xcode, an iOS Simulator SDK and a local macOS Bazel binary,
+run this from the repository root. Set `XQ_TEST_BAZEL` to the absolute
+path to the binary. The fixture uses a temporary HOME, Git repository,
+linked worktree, builder, DerivedData and Bazel cache. It never boots
+a simulator or needs Git LFS.
+
+```sh
+tools_dir=$(mktemp -d)
+go build -trimpath -o "$tools_dir/xq" ./cmd/xq
+python3 docs/validation/target-mac-fixture.py --wrapped-bazel-only \
+  --xq "$tools_dir/xq" --bazel "$XQ_TEST_BAZEL" \
+  --developer-dir "$(xcode-select -p)"
+```
+
+The fixture runs `xcodebuild build-for-testing` through `zsh` twice.
+A build phase runs Bazel before Swift compilation. The first job must
+fail with exit 65 on an undefined Swift symbol. The next commit fixes
+the symbol and must build successfully using the same JVM. Both jobs
+must restore the builder without a recheck. The fixture shuts down only
+its own Bazel server and prints the private directory it keeps for
+inspection. The two builds passed with Xcode 27.3 beta and Bazel 7.6.1
 and 9.0.0.
 
 I also ran Xcode 27.3 (27C5035i) and Bazel 9.0.0 on macOS arm64 with a
@@ -410,7 +465,8 @@ builder is healthy.
 #### Diagnosing a blocked job without contacting Bazel
 
 Use the job number that **holds the builder**, even if a newer job is
-waiting. The report supports success and Xcode exit 65. Run the new
+waiting. The report covers eligible completed jobs, including shell
+and project wrapper failures. Run the new
 binary from a worktree of the same repository or pass its path with
 `-C`. The installed helper can stay in place.
 
@@ -434,6 +490,7 @@ verification by the exact `recheck` command from `xq status JOB`.
 | Field or value | How to interpret it |
 | --- | --- |
 | `at_exit` | Worker diagnostic. `client_completion` can mean an older worker skipped the server check after stopping a leftover group member. |
+| `at_recheck` | Present only on the JSON line attached to a refused Bazel check. The reason for that specific attempt can differ from both `at_exit` and the later `observation`. |
 | `log_survivors` | Optional hints from the worker's final notes in the last 200 lines, capped at 64 KiB. Job output can imitate a note. These categories never authorize a release. |
 | `observation` | Current check. Processes may have changed since exit. Inspect every candidate, especially when more than one survived. |
 | `source`, `started` | A process inherited this job's marker or was found in the builder. A warm server can predate the job. |
@@ -450,11 +507,13 @@ verification by the exact `recheck` command from `xq status JOB`.
 | `location_record_unreadable`, `recorded_base_changed` | The worker's saved location, directory identity or client lock cannot be confirmed. A different path cannot override this. |
 | `retired_records_match` | The observed records match the original job. Only a separate, token-checked recheck can restore the checkout. |
 
-Only the dedicated `--bazel` report is intended for sharing. It emits
-fixed categories, counts and a numbered job reference. Keep ordinary status,
-logs, command lines and server records local. If the job is ineligible or its
-block changes during collection, the command refuses without printing a
-partial report.
+Share only the JSON from `doctor --bazel` or the final JSON line of a
+refused `recheck`. Both use fixed categories, counts and a numbered job
+reference. Keep the rest of stderr, ordinary status, logs, command lines
+and server records local. The refusal report reuses the requested location
+and requires the same block token before and after the observation. It
+does not contact Bazel. If the report is unavailable, the original error
+still stands. Never repeat a recheck just to obtain this line.
 
 #### Testing a live command lock while keeping the builder blocked
 
@@ -491,15 +550,15 @@ to that decision.
 
 #### When the original JVM has already exited
 
-For a successful job with `tool_activity_unverified` or Xcode exit 65
+For a successful job with `tool_activity_unverified` or a failed command
 with recorded Bazel activity, only `recheck JOB --if-block TOKEN` can
-use the following evidence. A failed Xcode job with a daemon block also
+use the following evidence. A failed command with a daemon block also
 requires this targeted check when the server is live. A missing PID file,
 elapsed time or empty process list alone never releases the slot.
 
 - XQ matches the original launch journal and the worker's observation of
-  a Bazel or Bazelisk client. A short wrapper invocation can finish
-  between samples. If the worker recorded only Steve, this check refuses.
+  a Bazel or Bazelisk client. If a legacy worker recorded only Steve and
+  the server has since exited, this check refuses.
 - XQ considers the recorded command's output path, the slot output base
   and [Bazel's workspace-derived locations](https://bazel.build/versions/9.0.0/remote/output-directories).
   Bazel 9 [changed the default macOS cache location](https://github.com/bazelbuild/bazel/blob/9.0.0/src/main/cpp/blaze_util_darwin.cc#L90-L125).

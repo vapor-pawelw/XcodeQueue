@@ -262,6 +262,9 @@ wait:
 	// A detached client can appear only in the final marker scan. Keep
 	// its tool evidence even if it exits before the next inspection.
 	h.recordDaemons(escaped)
+	if !stoppedLive && !signaled && reason == "" && diag == nil && result.ExitCode != nil && leader != nil {
+		h.recordBazelUse(scan, exitedAt)
+	}
 	tools := slices.Clone(h.daemonTools)
 	if tool, ok := h.s.daemonTool(h.spec.Argv[0]); ok {
 		tools = addTool(tools, tool)
@@ -274,27 +277,35 @@ wait:
 		h.evidenceErr == nil && leader != nil && result.ExitCode != nil {
 		spec := h.spec
 		spec.ClientExit = &ports.ClientExit{At: exitedAt, Code: *result.ExitCode, RequireIdleServer: signalledMembers}
-		xcodeFailure := model.IsXcodeBuildExit65(spec.Argv, *result.ExitCode)
 		server, probe := h.s.completionProbe(tools)
 		switch {
 		case !signalledMembers && len(escaped) != 0 && len(tools) == 0 && helpersExited(spec, since, leader, escaped):
 			h.log.note("verified helper exit after client exit %d", *result.ExitCode)
 			escaped = nil
-		case probe != nil && (!signalledMembers || *result.ExitCode == 0 || xcodeFailure):
+		case probe != nil && (!signalledMembers || model.MayCheckDaemonExit(spec.ClientExit.Code)):
 			// A warm server still carries the job marker from its first
 			// invocation, even if the new client used it for this build.
 			needsToolCheck = false // Use the built-in verdict for this case.
+			// A server can retire while its helpers are still draining.
+			// Retain the verified location in memory before the first wait.
+			// Only a refusal needs a durable record.
+			if spec.ClientExit.NeedsServerProof() {
+				h.captureBazelLocation()
+			}
 			completion := clientCompletion{spec: spec, leader: leader, tools: tools, scan: scan, onExit: true, note: h.log.note}
 			if err := probe(context.Background(), completion); err == nil {
 				escaped = nil
 			} else {
 				h.log.note("%s completion check: %v", server, err)
-				if server == "Bazel" && (signalledMembers || xcodeFailure) {
+				if spec.ClientExit.NeedsServerProof() {
 					h.saveBazelLocation()
 				}
 				if signalledMembers {
 					unverified(DiagToolUnverified, "the command exited with code %d, but after group cleanup XQ could not confirm an idle server: %v", *result.ExitCode, err)
-				} else if len(escaped) == 0 {
+				} else if len(escaped) == 0 || spec.ClientExit.NeedsServerProof() {
+					// Keep the daemon obligation in queue state. If the private
+					// tool record is lost after a failed build, a later empty
+					// process scan cannot turn it into a helper-only recheck.
 					unverified(model.DiagServerUnverified, "could not verify that all %s clients and servers in the builder are idle: %v", server, err)
 				} else {
 					// Keep the reason after the survivors disappear. The ordinary
@@ -517,9 +528,13 @@ func (h *handle) recordDaemons(live []procInfo) {
 		}
 	}
 	if added {
-		if err := writeEvidence(h.spec.Log, h.daemonTools); err != nil && h.evidenceErr == nil {
-			h.evidenceErr = err
-		}
+		h.persistTools()
+	}
+}
+
+func (h *handle) persistTools() {
+	if err := writeEvidence(h.spec.Log, h.daemonTools); err != nil && h.evidenceErr == nil {
+		h.evidenceErr = err
 	}
 }
 

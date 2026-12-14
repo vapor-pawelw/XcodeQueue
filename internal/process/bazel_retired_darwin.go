@@ -252,18 +252,31 @@ type retiredEvidence struct {
 	lastUse, shutdown time.Time
 }
 
+// Match the descriptor to Bazel's actual client record on both sides of
+// the read. The caller supplies the descriptor to preserve any fcntl lock.
+func readBazelClient(base string, lock *os.File, since startTime, exit time.Time) (string, time.Time, error) {
+	held, err := lock.Stat()
+	path := filepath.Join(base, "lock")
+	info, statErr := os.Lstat(path)
+	if err != nil || statErr != nil || !os.SameFile(info, held) || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 ||
+		startTimeOf(info.ModTime()).before(since) || info.ModTime().After(exit) {
+		return "", time.Time{}, &bazelRecordError{"later_or_stale_client", "the last Bazel client does not match the original job's time window"}
+	}
+	client, ok := readBazelRecord(lock, 4096, exit)
+	after, err := os.Lstat(path)
+	if !ok || err != nil || !os.SameFile(info, after) || info.Size() != after.Size() ||
+		info.ModTime() != after.ModTime() || after.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return "", time.Time{}, checkStartupFile
+	}
+	return client, info.ModTime(), nil
+}
+
 func retiredBazelEvidence(spec ports.ProcessSpec, base string, lock *os.File, since startTime) (retiredEvidence, error) {
 	var zero retiredEvidence
 	exit := spec.ClientExit.At
-	held, err := lock.Stat()
-	info, statErr := os.Lstat(filepath.Join(base, "lock"))
-	if err != nil || statErr != nil || !os.SameFile(info, held) || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 ||
-		startTimeOf(info.ModTime()).before(since) || info.ModTime().After(exit) {
-		return zero, &bazelRecordError{"later_or_stale_client", "the last Bazel client does not match the original job's time window"}
-	}
-	client, ok := readBazelRecord(lock, 4096, exit)
-	if !ok {
-		return zero, checkStartupFile
+	client, lastUse, err := readBazelClient(base, lock, since, exit)
+	if err != nil {
+		return zero, err
 	}
 	dir := filepath.Join(base, "server")
 	server, err := os.Lstat(dir)
@@ -297,31 +310,57 @@ func retiredBazelEvidence(spec ports.ProcessSpec, base string, lock *os.File, si
 	if err != nil || !relatedBazelWorkspace(jobDir, layout.workspace) {
 		return zero, &bazelRecordError{"other_workspace", "the retired server belongs to a different workspace in the builder"}
 	}
-	if !retiredClientMatches(client, layout.workspace, exit) {
+	if !completedBazelClient(client, layout.workspace, exit) {
 		return zero, &bazelRecordError{"client_unconfirmed", "the Bazel client record does not confirm a stopped client in this workspace"}
 	}
-	return retiredEvidence{client, cmdline, info.ModTime(), server.ModTime()}, nil
+	return retiredEvidence{client, cmdline, lastUse, server.ModTime()}, nil
 }
 
-func retiredClientMatches(client, workspace string, exit time.Time) bool {
-	// A PID still in use can only be discounted if the kernel reports
-	// a different process born after this job's client exited.
+func completedBazelClient(raw, workspace string, exit time.Time) bool {
+	record, ok := matchBazelClient(raw, workspace)
+	if !ok {
+		return false
+	}
+	owner, err := record.owner(exit)
+	return err == nil && owner == nil
+}
+
+// The startup file identifies the most recent client of this workspace.
+// Recognizing the record is separate from verifying that its owner exited.
+type bazelClientRecord struct {
+	pid int
+	cwd string
+}
+
+func matchBazelClient(client, workspace string) (bazelClientRecord, bool) {
 	pidLine, rest, _ := strings.Cut(client, "\n")
 	pid, err := strconv.ParseInt(strings.TrimPrefix(pidLine, "pid="), 10, 32)
 	if err != nil || pid <= 1 || pidLine != "pid="+strconv.FormatInt(pid, 10) {
-		return false
+		return bazelClientRecord{}, false
 	}
 	suffix, ok := strings.CutPrefix(rest, "owner=client\ncwd=")
 	cwd, _, _ := strings.Cut(suffix, "\n")
 	if !ok || !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd {
-		return false
+		return bazelClientRecord{}, false
 	}
 	physical, err := filepath.EvalSymlinks(cwd)
 	if err != nil || physical != workspace && !strings.HasPrefix(physical, workspace+"/") {
-		return false
+		return bazelClientRecord{}, false
 	}
-	p, err := readProc(int(pid))
-	return errors.Is(err, errNoProcess) || err == nil && startTimeOf(exit).before(p.Start)
+	return bazelClientRecord{pid: int(pid), cwd: physical}, true
+}
+
+// A PID still in use can only be discounted if the kernel reports a
+// different process born after this job's client exited.
+func (c bazelClientRecord) owner(exit time.Time) (*procInfo, error) {
+	p, err := readProc(c.pid)
+	if errors.Is(err, errNoProcess) || err == nil && startTimeOf(exit).before(p.Start) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 func readBazelRecord(f *os.File, limit int64, exit time.Time) (string, bool) {

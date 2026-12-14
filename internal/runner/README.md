@@ -182,9 +182,11 @@ matches the block before requesting the lock and again after acquisition.
 It skips orphan recovery, maintenance and unrelated slots. A completed
 command with unverified processes may receive a token. A failed
 helper-only recheck requires `escaped_processes`, a matching launch
-record, no remaining activity and no daemon evidence. After Xcode exit
-65, the job-specific check can also verify a recorded Bazel or Bazelisk
-client against an idle or retired server. The result remains failed.
+record, no remaining activity and no daemon evidence. The same targeted
+check can verify a recorded Bazel or Bazelisk client against an idle or
+retired server regardless of the executable that launched the build.
+The result remains failed. A failed daemon check is recorded separately
+from an ordinary helper block, even when both were observed at exit.
 No signal is sent to those processes. The command keeps
 the current pause state. Once the worker lock is released, pending work
 and waiting deadlines can reactivate a worker.

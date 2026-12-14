@@ -82,7 +82,7 @@ func TestRecheckRequiresUnambiguousTerminalEvidence(t *testing.T) {
 	}
 }
 
-func TestFailedRecheckRequiresNormalExitAndEscapedProcesses(t *testing.T) {
+func TestFailedRecheckRequiresNormalExitAndProcessBlock(t *testing.T) {
 	s, j := recheckExample()
 	_, successful := s.JobRecheck(j)
 	j.Outcome, *j.ExitCode = OutcomeFailed, 65
@@ -90,15 +90,15 @@ func TestFailedRecheckRequiresNormalExitAndEscapedProcesses(t *testing.T) {
 		t.Fatal("expected a distinct token for the completed build failure")
 	}
 	for name, modify := range map[string]func(*Job){
-		"cancelled":    func(j *Job) { j.Outcome = OutcomeCancelled },
-		"late cancel":  func(j *Job) { j.CancelRequestedAt = j.ExitedAt },
-		"expired":      func(j *Job) { j.Outcome = OutcomeTimedOut },
-		"signal":       func(j *Job) { j.ExitCode = nil },
-		"no exit":      func(j *Job) { j.ExitedAt = nil },
-		"invalid code": func(j *Job) { *j.ExitCode = 256 },
-		"server":       func(j *Job) { j.Diagnostic.Code = DiagServerUnverified },
-		"interrupted":  func(j *Job) { j.Diagnostic.Code = DiagToolUnverified },
-		"other error":  func(j *Job) { j.Diagnostic.Code = "process_inspection_failed" },
+		"cancelled":        func(j *Job) { j.Outcome = OutcomeCancelled },
+		"late cancel":      func(j *Job) { j.CancelRequestedAt = j.ExitedAt },
+		"expired":          func(j *Job) { j.Outcome = OutcomeTimedOut },
+		"signal":           func(j *Job) { j.ExitCode = nil },
+		"no exit":          func(j *Job) { j.ExitedAt = nil },
+		"invalid code":     func(j *Job) { *j.ExitCode = 256 },
+		"invalid negative": func(j *Job) { *j.ExitCode = -1 },
+		"interrupted":      func(j *Job) { j.Diagnostic.Code = DiagToolUnverified; *j.ExitCode = 8 },
+		"other error":      func(j *Job) { j.Diagnostic.Code = "process_inspection_failed" },
 	} {
 		s, j := recheckExample()
 		j.Outcome, *j.ExitCode = OutcomeFailed, 65
@@ -109,7 +109,7 @@ func TestFailedRecheckRequiresNormalExitAndEscapedProcesses(t *testing.T) {
 	}
 }
 
-func TestPostExitToolBlockRequiresCompletedSuccessOutsideXcode(t *testing.T) {
+func TestPostExitToolBlockRejectsInterruptedOrUnknownResult(t *testing.T) {
 	s, j := recheckExample()
 	// This is the diagnostic emitted by older workers when stopping a
 	// leftover helper after a zero exit. It was also used for real stops.
@@ -122,7 +122,8 @@ func TestPostExitToolBlockRequiresCompletedSuccessOutsideXcode(t *testing.T) {
 		"timeout despite zero exit":   func(j *Job) { j.Outcome = OutcomeTimedOut },
 		"late cancel":                 func(j *Job) { j.CancelRequestedAt = j.ExitedAt },
 		"interrupted":                 func(j *Job) { j.Outcome = OutcomeFailed; *j.ExitCode = 8 },
-		"nonzero":                     func(j *Job) { j.Outcome = OutcomeFailed; *j.ExitCode = 1 },
+		"signal via wrapper":          func(j *Job) { j.Outcome = OutcomeFailed; *j.ExitCode = 143 },
+		"mismatched outcome":          func(j *Job) { j.Outcome = OutcomeSucceeded; *j.ExitCode = 1 },
 		"no observed exit":            func(j *Job) { j.ExitedAt = nil },
 		"no result":                   func(j *Job) { j.ExitCode = nil },
 		"no start":                    func(j *Job) { j.StartedAt = nil },
@@ -137,7 +138,7 @@ func TestPostExitToolBlockRequiresCompletedSuccessOutsideXcode(t *testing.T) {
 	}
 }
 
-func TestRecheckOfFailedXcodeWithNestedBazel(t *testing.T) {
+func TestDaemonVerificationIsIndependentOfOuterCommand(t *testing.T) {
 	s, j := recheckExample()
 	j.Outcome, *j.ExitCode = OutcomeFailed, 65
 	j.Request.Argv = []string{"xcodebuild", "test"}
@@ -145,7 +146,7 @@ func TestRecheckOfFailedXcodeWithNestedBazel(t *testing.T) {
 	for _, diagnostic := range []string{DiagEscapedProcesses, DiagToolUnverified, DiagServerUnverified} {
 		j.Diagnostic.Code = diagnostic
 		slot, token := s.JobRecheck(j)
-		if !j.CanCheckBazel() || slot != 1 || token == "" || tokens[token] {
+		if slot != 1 || token == "" || tokens[token] {
 			t.Fatalf("no distinct recheck for %s", diagnostic)
 		}
 		tokens[token] = true
@@ -158,11 +159,13 @@ func TestRecheckOfFailedXcodeWithNestedBazel(t *testing.T) {
 	}{
 		{[]string{"/usr/bin/xcodebuild", "test"}, 65, true},
 		{[]string{"/usr/bin/xcrun", "xcodebuild", "build"}, 65, true},
-		{[]string{"xcrun", "other", "xcodebuild"}, 65, false},
-		{[]string{"sh", "-c", "xcodebuild test"}, 65, false},
-		{[]string{"bazel", "test"}, 65, false},
-		{[]string{"xcodebuild-helper"}, 65, false},
-		{nil, 65, false},
+		{[]string{"xcrun", "other", "xcodebuild"}, 65, true},
+		{[]string{"/bin/zsh", "-c", "xcodebuild test"}, 65, true},
+		{[]string{"env", "CI=yes", "run"}, 1, true},
+		{[]string{"./a-project-script"}, 42, true},
+		{[]string{"bazel", "test"}, 3, true},
+		{[]string{"bazel", "test"}, 8, false},
+		{[]string{"./a-project-script"}, 128, false},
 		{[]string{"xcodebuild"}, 8, false},
 		{[]string{"xcodebuild"}, 130, false},
 		{[]string{"xcodebuild"}, 0, false},
@@ -181,6 +184,6 @@ func TestRecheckOfFailedXcodeWithNestedBazel(t *testing.T) {
 	}
 	j.Outcome, j.CancelRequestedAt = OutcomeFailed, j.ExitedAt
 	if _, token := s.JobRecheck(j); token != "" {
-		t.Fatal("late cancellation permitted an Xcode recheck")
+		t.Fatal("late cancellation permitted a daemon recheck")
 	}
 }

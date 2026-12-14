@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func (w *diagnosticWorker) DiagnoseBazel(_ context.Context, _ model.QueueSnapsho
 	return r, nil
 }
 
-func TestDoctorBazelOnlyReportsTheObservedBlock(t *testing.T) {
+func blockedBazelFixture() (*CLI, *diagnosticStore, *diagnosticWorker) {
 	now := time.Unix(100, 0)
 	exit := 0
 	job := model.Job{
@@ -80,6 +81,12 @@ func TestDoctorBazelOnlyReportsTheObservedBlock(t *testing.T) {
 	s := &diagnosticStore{snapshot: model.QueueSnapshot{Registration: reg, Jobs: []model.Job{job}, Block: block}}
 	w := &diagnosticWorker{onObserve: func() {}}
 	c := New(statusRepository{reg: reg}, func(string) (ports.Store, error) { return s, nil }, w, nil)
+	return c, s, w
+}
+
+func TestDoctorBazelOnlyReportsTheObservedBlock(t *testing.T) {
+	c, s, w := blockedBazelFixture()
+	block := s.snapshot.Block
 	run := func() result {
 		return invoke(t.Context(), c, ".", "doctor", "--json", "--bazel", "job-6", "--bazel-output-base", "/private/base")
 	}
@@ -103,5 +110,51 @@ func TestDoctorBazelOnlyReportsTheObservedBlock(t *testing.T) {
 	s.snapshot.Block = nil
 	if got := run(); got.code != 1 || got.stdout != "" || strings.Contains(got.stderr, "private") {
 		t.Fatal("fell back to ordinary doctor for an ineligible job", got)
+	}
+}
+
+func TestRecheckReportStaysWithTheRefusedBlock(t *testing.T) {
+	c, s, w := blockedBazelFixture()
+	_, token := s.snapshot.JobRecheck(s.snapshot.Jobs[0])
+	if token == "" {
+		t.Fatal("expected an eligible job")
+	}
+	q := queue{reg: s.snapshot.Registration, store: s}
+	cause := &ports.BazelRefusal{Code: "client_connected", Err: errors.New("private text [bazel:untrusted]")}
+	cmd := &command{name: "recheck", jobRef: "job-6", ifBlock: token}
+	count := 0
+	w.onObserve = func() { count++ }
+	got := c.recheckFailure(t.Context(), q, cmd, cause)
+	if !errors.Is(got, cause) || !strings.HasPrefix(got.Error(), cause.Error()+"\n") || count != 1 {
+		t.Fatalf("lost refusal or observed more than once: %v, %d", got, count)
+	}
+	lines := strings.Split(got.Error(), "\n")
+	line := lines[len(lines)-1]
+	var report ports.BazelReport
+	if err := json.Unmarshal([]byte(line), &report); err != nil || report.Job != "job-6" ||
+		report.AtRecheck != "client_connected" || report.Observation != "live_records_match" ||
+		report.IdleProbe != "" || strings.Contains(line, token) || strings.Contains(line, "private") ||
+		strings.Contains(line, "untrusted") {
+		t.Fatalf("unexpected report: %s", line)
+	}
+
+	// No report for a checkout refusal, cancellation or obsolete request.
+	w.onObserve = func() { t.Fatal("unexpected observation") }
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := c.recheckFailure(t.Context(), q, cmd, ports.ErrRecoveryUnsafe); err != ports.ErrRecoveryUnsafe {
+		t.Fatalf("ordinary refusal changed: %v", err)
+	}
+	if err := c.recheckFailure(stopped, q, cmd, cause); err != cause {
+		t.Fatalf("cancelled request changed: %v", err)
+	}
+	cmd.ifBlock = "another admission"
+	if err := c.recheckFailure(t.Context(), q, cmd, cause); err != cause {
+		t.Fatalf("returned a report for the wrong block: %v", err)
+	}
+	cmd.ifBlock = token
+	w.onObserve = func() { s.snapshot.Block = nil }
+	if err := c.recheckFailure(t.Context(), q, cmd, cause); err != cause {
+		t.Fatalf("returned a report after the block was cleared: %v", err)
 	}
 }

@@ -254,13 +254,90 @@ genrule(
             self.restored()
 
 
+def wrapped_bazel(root, env):
+    """Run a real failing Swift build, then reuse the builder and warm JVM."""
+    repo, task = root / "repo", root / "task"
+    repo.mkdir()
+    env = dict(env, CFFIXED_USER_HOME=env["HOME"], XQ_TEST_IDLE_TIMEOUT="1s")
+
+    def run(*argv, cwd=repo, expected=0):
+        result = subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True, timeout=180)
+        if result.returncode != expected:
+            raise RuntimeError(f"{argv[0]} returned {result.returncode}: {result.stderr[-1000:]}")
+        return result.stdout.strip()
+
+    run("git", "init", "-q", "-b", "main")
+    run("git", "config", "user.name", "XQ fixture")
+    run("git", "config", "user.email", "fixture@example.invalid")
+    base = root / "Private.noindex" / "output-base"
+    base.parent.mkdir()
+    bazel = [root / "bin/bazel", "--ignore_all_rc_files", f"--output_user_root={root / 'cache'}",
+             f"--output_base={base}", "--max_idle_secs=60"]
+    server = base / "server/server.pid.txt"
+    write(repo / ".gitignore", "/bazel-*\n/MODULE.bazel.lock\n")
+    write(repo / "MODULE.bazel", 'module(name="fixture")\n')
+    write(repo / "WORKSPACE", 'workspace(name="fixture")\n')
+    # Put the existing script phase before Sources so Bazel has finished
+    # and its client has exited when Swift reports the intentional error.
+    sources, script = "A0000000000000000000000C", "A0000000000000000000000D"
+    project = PROJECT.replace(f"{sources}, {script}", f"{script}, {sources}")
+    project = project.replace("sourcecode.c.objc; path = App.m", "sourcecode.swift; path = main.swift")
+    write(repo / "Probe.xcodeproj/project.pbxproj", project)
+    write(repo / "Probe.xcodeproj/xcshareddata/xcschemes/Probe.xcscheme", SCHEME)
+    write(repo / "Tick.sh", 'set -eu\ncd "$SRCROOT"\n' + shlex.join(list(map(str, bazel))) +
+          ' info --nofetch workspace\n')
+    write(repo / "Tests.m", "")
+    write(repo / "main.swift", 'print("base")\n')
+    run("git", "add", ".")
+    run("git", "commit", "-qm", "Initial project")
+    original = run("git", "rev-parse", "HEAD")
+    run("git", "worktree", "add", "-qb", "feature", task)
+    run("xq", "init")
+    builder = Path(json.loads(run("xq", "status", "--json"))["builder"]["path"])
+    build = ["/bin/zsh", "-fc", '"$@"; exit $?', "build", "/usr/bin/xcodebuild",
+             "-project", "Probe.xcodeproj", "-scheme", "Probe", "-derivedDataPath", root / "DerivedData",
+             "-destination", "generic/platform=iOS Simulator", "SWIFT_VERSION=5.0",
+             "XQ19_TICKS=1", "build-for-testing"]
+    try:
+        pid = None
+        for source, expected in [("XQMissingView()", 65), ('print("fixed")', 0)]:
+            write(task / "main.swift", source + "\n")
+            run("git", "commit", "-qam", source, cwd=task)
+            job = run("xq", "run", "--run-timeout", "2m", "--", *build, cwd=task)
+            run("xq", "wait", job, "--timeout", "150s", expected=int(expected != 0))
+            status = json.loads(run("xq", "status", job, "--json"))["job"]
+            output = run("xq", "logs", job, "--tail", "2000")
+            write(root / f"{job}.txt", output)
+            assert status["outcome"] == ("failed" if expected else "succeeded"), status
+            assert status["exit_code"] == expected and not status.get("diagnostic"), status
+            assert "verified idle Bazel server" in output
+            if expected:
+                assert "cannot find 'xqmissingview' in scope" in output.lower()
+            assert json.loads(run("xq", "status", "--json"))["builder"]["health"] == "healthy"
+            assert run("git", "rev-parse", "HEAD", cwd=builder) == original
+            current = server.read_text().strip()
+            assert current and (pid is None or pid == current)
+            pid = current
+            print(f"{job}: {status['outcome']} ({expected}), builder restored, original JVM running")
+        wait_until(lambda: not run("git", "for-each-ref", "refs/xcodequeue/jobs"))
+    finally:
+        if server.exists():
+            run(*bazel, "shutdown", cwd=builder)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--xq", type=Path, required=True)
-    parser.add_argument("--git-lfs", type=Path, required=True)
+    parser.add_argument("--git-lfs", type=Path)
     parser.add_argument("--bazel", type=Path)
+    parser.add_argument("--wrapped-bazel-only", action="store_true",
+                        help="use real Xcode and persistent Bazel without Git LFS or a booted simulator")
     parser.add_argument("--developer-dir", default="/Applications/Xcode-27.3.0-Beta.2.app/Contents/Developer")
     args = parser.parse_args()
+    if args.wrapped_bazel_only and not args.bazel:
+        parser.error("--wrapped-bazel-only requires --bazel")
+    if not args.wrapped_bazel_only and not args.git_lfs:
+        parser.error("--git-lfs is required for the full fixture")
     root = Path(tempfile.mkdtemp(prefix="xq19-")).resolve()
     print(f"private fixture root (retained for inspection): {root}")
     home, bin_dir, tmp = (root / name for name in ("home", "bin", "tmp"))
@@ -278,6 +355,9 @@ def main():
         "DEVELOPER_DIR": args.developer_dir, "LOGNAME": os.environ["LOGNAME"],
         "USER": os.environ["USER"],
     }
+    if args.wrapped_bazel_only:
+        wrapped_bazel(root, env)
+        return
     simctl = ["/usr/bin/xcrun", "simctl"]
     device = subprocess.check_output(
         [*simctl, "create", f"XQ-19 disposable {root.name}", "iPhone 17",

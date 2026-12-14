@@ -357,11 +357,15 @@ func (w *worker) verifyAndClearBlock(ctx context.Context, snap model.QueueSnapsh
 			msg := d.Message
 			if activity == model.ActivityLive {
 				msg = fmt.Sprintf("A process from %s is still running and XQ could not verify it is idle.", ref)
-				if recheck != nil && recheck.ProbeFailure != "" {
-					msg += " " + recheck.ProbeFailure + "."
+				if recheck != nil && recheck.ProbeFailure != nil {
+					msg += " " + recheck.ProbeFailure.Error() + "."
 				}
 			}
-			return fmt.Errorf("%w: %s Leave the checkout untouched and inspect xq status %s.", ports.ErrRecoveryUnsafe, msg, ref)
+			refusal := fmt.Errorf("%w: %s Leave the checkout untouched and inspect xq status %s.", ports.ErrRecoveryUnsafe, msg, ref)
+			if recheck != nil && recheck.ProbeFailure != nil {
+				return &ports.BazelRefusal{Code: recheck.ProbeFailure.Code, Err: refusal}
+			}
+			return refusal
 		}
 		if b.Shared && b.Diagnostic.Code == "checkout_activity_unverified" && !safety.HoldPool &&
 			activity == model.ActivityStopped && (job == nil || job.Request.Isolated) {
