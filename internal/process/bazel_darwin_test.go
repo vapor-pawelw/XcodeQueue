@@ -69,13 +69,14 @@ func TestBazelReportOnlyEmitsFixedCategories(t *testing.T) {
 		want []string
 	}{
 		{"private output", nil},
+		{prefix + "123 (SWBBuildService), 456 (XCBBuildService), 789 (ibtoold), 900 (SWBBuildServiceX)", []string{"SWBBuildService", "XCBBuildService", "ibtoold", "other"}},
 		{prefix + "123 (java), 456 (private-label)\nprivate output", []string{"java", "other"}},
 		{prefix + "1 (java)", nil},
 		{prefix + "invalid (java)", nil},
 		{prefix + "100 (java), 101 (swift-worker), 102 (sh), 103 (bazel), 104 (secret), and 99 more", []string{"java", "swift_worker", "shell", "bazel", "other"}},
 		{prefix + "222 (private)\n" + prefix + "333 (xctest)", []string{"xctest"}},
 	} {
-		if got := loggedBazelSurvivors([]byte(test.text)); !slices.Equal(got, test.want) {
+		if got, _ := loggedBazelSurvivors([]byte(test.text)); !slices.Equal(got, test.want) {
 			t.Errorf("survivor hints %v, want %v", got, test.want)
 		}
 	}

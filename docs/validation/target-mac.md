@@ -437,6 +437,10 @@ samples during compilation showed a separate `SWBBuildService` child of
 only direct children of the test client since an unrelated Xcode session
 can have a service of its own.
 
+`TestBazelIdleServer/steve` also leaves a fixture named `SWBBuildService`
+outside the command group alongside a real warm JVM. The service must
+appear in the redacted refusal and keep the checkout pinned until it exits.
+
 ### Finding an output base after the JVM retires
 
 An additional real Xcode fixture used Bazel 9.0.0, an older worker and a
@@ -504,6 +508,7 @@ verification by the exact `recheck` command from `xq status JOB`.
 | `at_exit` | Worker diagnostic. `client_completion` can mean an older worker skipped the server check after stopping a leftover group member. |
 | `at_recheck` | Present only on the JSON line attached to a refused Bazel check. The reason for that specific attempt can differ from both `at_exit` and the later `observation`. |
 | `log_survivors` | Optional hints from the worker's final notes in the last 200 lines, capped at 64 KiB. Job output can imitate a note. These categories never authorize a release. |
+| `exit_log_match` | A marked candidate started during the job and matches the PID and category in the exit note. Missing or truncated notes can omit this hint. The report never includes the PID. |
 | `observation` | Current check. Processes may have changed since exit. Inspect every candidate, especially when more than one survived. |
 | `source`, `started` | A process inherited this job's marker or was found in the builder. A warm server can predate the job. |
 | `marked_non_java` | A surviving process is not the JVM. `server_child` and `persistent_worker_flag` are clues about its role, never evidence of idleness. |

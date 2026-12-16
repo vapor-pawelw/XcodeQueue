@@ -693,6 +693,20 @@ eligible process block. Check the timing of each field.
   can exit between checks, leaving only a matching JVM. A matching
   record alone never authorizes checkout restoration.
 
+If `marked_non_java` appears alongside a `matched` JVM, check the
+`job_marker` candidate. For example, `SWBBuildService` means a Swift
+Build service survived. A matching JVM record alone cannot clear the
+builder. An optional `exit_log_match: true` means a marked process that
+started during the job matches the PID and category in the exit log.
+This is a diagnostic hint only.
+
+An updated CLI can identify these services in older logs. The launch
+settings apply only to new jobs started by an updated worker. For an
+existing block, leave the checkout alone and let the service exit.
+After a refused recheck, an operator can use the read-only report above
+to confirm that the extra process has disappeared before trying the same
+block again. The [agent retry limits](#install-agent-integrations) still apply.
+
 Both reports omit paths, arguments, log text, PIDs and control tokens.
 For older versions, include any short code such as `[bazel:command_exit]`
 alongside the JSON. Keep the full error, ordinary `doctor` and `status`

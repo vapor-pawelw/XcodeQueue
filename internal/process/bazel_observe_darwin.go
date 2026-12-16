@@ -28,8 +28,9 @@ func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, l
 	}
 	// Older workers stored one generic mismatch. Their log may still
 	// distinguish an extra process from a JVM after both have exited.
+	var logged map[int]string
 	if tail, err := (Logs{MaxBytes: 64 << 10}).Tail(ctx, spec.Log, 200); err == nil {
-		r.LogSurvivors = loggedBazelSurvivors(tail)
+		r.LogSurvivors, logged = loggedBazelSurvivors(tail)
 	}
 	if release, err := syscall.Sysctl("kern.osrelease"); err == nil {
 		if major, err := strconv.ParseUint(strings.SplitN(release, ".", 2)[0], 10, 8); err == nil {
@@ -73,7 +74,7 @@ func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, l
 	r.Marked, r.Unknown = len(scan.marked), len(scan.unknown)
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	servers := s.observeBazelCandidates(ctx, spec, since, scan.marked, &r)
+	servers := s.observeBazelCandidates(ctx, spec, since, scan.marked, logged, &r)
 	switch {
 	case r.GroupMembers != 0:
 		r.Observation = "group_active"
@@ -125,7 +126,7 @@ func (s *Supervisor) probeObservedBazel(ctx context.Context, c clientCompletion,
 
 // Continue after a mismatch to distinguish a rejected server from an
 // additional helper. A parent relationship is context, never a clearance.
-func (s *Supervisor) observeBazelCandidates(ctx context.Context, spec ports.ProcessSpec, since startTime, marked []procInfo, r *ports.BazelReport) map[procInfo]bazelrpc.Server {
+func (s *Supervisor) observeBazelCandidates(ctx context.Context, spec ports.ProcessSpec, since startTime, marked []procInfo, logged map[int]string, r *ports.BazelReport) map[procInfo]bazelrpc.Server {
 	const limit = 16
 	var parents []int
 	servers := make(map[procInfo]bazelrpc.Server)
@@ -145,6 +146,9 @@ func (s *Supervisor) observeBazelCandidates(ctx context.Context, spec ports.Proc
 		case exited.before(p.Start):
 			c.Started = "after_exit"
 		}
+		// A later process can reuse a logged PID. Only correlate a live
+		// job marker that already existed when the client exited.
+		c.ExitLogMatch = marked && c.Started == "during_job" && logged[p.PID] == c.Kind
 		if !marked && p.Comm != "java" {
 			c.Check = "client_present"
 		} else {
@@ -201,6 +205,8 @@ func (s *Supervisor) observeBazelCandidates(ctx context.Context, spec ports.Proc
 // diagnosing a refusal. Neither is used by the completion probe.
 func bazelProcessKind(name string) string {
 	switch name {
+	case "SWBBuildService", "XCBBuildService", "ibtoold", "ibtool", "actool":
+		return name
 	case "java", "bazel", "bazelisk", "steve", "xcodebuild", "xctest", "swift-frontend", "swiftc", "clang":
 		return name
 	case "swift_worker", "swift-worker":
@@ -238,16 +244,17 @@ func hasBazelWorkerFlag(p procInfo) bool {
 }
 
 // A job can write arbitrary text, including an imitation of a worker note.
-// Return at most five allowlisted categories from describe() and no raw
-// fields. Do not feed even a well-formed hint back into verification.
-func loggedBazelSurvivors(tail []byte) []string {
+// Keep PIDs local to correlate at most five hints from describe(). Only
+// fixed categories and a match flag may enter the report, never verification.
+func loggedBazelSurvivors(tail []byte) ([]string, map[int]string) {
 	const prefix = "[xq] processes outside the process group are still running: "
 	i := bytes.LastIndex(tail, []byte(prefix))
 	if i < 0 {
-		return nil
+		return nil, nil
 	}
 	line, _, _ := strings.Cut(string(tail[i+len(prefix):]), "\n")
 	var kinds []string
+	byPID := make(map[int]string)
 	for token := range strings.SplitSeq(line, ", ") {
 		if len(kinds) == 5 {
 			break
@@ -255,11 +262,13 @@ func loggedBazelSurvivors(tail []byte) []string {
 		number, rest, ok := strings.Cut(token, " (")
 		pid, err := strconv.ParseUint(number, 10, 32)
 		if !ok || err != nil || pid <= 1 || !strings.HasSuffix(rest, ")") {
-			return nil
+			return nil, nil
 		}
-		kinds = append(kinds, bazelProcessKind(strings.TrimSuffix(rest, ")")))
+		kind := bazelProcessKind(strings.TrimSuffix(rest, ")"))
+		kinds = append(kinds, kind)
+		byPID[int(pid)] = kind
 	}
-	return kinds
+	return kinds, byPID
 }
 
 // A historical block can outlive its JVM. Read the same files as recheck,

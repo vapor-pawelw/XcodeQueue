@@ -62,12 +62,13 @@ type DiagnosticStore interface {
 }
 
 type BazelCandidate struct {
-	Source      string `json:"source"`
-	Kind        string `json:"kind"`
-	Started     string `json:"started"`
-	ServerChild bool   `json:"server_child,omitempty"`
-	WorkerFlag  bool   `json:"persistent_worker_flag,omitempty"`
-	Check       string `json:"check"`
+	Source       string `json:"source"`
+	Kind         string `json:"kind"`
+	Started      string `json:"started"`
+	ExitLogMatch bool   `json:"exit_log_match,omitempty"`
+	ServerChild  bool   `json:"server_child,omitempty"`
+	WorkerFlag   bool   `json:"persistent_worker_flag,omitempty"`
+	Check        string `json:"check"`
 }
 
 // Only the runner selects the builder and serializes an optional live probe.

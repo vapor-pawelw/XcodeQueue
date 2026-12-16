@@ -43,10 +43,16 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 		if p.ServerChild {
 			parent = ", child of a Bazel server"
 		}
+		if p.ExitLogMatch {
+			parent += ", matches exit log"
+		}
 		if p.WorkerFlag {
 			parent += ", persistent worker flag"
 		}
 		fmt.Fprintf(&text, "  %s (%s, %s%s): %s\n", p.Kind, p.Source, p.Started, parent, p.Check)
+	}
+	if report.Observation == "marked_non_java" {
+		fmt.Fprintln(&text, "An extra job process is still running. A matching JVM record does not confirm idle activity. Let the process exit before rechecking.")
 	}
 	if report.Omitted > 0 {
 		fmt.Fprintf(&text, "  Other candidates omitted: %d\n", report.Omitted)

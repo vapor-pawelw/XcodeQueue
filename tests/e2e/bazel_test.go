@@ -136,6 +136,11 @@ case "$mode" in
         "$helper" "await=$gate.pid" "await=$gate-one.pid" "await=$gate-two.pid"
         ;;
     cancelled|warm) exec "$helper" "touch=$gate.pid" "await=$gate" ;;
+    service)
+        "$helper" "escape=$gate" "await=$gate.pid"
+        "$helper" "onsignal=$gate.stopped" "touch=$gate.ready" "sleep=30s" &
+        "$helper" "await=$gate.ready"
+        ;;
     leftover|busy-leftover|upgrade|replacement|retired|retired-wrapper)
         "$helper" "onsignal=$gate.stopped" "touch=$gate.pid" "sleep=30s" &
         "$helper" "await=$gate.pid"
@@ -615,6 +620,34 @@ func (f *fixture) checkWarmBazelHelpers(bazel string, args, argv []string, serve
 		if got := f.checkoutState(f.builder); got != before || !alive(server) || f.recheckStatus().Builder.Health != "healthy" {
 			f.t.Fatalf("warm server was lost or checkout not restored after stopping a helper: %+v", got)
 		}
+	}
+	// A service name is a diagnostic hint only. Even with a matched warm
+	// JVM and a successful wrapper, require this detached process to exit.
+	gate := f.releasePath("service")
+	service := f.path("SWBBuildService")
+	if out, err := exec.Command("/bin/cp", fixtureBinary, service).CombinedOutput(); err != nil {
+		f.t.Fatalf("stage service fixture: %v: %s", err, out)
+	}
+	argv[2], argv[3], argv[4] = service, gate, "service"
+	id, _ := f.submit(filepath.Join(f.task, "app"), nil, argv)
+	job, _ := f.waitDone(id)
+	f.waitWorkerExit()
+	child := pidFrom(f.t, gate+".pid")
+	check := []string{"recheck", id, "--if-block", job.RecheckToken}
+	r := f.refusedBazelReport(f.refuse(f.task, check...), id, job.RecheckToken)
+	if r.Block != "tool_activity_unverified" || r.AtExit != "marked_non_java" || r.AtRecheck != r.AtExit ||
+		r.Observation != r.AtExit || r.Marked != 1 || len(r.LogSurvivors) != 1 || r.LogSurvivors[0] != "SWBBuildService" ||
+		len(r.Candidates) != 2 || r.Candidates[0].Kind != "SWBBuildService" || !r.Candidates[0].ExitLogMatch ||
+		r.Candidates[1].Started != "before_job" || r.Candidates[1].Check != "matched" || r.Candidates[1].ExitLogMatch ||
+		!alive(child) || f.jobRef(id) != commit {
+		f.t.Fatalf("unexpected warm server and helper report: %+v", r)
+	}
+	f.release(gate)
+	f.eventually("service exited", func() (bool, string) { return !alive(child), "service still active" })
+	f.ok(f.task, check...)
+	f.waitRefReleased(id)
+	if f.checkoutState(f.builder) != before || !alive(server) {
+		f.t.Fatal("service exit lost the warm server or checkout")
 	}
 }
 
