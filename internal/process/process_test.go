@@ -748,9 +748,9 @@ func TestEnvironmentAndDirectArgv(t *testing.T) {
 	opts.Environ = []string{
 		"PATH=/usr/bin:/bin", "HOME=/tmp/home", "SECRET_TOKEN=hunter2",
 		"LC_ALL=C", "DEVELOPER_DIR=/Applications/X.app", "XQ_JOB_ID=spoofed", "CUSTOM=1", "XQ_BAZEL_OUTPUT_BASE=spoofed",
-		"IBToolNeverDeque=spoofed",
+		"IBToolNeverDeque=spoofed", "SWIFTBUILD_LAUNCH_IN_PROCESS=spoofed", "XCBUILD_LAUNCH_IN_PROCESS=spoofed",
 	}
-	opts.ExtraEnvNames = []string{"CUSTOM", "XQ_BAZEL_OUTPUT_BASE", "IBToolNeverDeque"}
+	opts.ExtraEnvNames = []string{"CUSTOM", "XQ_BAZEL_OUTPUT_BASE", "IBToolNeverDeque", "SWIFTBUILD_LAUNCH_IN_PROCESS", "XCBUILD_LAUNCH_IN_PROCESS"}
 	s := New(opts)
 	spec := newSpec(t, fixtureArgv("env"))
 	spec.BazelOutputBase = filepath.Join(spec.Log.StateDir, "bazel", "slot-1")
@@ -760,6 +760,7 @@ func TestEnvironmentAndDirectArgv(t *testing.T) {
 	for _, want := range []string{
 		"cwd=" + dir, "env:PATH=/usr/bin:/bin", "env:LC_ALL=C", "env:CUSTOM=1",
 		"env:DEVELOPER_DIR=/Applications/X.app", "env:NSUnbufferedIO=YES", "env:IBToolNeverDeque=1\n",
+		"env:SWIFTBUILD_LAUNCH_IN_PROCESS=YES\n", "env:XCBUILD_LAUNCH_IN_PROCESS=YES\n",
 		"env:XQ_BAZEL_OUTPUT_BASE=" + spec.BazelOutputBase + "\n",
 		"env:" + JobEnvVar + "=" + spec.Log.JobID + "\n",
 	} {

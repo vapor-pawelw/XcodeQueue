@@ -35,6 +35,10 @@ var fixedEnv = []string{
 	// Ask ibtool and actool to run directly. A shared ibtoold can otherwise
 	// retain the first job's marker across unrelated builds.
 	"IBToolNeverDeque=1",
+	// Bind the build service lifetime to its client, including clients
+	// launched by wrappers. Older toolchains use the XCBuild spelling.
+	"SWIFTBUILD_LAUNCH_IN_PROCESS=YES",
+	"XCBUILD_LAUNCH_IN_PROCESS=YES",
 }
 
 func buildEnv(base []string, extra []string, jobID string) []string {

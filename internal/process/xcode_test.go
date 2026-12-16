@@ -48,6 +48,11 @@ func TestXcodebuildCancellation(t *testing.T) {
 	services := buildServices(t)
 	t.Logf("build service processes before cancel: %s", describe(services))
 	for _, p := range services {
+		// Other Xcode sessions can have their own service. Only a child
+		// of this client indicates a separate build service for our job.
+		if p.PPID == identity.PID && (p.Comm == "SWBBuildService" || p.Comm == "XCBBuildService") {
+			t.Errorf("xcodebuild launched a separate %s during compilation", p.Comm)
+		}
 		if !containsPID(members, p.PID) {
 			t.Logf("build service %d is outside the job session (ppid %d, pgid %d)", p.PID, p.PPID, p.PGID)
 		}

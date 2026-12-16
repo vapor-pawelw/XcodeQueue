@@ -13,8 +13,9 @@
 // The build environment is an allowlist taken from the worker environment:
 // DefaultEnvNames, LC_* and Options.ExtraEnvNames. NSUnbufferedIO=YES is
 // added so Foundation tools flush output promptly. IBToolNeverDeque=1 asks
-// ibtool and actool to run without the shared ibtoold pool. If a tool ignores
-// that request, every surviving process still needs verification.
+// ibtool and actool to run without the shared ibtoold pool. Swift Build and
+// XCBuild are asked to host their service inside the client. Every surviving
+// process still needs verification if a tool ignores these requests.
 // JobEnvVar (XQ_JOB_ID) carries the job ID. XQ_BAZEL_OUTPUT_BASE gives
 // wrappers a per-builder path for a persistent output base. XQ leaves argv
 // and Bazel settings unchanged. Environment values are never written to

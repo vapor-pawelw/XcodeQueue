@@ -427,6 +427,16 @@ automatically. Both runs retained the server PID and allowed a queued
 successor. This fixture exercises build supervision independently of a
 project's test suite.
 
+### Swift Build service lifetime
+
+On Xcode 27.3 beta 2 (27C5035i), two clean builds of the same disposable
+Swift package succeeded. With both launch settings set to `NO`, process
+samples during compilation showed a separate `SWBBuildService` child of
+`xcodebuild`. With `SWIFTBUILD_LAUNCH_IN_PROCESS=YES` and
+`XCBUILD_LAUNCH_IN_PROCESS=YES`, samples showed no such child. Compare
+only direct children of the test client since an unrelated Xcode session
+can have a service of its own.
+
 ### Finding an output base after the JVM retires
 
 An additional real Xcode fixture used Bazel 9.0.0, an older worker and a

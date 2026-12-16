@@ -525,6 +525,13 @@ specific toolchain, pass it explicitly, for example
 `xq run -- /usr/bin/env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcodebuild -version`.
 See [how the worker chooses its tools](docs/work-items/38-resume-environment.md).
 
+For queued commands XQ sets `SWIFTBUILD_LAUNCH_IN_PROCESS=YES` and
+`XCBUILD_LAUNCH_IN_PROCESS=YES`. [Swift Build](https://github.com/swiftlang/swift-build/blob/a7e946cbf4ce7f11b21f748d20402eb81e61f962/Sources/SwiftBuild/SWBBuildServiceConnection.swift#L587-L604)
+uses these settings to run the build service inside its client. This ties
+the service lifetime to the client even when a script starts the build.
+A wrapper can clear the environment and a toolchain can choose its own
+connection mode. XQ still checks for detached processes in either case.
+
 Inside queued commands XQ sets `IBToolNeverDeque=1` to ask `ibtool` and
 `actool` to work without a shared `ibtoold` pool. This [tool-specific
 setting](https://webdevolutions.blob.core.windows.net/blog/pdf/insider-series-chasing-down-the-most-annoying-build-system-issue.pdf#page=2)
