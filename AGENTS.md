@@ -12,3 +12,7 @@
   of the repository.
 - If native captures are unavailable, report the gap explicitly. Keep the
   existing images until you can replace them with verified app captures.
+- Commit each complete logical change as an atomic commit, including its
+  tests and documentation.
+- At the end of each task, push the commits to the current branch's upstream
+  and verify that the remote branch matches the local commit.
