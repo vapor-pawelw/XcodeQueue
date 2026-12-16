@@ -51,13 +51,13 @@ If a previous job failed, another agent reported a block or a recheck was refuse
 
 When the task calls for building current edits, run `xq run --snapshot -- PROGRAM ARG...` from a task worktree separate from the registered builder. The snapshot uses working-file bytes for paths in Git's index and omits deletions. Repeat `--include PATH` before `--` for each specific nonignored untracked file or symlink the build needs. Use a literal worktree-root-relative path and review the file before including it. New or changed Git LFS assets require a local commit and the default `xq run` workflow.
 
-Give queued jobs a short `--title` in the user's language that says what this run checks or produces. For a named branch, add a consistent three or four word `--branch-label` for the task. Reuse it across builds and tests. Omit it on detached HEAD. Optionally add one sentence with `--description` when the reason for the run isn't clear from its title. Keep all three before `--`, on a single line each, without secrets, personal data or raw command lines. These fields are saved in job history. With an older CLI, check `xq help run` before submitting and omit unsupported options.
+Give queued jobs a `--title` of at most four words in the user's language that says what this run checks or produces. Optionally add one sentence with `--description` when the reason for the run isn't clear from its title. Keep both before `--`, on a single line each, without secrets, personal data or raw command lines. These fields are saved in job history. With an older CLI, check `xq help run` before submitting and omit unsupported options.
 
 Use the repository's normal command and arguments. These examples use illustrative schemes, targets, and wrapper names. Substitute the repository's actual values and invoke its scripts from the directory they expect.
 
 ```sh
-xq run --title "Verify cart totals" --branch-label "Saved cart recovery" --wait-timeout 10m --run-timeout 30m -- xcodebuild -scheme 'App Tests' test
-xq run --title "Build the iOS app" --branch-label "Saved cart recovery" -- bazel build //App:App
+xq run --title "Verify cart totals" --wait-timeout 10m --run-timeout 30m -- xcodebuild -scheme 'App Tests' test
+xq run --title "Build the iOS app" -- bazel build //App:App
 xq run -- ./scripts/generate-project
 xq run -- ./scripts/launch-app 'iPhone 17'
 ```

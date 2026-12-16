@@ -37,8 +37,9 @@ Linked worktrees share a queue. Independent clones have separate registrations.
 directly. The command runs in the corresponding builder subdirectory.
 
   --title TEXT              Name this job (up to 120 characters).
-  --branch-label TEXT       Short name for the branch, e.g. "Saved cart recovery"
-                            (up to 80 characters). The Git branch stays unchanged.
+                            The app displays up to four words.
+  --branch-label TEXT       Legacy branch metadata (up to 80 characters).
+                            The app displays the Git branch name.
   --description TEXT        Why this job is running (up to 320 characters).
   --snapshot                Capture working bytes of indexed files.
   --include PATH            With --snapshot, add a nonignored untracked file.
@@ -53,7 +54,7 @@ directly. The command runs in the corresponding builder subdirectory.
 Labels are optional, single-line and saved in local history. A request-ID
 retry keeps the original labels. Do not put secrets in them.
 
-  xq run --title "Verify cart totals" --branch-label "Saved cart recovery" -- swift test
+  xq run --title "Verify cart totals" -- swift test
   xq run --snapshot -- xcodebuild -scheme App build`},
 	{"status", "[JOB | --history-limit N] [--json]", "Inspect all jobs or one job.",
 		`Use a job reference such as job-12. --history-limit N keeps every active

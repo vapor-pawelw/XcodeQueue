@@ -11,7 +11,7 @@ CLI and opens the active job if you have no selection.
 | --- | --- |
 | Open a repository | **File → Open Repository…** (⌘O) or **File → Open Recent** |
 | Return to setup | **More → Set Up Queue and Agents…** |
-| Find a job | Search by title, description, branch name or label, command, commit or job reference. Return opens the first match. |
+| Find a job | Search by title, description, Git branch, saved branch label, command, commit or job reference. Return opens the first match. |
 | Follow a branch | Open **Branches** beside Search jobs, or right-click a row and choose **Filter by This Branch**. |
 | Group completed jobs | Choose **Branches → Group History by Branch**. Turn it off to restore the timeline. |
 | Isolate failures | Use the filter beside the search field. Active jobs stay visible. |
@@ -305,18 +305,16 @@ also verifies the real home folder was not touched.
 
 ## Job titles, references and history
 
-- With [job labels](../README.md#name-a-job), the first line is the submitted
-  title and the second is the branch. Without a title the branch leads,
-  followed by a compact command such as `xcodebuild test Team App` or
-  `bazel test //app:tests`. If you supply `--branch-label`, the full Git name
-  remains searchable and available in **Job Details**. Detached jobs show
-  **Detached HEAD**. The optional description appears above the log.
+- With a [job title](../README.md#name-a-job), the first line shows up to four
+  words and the second shows the Git branch. Hover over the title to read it
+  in full. Without a title, the branch leads, followed by a compact command
+  such as `xcodebuild test Team App` or `bazel test //app:tests`. Detached jobs
+  show **Detached HEAD**. The optional description appears above the log.
 - History is newest first by admission. **Branches** lists up to eight recent
   branches. A branch filter keeps all active builders visible. Grouping
-  affects only history and is remembered across launches. Sections use the
-  actual branch as their key, with the most recent group first. Duplicate
-  labels fall back to Git names. In a group, the branch appears once in
-  the header and the rows can show the command alongside the job title.
+  affects only history and is remembered across launches. The most recent
+  group comes first. Each header shows the Git branch name, and the rows
+  can show the command alongside the job title.
 - The active job opens when there is no selection. Selecting a job requests its
   log without waiting for the next poll. It stays open across refreshes and
   phase changes while it remains in the queue.

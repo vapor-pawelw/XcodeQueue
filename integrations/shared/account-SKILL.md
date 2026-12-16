@@ -57,13 +57,13 @@ If a previous job failed, another agent reported a block or a recheck was refuse
 
 ## Submit to a registered queue
 
-Give queued jobs a short `--title` in the user's language that says what this run checks or produces. For a named branch, add a consistent three or four word `--branch-label` for the task. Reuse it across builds and tests. Omit it on detached HEAD. Optionally add one sentence with `--description` when the reason for the run isn't clear from its title. Keep all three before `--`, on a single line each, without secrets, personal data or raw command lines. These fields are saved in job history. With an older CLI, check `"$HOME/.local/share/xcodequeue/agents/xq" help run` before submitting and omit unsupported options.
+Give queued jobs a `--title` of at most four words in the user's language that says what this run checks or produces. Optionally add one sentence with `--description` when the reason for the run isn't clear from its title. Keep both before `--`, on a single line each, without secrets, personal data or raw command lines. These fields are saved in job history. With an older CLI, check `"$HOME/.local/share/xcodequeue/agents/xq" help run` before submitting and omit unsupported options.
 
 Check the intended inputs. For committed sources, use the local HEAD. For current edits to indexed files, use a snapshot from a worktree separate from all builders. Do not commit the user's changes just to run a build. Choose **one** submission.
 
 ```sh
-"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" run --title "Verify cart totals" --branch-label "Saved cart recovery" -- xcodebuild -scheme 'App' test
-"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" run --snapshot --title "Verify cart totals" --branch-label "Saved cart recovery" -- xcodebuild -scheme 'App' test
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" run --title "Verify cart totals" -- xcodebuild -scheme 'App' test
+"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" run --snapshot --title "Verify cart totals" -- xcodebuild -scheme 'App' test
 ```
 
 Replace the example program and arguments with the requested command. The worker runs it from the equivalent builder subdirectory. With `--snapshot`, add `--include PATH` before `--` for each required, reviewed, nonignored untracked file or symlink. Each path is literal and relative to the **worktree root**, even when `DIR` is a subdirectory. New or modified LFS files require a local commit. If the intended inputs cannot be captured, report that constraint.

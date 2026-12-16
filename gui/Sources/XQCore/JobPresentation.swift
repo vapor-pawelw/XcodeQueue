@@ -20,19 +20,22 @@ extension Job {
 
     public var hasBranch: Bool { !branch.isEmpty }
 
-    /// Always keep the authoritative ref separate from a friendly label.
     public var gitBranch: String { hasBranch ? branch : "Detached HEAD" }
-    public var branchLabel: String { hasBranch ? (branchAlias ?? branch) : gitBranch }
+
+    fileprivate var shortTitle: String? {
+        guard let submittedTitle else { return nil }
+        let words = submittedTitle.split(maxSplits: 4, whereSeparator: \.isWhitespace)
+        return words.count > 4 ? words.prefix(4).joined(separator: " ") + "…" : submittedTitle
+    }
 
     /// The list and the detail share this hierarchy. In grouped history the
     /// branch already labels the section, leaving more room for the command.
     public func heading(inBranchGroup: Bool = false) -> JobTitle {
-        if inBranchGroup {
-            if let submittedTitle { return JobTitle(headline: submittedTitle, detail: title.headline) }
-            return title
+        if let shortTitle {
+            return JobTitle(headline: shortTitle, detail: inBranchGroup ? title.headline : gitBranch)
         }
-        if let submittedTitle { return JobTitle(headline: submittedTitle, detail: branchLabel) }
-        return JobTitle(headline: branchLabel, detail: title.headline)
+        let command = title
+        return inBranchGroup ? command : JobTitle(headline: gitBranch, detail: command.headline)
     }
 
     /// One line explaining a finished job's result beyond its outcome badge.
@@ -79,8 +82,7 @@ extension Display {
         let head = "\(job.reference)\(number), \(label(for: job.state))"
         let command = job.title
         var parts = [head]
-        if let title = job.submittedTitle { parts.append(title) }
-        if job.branchLabel != job.gitBranch { parts.append(job.branchLabel) }
+        if let title = job.shortTitle { parts.append(title) }
         parts.append(command.headline)
         if let detail = command.detail { parts.append(detail) }
         parts.append(job.hasBranch ? "branch \(job.branch)" : "detached HEAD")

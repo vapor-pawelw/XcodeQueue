@@ -41,10 +41,10 @@ import Testing
         var labeled = finished(101, .succeeded)
         labeled.branch = "feature/APP-824-offline-tickets-search"
         labeled.branchAlias = "Bilety bez połączenia"
-        labeled.submittedTitle = "Wyszukaj bilet"
+        labeled.submittedTitle = "Wyszukaj bilet na pociąg regionalny"
         labeled.purpose = "Sprawdź widok po ponownym uruchomieniu."
         let index = await JobSearch.Index().updating(with: [labeled])
-        for text in ["bilety połączenia", "WYSZUKAJ", "APP-824", "bilet sprawdź offline"] {
+        for text in ["bilety połączenia", "WYSZUKAJ", "APP-824", "bilet sprawdź offline", "regionalny"] {
             #expect(JobSearch(text: text).results(active: [], queued: [], history: [labeled], index: index).firstMatchID == labeled.id)
         }
         labeled.branchAlias = "Stored tickets"
@@ -72,7 +72,7 @@ import Testing
         let timeline = [a, b, c, d, e]
         let result = JobSearch().results(active: [active], queued: [queued, waiting], history: timeline)
         let groups = result.historyByBranch
-        #expect(groups.map(\.label) == ["main", "Offline route search", "Detached HEAD"])
+        #expect(groups.map(\.label) == ["main", "fix/route", "Detached HEAD"])
         #expect(groups.map(\.jobs) == [[a, c], [b, e], [d]])
         #expect(result.history == timeline && result.queued == [queued, waiting] && result.active == [active])
         #expect(result.visibleSelection(e.id) == e.id)
@@ -86,7 +86,7 @@ import Testing
         #expect(unsuccessful.results(active: [], queued: [], history: timeline).history.isEmpty)
     }
 
-    @Test func identicalLabelsNeverMergeOrConfuseDifferentRefs() {
+    @Test func identicalAliasesStillShowDistinctGitNames() {
         var a = finished(4, .succeeded)
         a.branch = "fix/map"
         a.branchAlias = "Map search results"
@@ -104,7 +104,7 @@ import Testing
         #expect(JobSearch.recentBranches(in: timeline.reversed(), limit: 1).map(\.id) == [a.branch])
     }
 
-    @Test func theBranchMenuAndGroupUseTheLatestProvidedLabel() {
+    @Test func theBranchMenuAndGroupAlwaysShowGitNames() {
         var first = finished(1, .succeeded)
         first.branch = "feature/route-planning"
         first.branchAlias = "First name"
@@ -114,9 +114,9 @@ import Testing
         var recent = finished(3, .succeeded)
         recent.branch = first.branch
         let rows = [first, second, recent]
-        #expect(JobSearch.recentBranches(in: rows).first?.label == second.branchAlias)
+        #expect(JobSearch.recentBranches(in: rows).first?.label == recent.branch)
         #expect(JobSearch().results(active: [], queued: [], history: rows.reversed())
-            .historyByBranch.first?.label == second.branchAlias)
+            .historyByBranch.first?.label == recent.branch)
         var main = finished(4, .succeeded)
         main.branch = "main"
         second.branchAlias = "main"

@@ -28,10 +28,13 @@ func TestAccountAgentsAcrossWorktrees(t *testing.T) {
 	}
 	for _, dir := range []string{".agents", ".claude", ".config/opencode"} {
 		skill := readFile(t, filepath.Join(f.home, dir, "skills/xcodequeue/SKILL.md"))
-		for _, required := range []string{"route --json", "direct", "queue", "--snapshot", "worktree root", "wait", "agents/xq", "--title", "--branch-label", "--description"} {
+		for _, required := range []string{"route --json", "direct", "queue", "--snapshot", "worktree root", "wait", "agents/xq", "--title", "at most four words", "--description"} {
 			if !strings.Contains(skill, required) {
 				t.Errorf("missing account guidance for %s in %s", required, dir)
 			}
+		}
+		if strings.Contains(skill, "--branch-label") {
+			t.Errorf("account guidance still suggests a branch alias in %s", dir)
 		}
 	}
 	for _, dir := range []string{f.repo, f.task, f.other, f.root} {
@@ -74,7 +77,7 @@ func TestAccountAgentsAcrossWorktrees(t *testing.T) {
 		{"inventory", "xcodebuild -list", subdir, false},
 		{"inspect chosen simulator", "simslim status ABC-123", subdir, false},
 		{"chosen simulator", `xcodebuild test -destination "platform=iOS Simulator,id=$UDID"`, subdir, true},
-		{"queued simulator", `"$HOME/.local/share/xcodequeue/agents/xq" run --title "Verify saved trips" --branch-label "Offline route planning" -- xcodebuild test -destination "platform=iOS Simulator,id=$UDID"`, subdir, false},
+		{"queued simulator", `"$HOME/.local/share/xcodequeue/agents/xq" run --title "Verify saved trips" -- xcodebuild test -destination "platform=iOS Simulator,id=$UDID"`, subdir, false},
 		{"private helper", `"$HOME/.local/share/xcodequeue/agents/xq" -C "$DIR" route --json`, subdir, false},
 		{"private helper and build", `~/.local/share/xcodequeue/agents/xq route && xcodebuild test`, subdir, true},
 		{"queued", "xq -C '" + subdir + "' run -- xcodebuild test", f.other, false},

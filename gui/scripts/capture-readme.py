@@ -24,7 +24,6 @@ OUTPUT = GUI / "build/readme"
 OFFLINE = "feature/ATL-1032-offline-saved-routes"
 SEARCH = "fix/ATL-1023-empty-search-suggestions"
 MAPS = "feature/map-tiles"
-ALIASES = {OFFLINE: "Offline route planning", SEARCH: "Place search suggestions", MAPS: "Offline map downloads"}
 XCODE = ["xcodebuild", "-scheme", "Atlas", "-configuration", "Debug", "-destination", "platform=macOS", "test"]
 BAZEL = ["bazel", "test", "//Search:Tests"]
 BUILDER = "/Users/example/Builders/Atlas"
@@ -51,8 +50,6 @@ def queue(scene):
             job["title"] = title
         if description:
             job["description"] = description
-        if branch in ALIASES:
-            job["branch_label"] = ALIASES[branch]
         if status != "queued":
             job.update(started_at=job["admitted_at"], claimed_at=job["admitted_at"], run_seconds=seconds)
         if status in ("queued", "running"):

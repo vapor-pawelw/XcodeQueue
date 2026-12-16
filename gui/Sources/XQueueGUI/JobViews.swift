@@ -22,7 +22,7 @@ struct JobSidebar: View {
                     reader.scrollTo(id)
                 }
                 if let ref = search.branch {
-                    branchFilter(ref, label: branches.first { $0.id == ref }?.label)
+                    branchFilter(ref)
                 }
                 jobList(results)
             }
@@ -118,11 +118,11 @@ struct JobSidebar: View {
         .padding(.bottom, 5)
     }
 
-    private func branchFilter(_ ref: String, label: String?) -> some View {
+    private func branchFilter(_ ref: String) -> some View {
         let branch = ref.isEmpty ? "Detached HEAD" : ref
         return HStack(spacing: 5) {
             Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
-            Text(verbatim: label ?? branch).lineLimit(1).truncationMode(.middle).help(branch)
+            Text(verbatim: branch).lineLimit(1).truncationMode(.middle).help(branch)
             Spacer(minLength: 0)
             Button { search.branch = nil } label: {
                 Label("Clear branch filter", systemImage: "xmark.circle.fill")
@@ -146,7 +146,7 @@ struct JobSidebar: View {
             section("Queued (\(results.queued.count))", jobs: results.queued)
             if groupHistory && search.branch == nil {
                 ForEach(results.historyByBranch) { group in
-                    section(group.label, jobs: group.jobs, groupedBranch: group.id)
+                    section(group.label, jobs: group.jobs, grouped: true)
                 }
             } else {
                 section(search.unsuccessfulOnly ? "Unsuccessful" : "History", jobs: results.history)
@@ -174,28 +174,28 @@ struct JobSidebar: View {
     }
 
     @ViewBuilder
-    private func section(_ title: String, jobs: [Job], groupedBranch: String? = nil) -> some View {
+    private func section(_ title: String, jobs: [Job], grouped: Bool = false) -> some View {
         if !jobs.isEmpty {
             Section {
                 ForEach(jobs) { job in
-                    JobRow(model: model, job: job, grouped: groupedBranch != nil, branch: $search.branch)
+                    JobRow(model: model, job: job, grouped: grouped, branch: $search.branch)
                         .tag(job.id)
                         .listRowSeparator(.hidden)
                         .accessibilityIdentifier("job-row-\(job.id)")
                 }
             } header: {
                 HStack(spacing: 5) {
-                    if groupedBranch != nil {
+                    if grouped {
                         Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
                     }
                     Text(verbatim: title).lineLimit(1).truncationMode(.middle)
-                    if groupedBranch != nil {
+                    if grouped {
                         Text("(\(jobs.count))").monospacedDigit().fixedSize()
                     }
                 }
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(Color(nsColor: .labelColor))
-                .help(groupedBranch.flatMap { $0.isEmpty ? nil : $0 } ?? title)
+                .help(title)
             }
             .listSectionSeparator(.hidden)
         }
@@ -253,14 +253,14 @@ private struct JobRow: View {
             Text(verbatim: heading.headline)
                 .fontWeight(.semibold).lineLimit(1)
                 .truncationMode(job.submittedTitle == nil ? .middle : .tail)
-                .help(!grouped && job.submittedTitle == nil ? job.gitBranch : heading.headline)
+                .help(job.submittedTitle ?? heading.headline)
             if let detail = heading.detail {
                 HStack(spacing: 4) {
                     if showsBranch {
                         Image(systemName: "arrow.triangle.branch").font(.caption).accessibilityHidden(true)
                     }
                     Text(verbatim: detail).lineLimit(1).truncationMode(.middle)
-                        .help(showsBranch ? job.gitBranch : detail)
+                        .help(detail)
                 }
                 .font(.callout).foregroundStyle(metadata)
             }
@@ -390,7 +390,7 @@ struct JobDetail: View {
             HStack(spacing: 5) {
                 if job.submittedTitle != nil {
                     Image(systemName: "arrow.triangle.branch").font(.caption).accessibilityHidden(true)
-                    Text(verbatim: job.branchLabel).truncationMode(.middle).help(job.gitBranch)
+                    Text(verbatim: job.gitBranch).truncationMode(.middle).help(job.gitBranch)
                     Text("·")
                 }
                 Text(verbatim: command).truncationMode(.middle).help(command)

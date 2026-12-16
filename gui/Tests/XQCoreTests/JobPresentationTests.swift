@@ -108,28 +108,44 @@ import Testing
 
     @Test func branchAndCommitLabels() throws {
         let branch = try job()
-        #expect(branch.branchLabel == "feature/queue" && branch.hasBranch)
+        #expect(branch.gitBranch == "feature/queue" && branch.hasBranch)
         #expect(branch.shortCommit == "01234567" && branch.commit.count == 40)
         let detached = try job(index: 1)
-        #expect(detached.branchLabel == "Detached HEAD" && !detached.hasBranch)
+        #expect(detached.gitBranch == "Detached HEAD" && !detached.hasBranch)
     }
 
-    @Test func agentLabelsLeadWithoutReplacingGitOrCommandData() throws {
+    @Test func titleLeadsAndTheBranchUsesItsGitName() throws {
         let labeled = try job {
             $0["title"] = "Przetestuj pusty koszyk"
             $0["branch_label"] = "Odzyskiwanie koszyka offline"
             $0["description"] = "Sprawdź widok po ponownym połączeniu."
         }
-        #expect(labeled.heading() == JobTitle(headline: "Przetestuj pusty koszyk", detail: "Odzyskiwanie koszyka offline"))
+        #expect(labeled.heading() == JobTitle(headline: "Przetestuj pusty koszyk", detail: "feature/queue"))
         #expect(labeled.gitBranch == "feature/queue")
         #expect(labeled.purpose == "Sprawdź widok po ponownym połączeniu.")
         #expect(labeled.heading(inBranchGroup: true).detail == labeled.title.headline)
         let spoken = Display.accessibilityLabel(for: labeled, timing: "10s")
-        for field in [labeled.submittedTitle, labeled.branchAlias, labeled.purpose, labeled.gitBranch, labeled.title.headline] {
+        #expect(!spoken.contains("Odzyskiwanie koszyka offline"))
+        for field in [labeled.submittedTitle, labeled.purpose, labeled.gitBranch, labeled.title.headline] {
             let value = try #require(field)
             #expect(spoken.contains(value))
             #expect(!labeled.agentSummary(repositoryPath: nil).contains(value))
         }
+    }
+
+    @Test func submittedTitlesUseAtMostFourWordsInJobHeadings() throws {
+        let title = "Sprawdź zapisane trasy offline po restarcie"
+        for index in 0...1 {
+            let labeled = try job({ $0["title"] = title }, index: index)
+            #expect(labeled.submittedTitle == title)
+            #expect(labeled.heading() == JobTitle(headline: "Sprawdź zapisane trasy offline…", detail: labeled.gitBranch))
+            #expect(labeled.heading(inBranchGroup: true).headline == "Sprawdź zapisane trasy offline…")
+            let spoken = Display.accessibilityLabel(for: labeled, timing: "10s")
+            #expect(spoken.contains("Sprawdź zapisane trasy offline…"))
+            #expect(!spoken.contains("po restarcie"))
+        }
+        let fourWords = try job { $0["title"] = "Test saved routes offline" }
+        #expect(fourWords.heading().headline == "Test saved routes offline")
     }
 
     @Test func branchLeadsWhenThereIsNoTitleAndDetachedJobsKeepTheirIdentity() throws {
@@ -137,7 +153,7 @@ import Testing
         #expect(legacy.heading() == JobTitle(headline: legacy.branch, detail: legacy.title.headline))
         #expect(legacy.heading(inBranchGroup: true) == legacy.title)
         let aliasOnly = try job { $0["branch_label"] = "Offline route search" }
-        #expect(aliasOnly.heading().headline == "Offline route search")
+        #expect(aliasOnly.heading().headline == aliasOnly.branch)
         let titleOnly = try job { $0["title"] = "Test route lookup" }
         #expect(titleOnly.heading() == JobTitle(headline: "Test route lookup", detail: titleOnly.branch))
         let detached = try job { $0["branch"] = ""; $0["branch_label"] = "Not a branch" }

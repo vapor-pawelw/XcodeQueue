@@ -98,12 +98,13 @@ private struct RealQueue {
         let queue = try RealQueue(xq: realXQ!); defer { queue.cleanUp() }
         try queue.xq("init")
         try queue.xq("pause")
-        let ref = try queue.xq("run", "--title", "Przelicz rabaty", "--branch-label", "Odzyskiwanie koszyka offline",
+        let ref = try queue.xq("run", "--title", "Przelicz rabaty koszyka offline po połączeniu",
+                               "--branch-label", "Odzyskiwanie koszyka offline",
                                "--description", "Sprawdź kwotę po połączeniu.", "--", "/bin/echo", "complete")
         let model = QueueViewModel(settings: GUISettings(cliPath: queue.wrapper.path, repositoryPath: queue.repo.path))
         await model.refresh()
         let job = try #require(model.queuedJobs.first)
-        #expect(job.heading() == JobTitle(headline: "Przelicz rabaty", detail: "Odzyskiwanie koszyka offline"))
+        #expect(job.heading() == JobTitle(headline: "Przelicz rabaty koszyka offline…", detail: "feature/refs"))
         #expect(job.gitBranch == "feature/refs")
         #expect(job.purpose == "Sprawdź kwotę po połączeniu.")
         model.selectedJobID = ref
@@ -115,7 +116,7 @@ private struct RealQueue {
         let results = JobSearch(text: "kwotę", branch: "feature/refs").results(
             active: model.runningJobs, queued: model.queuedJobs, history: model.historyJobs)
         #expect(results.firstMatchID == ref)
-        #expect(results.historyByBranch.first?.label == job.branchLabel)
+        #expect(results.historyByBranch.first?.label == job.gitBranch)
     }
 
     @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
@@ -291,7 +292,7 @@ private struct RealQueue {
         #expect(!summary.contains("done-output"))
         #expect(model.queuedJobs.first?.title.headline == "bazel test //app:tests")
         #expect(model.runningJobs.first?.title.headline == "sh -c · echo live-output; sleep 60")
-        #expect(model.queuedJobs.first?.branchLabel == "feature/refs")
+        #expect(model.queuedJobs.first?.gitBranch == "feature/refs")
         #expect(model.queuedJobs.first?.shortCommit.count == 8)
         // The reference is the CLI's own identifier, whichever form it takes.
         #expect(model.status?.jobs.allSatisfy { $0.id == $0.reference } == true)

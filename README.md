@@ -10,7 +10,7 @@ dedicated checkout on your Mac.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/queue-dark.png">
-  <img src="docs/images/queue-light.png" alt="Test saved routes offline is running on the Offline route planning branch. The sidebar lists two waiting builds and the latest results." width="1056">
+  <img src="docs/images/queue-light.png" alt="Test saved routes offline shows its Git branch, feature/ATL-1032-offline-saved-routes. The sidebar lists active, queued and completed jobs." width="1056">
 </picture>
 
 - **Keep your build commands.** Xcode projects work with `xcodebuild` alone.
@@ -108,29 +108,30 @@ build unless you [request a snapshot](#build-current-worktree-edits).
 
 ### Name a job
 
-When several agents run the same command, give each run a title, a readable
-branch label or a short explanation. All three are optional. Put them before `--`.
+When several agents run the same command, give each run a title of up to
+four words. Add a description if the run needs more context. Both fields
+are optional and go before `--`.
 
 ```sh
 xq run --title "Test saved routes offline" \
-  --branch-label "Offline route planning" \
   --description "Check that saved trips still open after the network drops." \
   -- xcodebuild -scheme Atlas -destination 'platform=macOS' test
 ```
 
-The app shows the title first and the branch underneath. Without a title,
-the branch comes first. Use the same three or four words for the branch
-across related runs. The label only affects display. **Job Details** keeps
-the Git name, commit and complete command.
+The app shows the title first and the Git branch underneath in active jobs,
+the queue and history. Without a title, the branch comes first. Longer titles
+show their first four words, with the full title available on hover.
+**Job Details** shows the Git branch, commit and complete command.
 
-Existing queues need no migration. Update the app and the CLI used to
-submit jobs. If you use an agent, [update its integration](#install-agent-integrations)
-and restart the client so it picks up the new instructions.
+The updated app applies this display to existing jobs automatically. If you
+use an agent, [update its integration](#install-agent-integrations) and restart
+the client so it picks up the new title guidance.
 
-Use one line per field, up to 120 characters for the title, 80 for the
-branch label and 320 for the description. Keep sensitive data out of them.
-They appear in local history, `xq status` and `xq wait`. Reusing a request
-ID for the same work keeps the original labels.
+The CLI accepts one line per field, up to 120 characters for the title and
+320 for the description. Keep sensitive data out of them. The full values
+appear in local history, `xq status` and `xq wait`. Existing callers can
+still submit `--branch-label` metadata of up to 80 characters. Reusing a
+request ID for the same work keeps the original metadata.
 
 ### Build current worktree edits
 
@@ -178,18 +179,18 @@ choose **Filter by This Branch**. This keeps the timeline intact.
 
 To review one task at a time, turn on **Group History by Branch** in
 the same menu. The branch with the most recent completed submission
-comes first, with its newest jobs at the top. Grouping uses the Git name,
-even when two agents picked the same label. Active builds stay visible
-and waiting jobs keep their queue order.
+comes first, with its newest jobs at the top. Each group shows the Git
+branch name in its header. Active builds stay visible and waiting jobs
+keep their queue order.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/branches-dark.png">
-  <img src="docs/images/branches-light.png" alt="History grouped by Git branch. Offline route planning shows four runs, with the latest distance fix selected." width="1056">
+  <img src="docs/images/branches-light.png" alt="History grouped by Git branch, with Verify the distance fix selected under feature/ATL-1032-offline-saved-routes." width="1056">
 </picture>
 
 ### Find a failed test
 
-Search the sidebar by title, description, branch name or label, command,
+Search the sidebar by title, description, Git branch, saved branch label, command,
 commit or job reference. Use the filter to show unsuccessful jobs while
 keeping active builds in view.
 Select a failure and press **⌘F** to search its output. **⌘G** jumps to
@@ -359,7 +360,7 @@ test waits for both builders to finish.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/pool-dark.png">
-  <img src="docs/images/pool-light.png" alt="Two active builder slots running bazel test and xcodebuild test in parallel, with a Swift test waiting behind them." width="1056">
+  <img src="docs/images/pool-light.png" alt="Two active builder slots running xcodebuild and Bazel tests on their Git branches, with a Swift build waiting." width="1056">
 </picture>
 
 For a new queue, choose **Advanced → Two dedicated** in setup or run

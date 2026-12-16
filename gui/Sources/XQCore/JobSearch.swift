@@ -5,7 +5,7 @@ public struct JobSearch: Equatable, Sendable {
     public var text: String
     public var unsuccessfulOnly: Bool
     /// Exact Git name, including an empty string for detached checkouts.
-    /// nil means all branches. Never filter or group by an agent's alias.
+    /// nil means all branches.
     public var branch: String?
 
     public init(text: String = "", unsuccessfulOnly: Bool = false, branch: String? = nil) {
@@ -54,32 +54,15 @@ public struct JobSearch: Equatable, Sendable {
         branches(newestFirst: jobs.reversed(), limit: limit)
     }
 
-    /// The newest supplied label survives a later title-free submission.
-    /// Keep a distinct Git name for every ambiguous or conflicting alias.
     private static func branches(newestFirst: some Sequence<Job>, limit: Int = .max) -> [Branch] {
         guard limit > 0 else { return [] }
-        var names: [String] = []
+        var result: [Branch] = []
         var seen = Set<String>()
-        var aliases: [String: String] = [:]
-        for job in newestFirst {
-            let ref = job.branch
-            if !seen.contains(ref) {
-                guard names.count < limit else { continue }
-                seen.insert(ref)
-                names.append(ref)
-            }
-            if !ref.isEmpty, let label = job.branchAlias, aliases[ref] == nil {
-                aliases[ref] = label
-                if aliases.count == limit { break }
-            }
+        for job in newestFirst where seen.insert(job.branch).inserted {
+            result.append(Branch(id: job.branch, label: job.gitBranch))
+            if result.count == limit { break }
         }
-        let counts = Dictionary(aliases.values.map { ($0, 1) }, uniquingKeysWith: +)
-        return names.map { ref in
-            if let alias = aliases[ref], counts[alias] == 1, !seen.contains(alias), alias != "Detached HEAD" {
-                return Branch(id: ref, label: alias)
-            }
-            return Branch(id: ref, label: ref.isEmpty ? "Detached HEAD" : ref)
-        }
+        return result
     }
 
     /// Prepare immutable submission fields once, off the UI actor. Phase and
