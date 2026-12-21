@@ -595,6 +595,12 @@ skip recovery and address the original failure before repeating the test.
    A job that hit its queue deadline stays `timed_out`. A timeout on
    `xq wait` alone stops only that client from waiting.
 
+`xq doctor --json` includes `queued_count` and identifies each slot with
+a retained job under `blocking_jobs`, even when that job succeeded. Each
+entry includes the public reference and whether a targeted recheck is
+available. A block without a retained job has no entry. Keep this ordinary
+doctor output local because it also contains paths and diagnostic text.
+
 #### Xcode helpers after a build
 
 After a normal command exit, XQ can wait up to 10 seconds for detached

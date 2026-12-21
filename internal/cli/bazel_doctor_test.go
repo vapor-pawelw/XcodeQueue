@@ -158,3 +158,34 @@ func TestRecheckReportStaysWithTheRefusedBlock(t *testing.T) {
 		t.Fatalf("returned a report after the block was cleared: %v", err)
 	}
 }
+
+func TestDoctorFindsJobsRetainedByEachSlot(t *testing.T) {
+	_, store, _ := blockedBazelFixture()
+	s := store.snapshot
+	s.Jobs[0].Diagnostic.Code = model.DiagToolUnverified
+	s.Jobs = append(s.Jobs,
+		model.Job{ID: "different", Sequence: 7, Outcome: model.OutcomeFailed},
+		model.Job{ID: "waiting", Sequence: 8, Phase: model.PhaseQueued})
+	check := func(want string) {
+		t.Helper()
+		var report doctorReport
+		report.record(s)
+		if report.QueuedCount == nil || *report.QueuedCount != 1 {
+			t.Fatalf("queued count: %+v", report.QueuedCount)
+		}
+		raw, err := json.Marshal(report.BlockingJobs)
+		if err != nil || string(raw) != want {
+			t.Fatalf("blocking jobs: %s (%v), want %s", raw, err, want)
+		}
+	}
+	const success = `"job":"job-6","outcome":"succeeded","exit_code":0,"diagnostic_code":"tool_activity_unverified","recheck_available":true}`
+	check(`[{"slot":"slot-1",` + success + `]`)
+	s.Slots = []model.BuilderSlot{{CheckoutVerified: true}, {Block: s.Block}}
+	s.Block = nil
+	check(`[{"slot":"slot-2",` + success + `]`)
+	s.Slots[0] = model.BuilderSlot{Block: &model.BuilderBlock{Active: &model.ActiveLease{JobID: "different"}}}
+	check(`[{"slot":"slot-1","job":"job-7","outcome":"failed","recheck_available":false},{"slot":"slot-2",` + success + `]`)
+	s.Slots[0].Block.Active = nil
+	s.Slots[1].Block.Active = nil
+	check("null")
+}

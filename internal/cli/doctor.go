@@ -25,7 +25,20 @@ type doctorReport struct {
 	DispatchHeld     bool                      `json:"dispatch_held,omitempty"`
 	ActiveJobID      string                    `json:"active_job_id,omitempty"`
 	Maintenance      bool                      `json:"maintenance_active"`
+	QueuedCount      *int                      `json:"queued_count,omitempty"`
+	BlockingJobs     []blockingJob             `json:"blocking_jobs,omitempty"`
 	Diagnostics      []model.Diagnostic        `json:"diagnostics"`
+}
+
+// Never infer a blocking job from log text, the latest failure or the
+// current history window. Only a slot's retained lease identifies it.
+type blockingJob struct {
+	Slot             string           `json:"slot"`
+	Job              string           `json:"job"`
+	Outcome          model.JobOutcome `json:"outcome,omitempty"`
+	ExitCode         *int             `json:"exit_code,omitempty"`
+	DiagnosticCode   string           `json:"diagnostic_code,omitempty"`
+	RecheckAvailable bool             `json:"recheck_available"`
 }
 
 func (c *CLI) doctor(ctx context.Context, loc model.Location, discoverErr error, asJSON bool, out io.Writer) error {
@@ -83,6 +96,31 @@ func (report *doctorReport) record(snapshot model.QueueSnapshot) {
 	report.DispatchState = snapshot.DispatchState()
 	report.ReadyToEdit = readyToEdit(snapshot)
 	report.Maintenance = snapshot.Maintenance != nil
+	queued := 0
+	for i := range snapshot.Jobs {
+		if snapshot.Jobs[i].Phase == model.PhaseQueued {
+			queued++
+		}
+	}
+	report.QueuedCount = &queued
+	for i, slot := range snapshot.BuilderSlots() {
+		if slot.Block == nil || slot.Block.Active == nil {
+			continue
+		}
+		job := findStoredJob(snapshot, slot.Block.Active.JobID)
+		if job == nil {
+			continue
+		}
+		index, token := snapshot.JobRecheck(*job)
+		entry := blockingJob{
+			Slot: model.SlotID(i), Job: model.JobReference(job.Sequence),
+			Outcome: job.Outcome, ExitCode: job.ExitCode, RecheckAvailable: index == i && token != "",
+		}
+		if job.Diagnostic != nil {
+			entry.DiagnosticCode = job.Diagnostic.Code
+		}
+		report.BlockingJobs = append(report.BlockingJobs, entry)
+	}
 	if len(snapshot.Slots) != 0 {
 		report.SchemaVersion = model.PoolStatusSchemaVersion
 		report.Builders, report.ActiveJobIDs, report.DispatchHeld = poolStatus(snapshot)
