@@ -1,5 +1,9 @@
 # Working on XcodeQueue
 
+- Prefer documented tool interfaces, operating system events and recorded
+  identities. Use heuristics only as a last resort and explain their limits.
+  When recovering a blocked builder, a process name, elapsed time, an exit
+  code or an empty process scan alone cannot establish that reuse is safe.
 - For every functional or UI change, update the root `README.md` in the same
   change. Check CLI examples, defaults, upgrade instructions and any related
   sections of `gui/README.md` against the implementation.
