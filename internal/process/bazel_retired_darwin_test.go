@@ -142,10 +142,10 @@ func retiredFixtureAt(t *testing.T, base string) (clientCompletion, string, star
 func TestPassiveRetiredServerObservation(t *testing.T) {
 	c, base, since := retiredFixture(t)
 	c.spec.ClientExit.Recheck = nil
-	if got := observeBazelBase(t.Context(), c.spec, since, ports.BazelLocation{}); got != "retired_records_match" {
+	if got := observeBazelBase(t.Context(), c.spec, since, ports.BazelLocation{}, &ports.BazelReport{}); got != "retired_records_match" {
 		t.Fatal(got)
 	}
-	if got := observeBazelBase(t.Context(), c.spec, since, ports.BazelLocation{OutputBase: filepath.Join(base, "private-missing-path")}); got != "hint_unavailable" {
+	if got := observeBazelBase(t.Context(), c.spec, since, ports.BazelLocation{OutputBase: filepath.Join(base, "private-missing-path")}, &ports.BazelReport{}); got != "hint_unavailable" {
 		t.Fatal(got)
 	}
 }
@@ -320,4 +320,86 @@ func TestRetiredBazelBaseLocations(t *testing.T) {
 			t.Fatalf("flags %q: base %q error %v", flags, got, err)
 		}
 	}
+}
+
+func TestClientRecordIssueIsPassiveAndNeverClearsABlock(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		delay time.Duration
+	}{
+		{"after_exit", 5 * 24 * time.Hour},
+		{"after_exit", 2 * time.Millisecond},
+		{"unexpected_link_count", 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c, base, since := retiredFixture(t)
+			path := filepath.Join(base, "lock")
+			if test.delay == 0 {
+				if err := os.Link(path, filepath.Join(base, "another-link")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				updated := c.spec.ClientExit.At.Add(test.delay)
+				if err := os.Chtimes(path, updated, updated); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := New(Options{}).ObserveBazel(t.Context(), c.spec, *c.leader, checkNonJava.Error(), ports.BazelDiagnosticOptions{})
+			if report.OutputBase != "later_or_stale_client" || report.ClientRecordIssue != test.name ||
+				report.AtExit != "marked_non_java" || report.Observation != "no_live_candidates" ||
+				report.IdleProbe != "" || !report.LaunchMatches || !report.ClientRecorded {
+				t.Fatalf("unexpected report: %+v", report)
+			}
+			if ms := report.ClientRecordOffsetMS; test.delay == 0 && ms != nil ||
+				test.delay != 0 && (ms == nil || *ms != test.delay.Milliseconds()) {
+				t.Fatalf("bad offset: %v", ms)
+			}
+			after, err := os.Stat(path)
+			if err != nil || !os.SameFile(before, after) || after.ModTime() != before.ModTime() || after.Size() != before.Size() {
+				t.Fatal("observation changed the client record", err)
+			}
+			if err := checkRetiredBazel(t.Context(), c, since, func() error { return nil }); bazelReason(err) != "later_or_stale_client" || c.spec.ClientExit.Recheck.StartupLock != nil {
+				t.Fatal("invalid client record passed recovery", err)
+			}
+		})
+	}
+}
+
+func TestClientRecordIssueUsesHeldDescriptor(t *testing.T) {
+	c, base, since := retiredFixture(t)
+	path := filepath.Join(base, "lock")
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	start := time.Unix(since.Sec, int64(since.Usec)*1000)
+	old := start.Add(-time.Second)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		_, _, err := readBazelClient(base, f, since, c.spec.ClientExit.At)
+		var issue *clientRecordMismatch
+		if !errors.As(err, &issue) || issue.issue != want {
+			t.Fatalf("want %s, got %v", want, err)
+		}
+		if want == "before_launch" && (issue.offsetMS == nil || *issue.offsetMS != -1000) {
+			t.Fatalf("bad offset: %v", issue.offsetMS)
+		}
+	}
+	check("before_launch")
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	check("metadata_unavailable")
+	if err := os.WriteFile(path, []byte("different file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("file_changed")
 }

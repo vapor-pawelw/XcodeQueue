@@ -27,7 +27,11 @@ type BazelReport struct {
 	Candidates     []BazelCandidate `json:"candidates,omitempty"`
 	Omitted        int              `json:"omitted,omitempty"`
 	OutputBase     string           `json:"output_base,omitempty"`
-	IdleProbe      string           `json:"idle_probe,omitempty"`
+	// Refine later_or_stale_client without exposing the lock file, its
+	// contents or timestamps. Offset is relative to the nearest job boundary.
+	ClientRecordIssue    string `json:"client_record_issue,omitempty"`
+	ClientRecordOffsetMS *int64 `json:"client_record_offset_ms,omitempty"`
+	IdleProbe            string `json:"idle_probe,omitempty"`
 }
 
 // BazelRefusal carries a fixed probe classification through recovery.

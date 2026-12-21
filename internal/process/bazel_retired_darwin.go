@@ -252,15 +252,39 @@ type retiredEvidence struct {
 	lastUse, shutdown time.Time
 }
 
+// Keep the original refusal category for older report consumers. A metadata
+// mismatch does not necessarily mean a second client ran. Report only the
+// condition we actually observed on this descriptor and path.
+type clientRecordMismatch struct {
+	issue    string
+	offsetMS *int64
+}
+
+func (e *clientRecordMismatch) Error() string {
+	return "the last Bazel client record cannot be verified (" + e.issue + ")"
+}
+
 // Match the descriptor to Bazel's actual client record on both sides of
 // the read. The caller supplies the descriptor to preserve any fcntl lock.
 func readBazelClient(base string, lock *os.File, since startTime, exit time.Time) (string, time.Time, error) {
 	held, err := lock.Stat()
 	path := filepath.Join(base, "lock")
 	info, statErr := os.Lstat(path)
-	if err != nil || statErr != nil || !os.SameFile(info, held) || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 ||
-		startTimeOf(info.ModTime()).before(since) || info.ModTime().After(exit) {
-		return "", time.Time{}, &bazelRecordError{"later_or_stale_client", "the last Bazel client does not match the original job's time window"}
+	switch {
+	case err != nil || statErr != nil:
+		return "", time.Time{}, &clientRecordMismatch{issue: "metadata_unavailable"}
+	case !os.SameFile(info, held):
+		return "", time.Time{}, &clientRecordMismatch{issue: "file_changed"}
+	case !info.Mode().IsRegular():
+		return "", time.Time{}, &clientRecordMismatch{issue: "not_regular"}
+	case info.Sys().(*syscall.Stat_t).Nlink != 1:
+		return "", time.Time{}, &clientRecordMismatch{issue: "unexpected_link_count"}
+	case startTimeOf(info.ModTime()).before(since):
+		offset := info.ModTime().Sub(time.Unix(since.Sec, int64(since.Usec)*1000)).Milliseconds()
+		return "", time.Time{}, &clientRecordMismatch{issue: "before_launch", offsetMS: &offset}
+	case info.ModTime().After(exit):
+		offset := info.ModTime().Sub(exit).Milliseconds()
+		return "", time.Time{}, &clientRecordMismatch{issue: "after_exit", offsetMS: &offset}
 	}
 	client, ok := readBazelRecord(lock, 4096, exit)
 	after, err := os.Lstat(path)

@@ -34,6 +34,7 @@ func (m bazelMismatch) Unwrap() error { return bazelrpc.ErrIdentity }
 func bazelReason(err error) string {
 	var m bazelMismatch
 	var r *bazelRecordError
+	var client *clientRecordMismatch
 	switch {
 	case err == nil:
 		return "matched"
@@ -41,6 +42,8 @@ func bazelReason(err error) string {
 		return string(m)
 	case errors.As(err, &r):
 		return r.code
+	case errors.As(err, &client):
+		return "later_or_stale_client"
 	case errors.Is(err, bazelrpc.ErrBusy):
 		return "client_connected"
 	case errors.Is(err, bazelrpc.ErrReply):

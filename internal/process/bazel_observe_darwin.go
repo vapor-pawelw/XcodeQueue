@@ -3,6 +3,7 @@ package process
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -81,7 +82,7 @@ func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, l
 	case r.Unknown != 0:
 		r.Observation = "unattributed_process"
 	case r.Observation == "no_live_candidates" && spec.ClientExit.NeedsServerProof():
-		r.OutputBase = observeBazelBase(ctx, spec, since, opts.BazelLocation)
+		r.OutputBase = observeBazelBase(ctx, spec, since, opts.BazelLocation, &r)
 	case opts.Provided():
 		r.OutputBase = "not_used"
 	}
@@ -273,7 +274,7 @@ func loggedBazelSurvivors(tail []byte) ([]string, map[int]string) {
 
 // A historical block can outlive its JVM. Read the same files as recheck,
 // but only ask the OS about contention. Never take the Bazel startup lock.
-func observeBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTime, hint ports.BazelLocation) string {
+func observeBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTime, hint ports.BazelLocation, report *ports.BazelReport) string {
 	base, err := locateBazelBase(ctx, spec, since, hint)
 	if err != nil {
 		return bazelReason(err)
@@ -291,6 +292,11 @@ func observeBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTi
 		return "startup_busy"
 	}
 	if _, err := retiredBazelEvidence(spec, base, lock, since); err != nil {
+		var mismatch *clientRecordMismatch
+		if errors.As(err, &mismatch) {
+			report.ClientRecordIssue = mismatch.issue
+			report.ClientRecordOffsetMS = mismatch.offsetMS
+		}
 		return bazelReason(err)
 	}
 	return "retired_records_match"

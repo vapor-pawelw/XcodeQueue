@@ -60,6 +60,13 @@ func (c *CLI) bazelDoctor(ctx context.Context, loc model.Location, cmd *command,
 	if report.OutputBase != "" {
 		fmt.Fprintf(&text, "Output base: %s\n", report.OutputBase)
 	}
+	if report.ClientRecordIssue != "" {
+		fmt.Fprintf(&text, "Client record: %s", report.ClientRecordIssue)
+		if ms := report.ClientRecordOffsetMS; ms != nil {
+			fmt.Fprintf(&text, " (%+d ms from the job boundary)", *ms)
+		}
+		fmt.Fprintln(&text)
+	}
 	if cmd.probeIdle {
 		fmt.Fprintf(&text, "Live server check: %s\n", report.IdleProbe)
 		fmt.Fprintln(&text, "The builder remains blocked. Only a separate recheck can verify the checkout and restore it.")

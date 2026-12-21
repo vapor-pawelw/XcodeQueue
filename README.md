@@ -694,6 +694,13 @@ eligible process block. Check the timing of each field.
   can exit between checks, leaving only a matching JVM. A matching
   record alone never authorizes checkout restoration.
 
+When `output_base` is `later_or_stale_client`, check `client_record_issue`.
+For `after_exit` or `before_launch`, `client_record_offset_ms` measures how
+far the lock file's modification time falls outside the job window. Other
+values describe a file identity or metadata problem. An empty process list
+does not resolve any of these mismatches. Keep the checkout and cache
+untouched and share the report before attempting recovery.
+
 If `marked_non_java` appears alongside a `matched` JVM, check the
 `job_marker` candidate. For example, `SWBBuildService` means a Swift
 Build service survived. A matching JVM record alone cannot clear the

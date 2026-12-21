@@ -512,6 +512,9 @@ verification by the exact `recheck` command from `xq status JOB`.
 | `observation` | Current check. Processes may have changed since exit. Inspect every candidate, especially when more than one survived. |
 | `source`, `started` | A process inherited this job's marker or was found in the builder. A warm server can predate the job. |
 | `marked_non_java` | A surviving process is not the JVM. `server_child` and `persistent_worker_flag` are clues about its role, never evidence of idleness. |
+| `later_or_stale_client` | The current startup file cannot establish which client used the output base during the job. Keep the block. |
+| `client_record_issue` | `after_exit`, `before_launch`, `file_changed`, `metadata_unavailable`, `not_regular` or `unexpected_link_count`. This identifies the failed check without sharing the file. |
+| `client_record_offset_ms` | Signed milliseconds from command exit for a later write or from launch for an earlier write. Sub-millisecond differences round toward zero. A write time alone cannot identify its author. |
 | `workspace_cwd`, `workspace_root`, `java_path`, `server_cmdline` | The process directory, workspace, JVM executable or launch arguments disagree with the expected layout or record. |
 | `server_pid_file`, `server_info_file`, `socket_listener` | XQ cannot match the JVM with its PID file, command endpoint record or listening socket. |
 | `client_connected`, `client_present` | Another client or connection is visible. Leave the builder alone. |

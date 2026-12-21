@@ -30,7 +30,7 @@ func TestDiscoverNestedXcodeBases(t *testing.T) {
 				markBazelCandidate(t, outer, c.spec.BuilderRoot, time.Now().Add(-time.Hour))
 			}
 			for _, opt := range []ports.BazelLocation{{}, {SearchRoot: cache}, {OutputBase: base}} {
-				if got := observeBazelBase(t.Context(), c.spec, since, opt); got != "retired_records_match" {
+				if got := observeBazelBase(t.Context(), c.spec, since, opt, &ports.BazelReport{}); got != "retired_records_match" {
 					t.Fatalf("%+v: %s", opt, got)
 				}
 			}
@@ -67,7 +67,7 @@ func TestBazelSearchScope(t *testing.T) {
 	c.spec.BazelOutputBase = ""
 	assert := func(want string, opts ports.BazelLocation) {
 		t.Helper()
-		if got := observeBazelBase(t.Context(), c.spec, since, opts); got != want {
+		if got := observeBazelBase(t.Context(), c.spec, since, opts, &ports.BazelReport{}); got != want {
 			t.Fatalf("expected %s, got %s", want, got)
 		}
 	}
@@ -115,7 +115,7 @@ func TestBazelSearchRefusesAmbiguousDirectBase(t *testing.T) {
 	cache := bazelDefaultRoots()[1]
 	c, _, since := retiredFixture(t)
 	markBazelCandidate(t, filepath.Join(cache, "outer", "rules_xcodeproj.noindex", "build_output_base"), c.spec.BuilderRoot, c.spec.ClientExit.At)
-	if got := observeBazelBase(t.Context(), c.spec, since, ports.BazelLocation{}); got != "multiple_output_bases" {
+	if got := observeBazelBase(t.Context(), c.spec, since, ports.BazelLocation{}, &ports.BazelReport{}); got != "multiple_output_bases" {
 		t.Fatal("direct candidate hid a second client", got)
 	}
 }
@@ -140,7 +140,7 @@ func TestBazelSearchBounded(t *testing.T) {
 	c.spec.BazelOutputBase = ""
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got := observeBazelBase(ctx, c.spec, since, ports.BazelLocation{SearchRoot: cache}); got != "interrupted" {
+	if got := observeBazelBase(ctx, c.spec, since, ports.BazelLocation{SearchRoot: cache}, &ports.BazelReport{}); got != "interrupted" {
 		t.Fatal(got)
 	}
 	s := bazelSearch{builder: c.spec.BuilderRoot, dir: c.spec.Directory, dirs: 1, entries: 100, seen: map[string]bool{}}
@@ -241,7 +241,7 @@ func TestRememberedBazelLocation(t *testing.T) {
 			}
 			// A recorded location cannot be replaced by an otherwise valid
 			// default path or an explicit hint.
-			if got := observeBazelBase(t.Context(), c.spec, since, c.spec.ClientExit.Recheck.BazelLocation); got != want {
+			if got := observeBazelBase(t.Context(), c.spec, since, c.spec.ClientExit.Recheck.BazelLocation, &ports.BazelReport{}); got != want {
 				t.Fatalf("got %s, want %s", got, want)
 			}
 			err = checkRetiredBazel(t.Context(), c, since, func() error { return nil })
