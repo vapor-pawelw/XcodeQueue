@@ -139,6 +139,26 @@ copied=$(board_text)
 "$xq_bin" status "$copied" --json | grep -q "\"id\":\"$job\"" || fail "copied reference does not resolve"
 echo "ok: copied $job resolves through xq (private pasteboard, user clipboard untouched)"
 
+# Opening a report is read-only. Only the explicit copy replaces the reference.
+[ "$(control more-menu 'menu:Diagnostic Report…')" = ok ] || fail "could not open diagnostics"
+n=0
+until [ "$(control copy-diagnostic-report enabled)" = true ]; do
+  n=$((n+1)); [ $n -le 60 ] || fail "diagnostic report did not load"; sleep 0.25
+done
+[ "$(board_text)" = "$job" ] || fail "opening diagnostics changed the test pasteboard"
+[ "$(control copy-diagnostic-report click)" = ok ] || fail "could not copy the report"
+board_text | python3 -c 'import json,sys
+text=sys.stdin.read()
+report=json.loads(text)
+assert report["product"] == "XcodeQueue" and report["report_version"] == 1
+assert report["window"]["selected"]["job"] == sys.argv[1]
+assert report["queue"]["active_job_id"] == sys.argv[1]
+assert report["processes"] == []
+assert not any(item in text for item in (sys.argv[2], "argv", "token", "line 240"))' "$job" "$work" ||
+  fail "unexpected clipboard report"
+[ "$(control close-diagnostic-report click)" = ok ] || fail "could not close the report"
+echo "ok: preview left the board untouched and Copy Report included the running job"
+
 # Wait for the first scrollable sample and the initial AppKit layout.
 at_bottom() {
   control job-output vscroll | awk '$0 ~ /^[0-9.]+$/ && $0 > 0.98 { bottom = 1 } END { exit !bottom }'

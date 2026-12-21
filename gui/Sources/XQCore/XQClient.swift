@@ -3,6 +3,10 @@ import Foundation
 /// Every operation the GUI can ask of the CLI. The GUI reads and controls queue
 /// state only through these commands.
 public enum XQCommand: Equatable, Sendable {
+    case version
+    case doctor
+    case bazelReport(String)
+    case agentStatus
     case status
     case limitedStatus(historyLimit: Int)
     case jobStatus(String)
@@ -19,6 +23,10 @@ public enum XQCommand: Equatable, Sendable {
     /// The argv after the executable path.
     public var arguments: [String] {
         switch self {
+        case .version: ["--version"]
+        case .doctor: ["doctor", "--json"]
+        case .bazelReport(let id): ["doctor", "--bazel", id, "--json"]
+        case .agentStatus: ["agents", "--json"]
         case .status: ["status", "--json"]
         case .limitedStatus(let limit): ["status", "--json", "--history-limit", String(limit)]
         case .jobStatus(let id): ["status", id, "--json"]
@@ -40,7 +48,7 @@ public enum XQCommand: Equatable, Sendable {
 
     var jobID: String? {
         switch self {
-        case .jobStatus(let id), .logs(let id, _), .cancel(let id, _), .cancelIfQueued(let id, _), .pauseIfActive(let id, _): id
+        case .bazelReport(let id), .jobStatus(let id), .logs(let id, _), .cancel(let id, _), .cancelIfQueued(let id, _), .pauseIfActive(let id, _): id
         default: nil
         }
     }
@@ -250,6 +258,9 @@ public struct XQClient: Sendable {
             throw XQError.launchFailed(error.localizedDescription)
         }
         if result.timedOut { throw XQError.timedOut(command: name) }
+        // A blocked builder and a missing registration both have a useful
+        // structured doctor result, even though the command exits with 1.
+        if case .doctor = command, result.exitCode == 1, !result.stdout.isEmpty { return result }
         // cleanApply distinguishes a refusal from a structured partial apply.
         if case .cleanApply = command { return result }
         guard result.exitCode == 0 else {

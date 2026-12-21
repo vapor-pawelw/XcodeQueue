@@ -40,10 +40,14 @@ struct XQueueApp: App {
 private struct QueueCommands: Commands {
     @FocusedValue(\.queueForRefresh) private var model
     @FocusedValue(\.repositoryActions) private var repositories
+    @FocusedValue(\.diagnosticReport) private var showReport
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             RepositoryMenuItems(actions: repositories, shortcut: KeyboardShortcut("o"))
+        }
+        CommandGroup(replacing: .help) {
+            DiagnosticReportItem(show: showReport)
         }
         CommandGroup(after: .toolbar) {
             Button("Refresh Queue") {
@@ -63,7 +67,16 @@ private struct RepositoryActionsKey: FocusedValueKey {
     typealias Value = RepositoryActions
 }
 
+private struct DiagnosticReportKey: FocusedValueKey {
+    typealias Value = () -> Void
+}
+
 extension FocusedValues {
+    var diagnosticReport: (() -> Void)? {
+        get { self[DiagnosticReportKey.self] }
+        set { self[DiagnosticReportKey.self] = newValue }
+    }
+
     var repositoryActions: RepositoryActions? {
         get { self[RepositoryActionsKey.self] }
         set { self[RepositoryActionsKey.self] = newValue }

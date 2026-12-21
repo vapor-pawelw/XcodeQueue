@@ -20,6 +20,7 @@ CLI and opens the active job if you have no selection.
 | Follow the log again | Choose **Jump to Latest** after scrolling back. |
 | Copy a job reference | With a job selected in the sidebar, press ⌘C or use the copy button in the detail. |
 | Share build context | Right-click the row and choose **Copy for Agent**. |
+| Report a queue problem | **Help → Diagnostic Report… → Copy Report** or open the same report from **More**. |
 | Refresh status now | **View → Refresh Queue** (⌘R). |
 | Open settings | ⌘, |
 
@@ -41,6 +42,33 @@ CLI can retry with the most recent 100 completed jobs and, if necessary,
 just the active and queued jobs. The sidebar reports how many older jobs
 were omitted. Searches cover the loaded jobs. Press ⌘R to retry full
 history or run `xq status JOB --json` in the same repository.
+
+### Copy a diagnostic report
+
+Open the affected repository. For a problem with one build, select that
+job first. Choose **More → Diagnostic Report…** or **Help → Diagnostic
+Report…** in the main window. Help remains available when the queue
+cannot load. Review the JSON and click **Copy Report** to put exactly
+that preview on the clipboard. Close and reopen it for a fresh reading.
+
+- `window` describes what was on screen, including the age of the last
+  successful refresh. `queue` comes from a new `xq doctor --json` read.
+  A short error code takes the place of an unavailable check.
+- `queue.blocking_jobs` identifies jobs that still hold a builder. The
+  bundled CLI can find them even outside the loaded history. With an older
+  custom CLI, selecting the blocking job can help the app inspect it.
+- `processes` includes passive `doctor --bazel` observations for eligible
+  blocks. `at_exit` is historical. `observation` is the current reading.
+  A process category from the log is just a hint. Opening the report
+  never contacts Bazel, releases a builder or attempts recovery.
+- Versions describe the app and the CLI it actually used. Terminal and
+  account integration states describe local files. They cannot establish
+  which helper a running agent has loaded.
+
+The app shares nothing automatically. Paths, branch names, source commits,
+titles, arguments, logs, raw errors and control tokens stay out of the
+report. **Copy Details** and **Copy for Agent** serve separate purposes
+and can include project-specific information.
 
 ## Build and test
 
@@ -67,8 +95,10 @@ Live smoke with the real `xq` and a temporary repository, driven through macOS
 Accessibility (needs Accessibility permission for the terminal). It checks that
 Pause and Resume use the displayed queue and keep its active build running.
 It also checks that Keep Running sends no cancellation, the log opens at its
-latest lines and keeps scrollback, Copy uses a private test pasteboard, and
-confirming Cancel Job runs `xq cancel` and ends the job as `cancelled`.
+latest lines and keeps scrollback, and confirming Cancel Job runs
+`xq cancel` and ends the job as `cancelled`. It copies a job reference
+and a diagnostic report to a private test pasteboard and checks that
+opening the preview alone leaves it unchanged.
 
 ```sh
 scripts/smoke-cancel.sh    # XQ_BIN / GUI_BIN override the built binaries

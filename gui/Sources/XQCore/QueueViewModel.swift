@@ -312,6 +312,16 @@ public final class QueueViewModel {
 
     public func stopPolling() { pollTask?.cancel(); pollTask = nil }
 
+    /// Gather a point-in-time report on demand, independently of polling.
+    public func diagnosticReport(terminal: TerminalCommandStatus? = nil) async throws -> String {
+        let generation = settingsGeneration
+        let report = DiagnosticReport(model: self, terminal: terminal, now: now())
+        let text = try await report.collect(settings: settings, snapshot: snapshot, runner: runnerFactory())
+        try Task.checkCancellation()
+        guard generation == settingsGeneration else { throw XQError.worktreeChanged }
+        return text
+    }
+
     /// Explicit refresh (including Command-R) retries full history and even a
     /// completed log. Let an in-flight limited poll finish before retrying.
     public func refresh() async {

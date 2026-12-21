@@ -78,6 +78,8 @@ public struct ProcessCommandRunner: CommandRunning {
         executable: URL, arguments: [String], workingDirectory: URL, timeout: TimeInterval
     ) async throws -> CommandResult {
         let readOnly = arguments.first == "status" || arguments.first == "logs"
+            || arguments == ["--version"] || arguments == ["agents", "--json"]
+            || (arguments.first == "doctor" && !arguments.contains("--probe-idle"))
         if readOnly { try Task.checkCancellation() }
         let out = Pipe(), err = Pipe()
         for pipe in [out, err] {

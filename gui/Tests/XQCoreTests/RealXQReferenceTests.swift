@@ -94,6 +94,33 @@ private struct RealQueue {
     }
 
     @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
+    func diagnosticReportReadsUnregisteredAndPooledQueuesWithoutChangingThem() async throws {
+        let queue = try RealQueue(xq: realXQ!)
+        defer { queue.cleanUp() }
+        let model = QueueViewModel(settings: GUISettings(cliPath: queue.wrapper.path, repositoryPath: queue.repo.path))
+        await model.refresh()
+        let missing = try await model.diagnosticReport()
+        #expect(missing.contains("unregistered"))
+        #expect(!missing.contains(queue.root.path))
+        try queue.xq("init", "--builder-pool")
+        try queue.xq("pause")
+        await model.refresh()
+        let before = try queue.xq("doctor", "--json")
+        let count = queue.recordedCalls().count
+        let text = try await model.diagnosticReport()
+        let calls = queue.recordedCalls().dropFirst(count)
+        #expect(calls.sorted() == ["--version", "agents --json", "doctor --json"])
+        #expect(try queue.xq("doctor", "--json") == before)
+        let report = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        let status = try #require(report["queue"] as? [String: Any])
+        #expect(status["dispatch_state"] as? String == "paused")
+        #expect(status["queued_count"] as? Int == 0)
+        #expect((status["builders"] as? [[String: Any]])?.compactMap { $0["id"] as? String } == ["slot-1", "slot-2"])
+        #expect(report["cli_version"] as? String == String(try queue.xq("--version").dropFirst(3)))
+        #expect(!text.contains(queue.root.path) && !text.contains("feature/refs"))
+    }
+
+    @Test(.enabled(if: realXQ != nil, "set XQ_BIN to a built xq binary"))
     func namedJobKeepsItsBranchAndPurposeFromSubmissionThroughHistory() async throws {
         let queue = try RealQueue(xq: realXQ!); defer { queue.cleanUp() }
         try queue.xq("init")
@@ -302,6 +329,15 @@ private struct RealQueue {
         // Log following reads the running job through its reference.
         model.selectedJobID = live
         try await until("live output") { await model.refresh(); return model.logText?.contains("live-output") == true }
+
+        // A support report can identify a numbered job but must redact a
+        // legacy ID without losing the rest of the live queue's diagnostics.
+        let report = try await model.diagnosticReport()
+        let document = try JSONSerialization.jsonObject(with: Data(report.utf8)) as? [String: Any]
+        let doctor = document?["queue"] as? [String: Any]
+        #expect(doctor?["active_job_id"] as? String == (expectNumbered ? live : "opaque"))
+        #expect(!report.contains("live-output") && !report.contains(queue.root.path))
+        if !expectNumbered { #expect(!report.contains(live)) }
 
         // What an agent does with the copied text.
         let agentView = try queue.xq("status", model.selectedJob!.reference, "--json")

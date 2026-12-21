@@ -8,6 +8,7 @@ struct ContentView: View {
     @Binding var settingsPresented: Bool
     @State private var recentRepositories: [RecentRepository] = []
     @State private var choosingRepository = false
+    @State private var showingReport = false
     @State private var openError: String?
     @State private var worktreeAgents: [AgentClient] = []
 
@@ -37,10 +38,12 @@ struct ContentView: View {
         }
         .toolbar {
             ControlsToolbar(model: model, recovery: diagnostic?.repair, openSetup: openSetup,
-                            repositories: repositoryActions)
+                            repositories: repositoryActions, showReport: reportAction)
         }
         .focusedSceneValue(\.queueForRefresh, refreshTarget(diagnostic: diagnostic))
         .focusedSceneValue(\.repositoryActions, repositoryActions)
+        .focusedSceneValue(\.diagnosticReport, reportAction)
+        .onChange(of: model.settings) { showingReport = false }
         .onChange(of: model.settings.repositoryPath, initial: true) { _, path in
             recentRepositories = RecentRepository.load(current: path)
         }
@@ -80,6 +83,9 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: cleanupSheetBinding) { CleanupSheet(model: model) }
+        .sheet(isPresented: $showingReport) {
+            DiagnosticReportSheet(model: model, terminal: terminal.status)
+        }
         .sheet(item: confirmBinding) { confirmation in
             QueueConfirmationSheet(confirmation: confirmation,
                                    isWorking: model.actionInFlight,
@@ -128,7 +134,7 @@ struct ContentView: View {
     }
 
     private func refreshTarget(diagnostic: QueueDiagnostic?) -> QueueViewModel? {
-        guard setupPresentation == nil, model.cleanup == .idle, model.pendingConfirmation == nil,
+        guard !showingReport, setupPresentation == nil, model.cleanup == .idle, model.pendingConfirmation == nil,
               model.status != nil || diagnostic?.repair == .retry || model.canRetryFullHistory else { return nil }
         return model
     }
@@ -184,8 +190,14 @@ struct ContentView: View {
     }
 
     private var canChooseRepository: Bool {
-        !settingsPresented && setupPresentation == nil && !choosingRepository && openError == nil
+        !showingReport && !settingsPresented && setupPresentation == nil && !choosingRepository && openError == nil
             && !terminal.isWorking && model.canSwitchRepository
+    }
+
+    private var reportAction: (() -> Void)? {
+        guard !showingReport, setupPresentation == nil, model.cleanup == .idle,
+              model.pendingConfirmation == nil, !choosingRepository, openError == nil else { return nil }
+        return { showingReport = true }
     }
 
     private var repositoryActions: RepositoryActions? {
@@ -278,6 +290,7 @@ struct ControlsToolbar: ToolbarContent {
     let recovery: QueueDiagnostic.Repair?
     let openSetup: () -> Void
     let repositories: RepositoryActions?
+    let showReport: (() -> Void)?
 
     var body: some ToolbarContent {
         ToolbarItemGroup {
@@ -330,6 +343,8 @@ struct ControlsToolbar: ToolbarContent {
                     if !model.isPool && snapshot.status.builder.path != snapshot.worktreePath {
                         Button("Copy Builder Path") { Pasteboard.copy(snapshot.status.builder.path) }
                     }
+                    Divider()
+                    DiagnosticReportItem(show: showReport)
                 } label: { Label("More", systemImage: "ellipsis.circle") }
                 .accessibilityIdentifier("more-menu")
             }

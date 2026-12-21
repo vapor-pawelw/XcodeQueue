@@ -14,9 +14,10 @@ enum Pasteboard {
         return .general
     }
 
-    static func copy(_ text: String) {
+    @discardableResult
+    static func copy(_ text: String) -> Bool {
         let board = board
         board.clearContents()
-        board.setString(text, forType: .string)
+        return board.setString(text, forType: .string)
     }
 }

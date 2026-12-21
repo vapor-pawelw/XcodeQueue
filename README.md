@@ -10,7 +10,7 @@ dedicated checkout on your Mac.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/queue-dark.png">
-  <img src="docs/images/queue-light.png" alt="Test saved routes offline shows its Git branch, feature/ATL-1032-offline-saved-routes. The sidebar lists active, queued and completed jobs." width="1056">
+  <img src="docs/images/queue-light.png" alt="Atlas shows live output for Test saved routes offline and its Git branch. Two jobs are waiting above the completed builds." width="1056">
 </picture>
 
 - **Keep your build commands.** Xcode projects work with `xcodebuild` alone.
@@ -52,8 +52,9 @@ open gui/build/XcodeQueue.app
 3. Click **Continue** to review the plan, then **Set Up** to apply it.
    Open a new Terminal window in your project to [submit a job](#submit-and-inspect-a-job).
 
-Use **⌘O** to open another project without repeating setup. See the
-[macOS guide](gui/README.md) for installation, shortcuts and troubleshooting.
+Use **⌘O** to open another project without repeating setup. If a queue
+gets stuck, [copy a diagnostic report](#share-a-queue-diagnostic-report) from
+the app. See the [macOS guide](gui/README.md) for installation and shortcuts.
 
 ### Command line
 
@@ -185,7 +186,7 @@ keep their queue order.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/branches-dark.png">
-  <img src="docs/images/branches-light.png" alt="History grouped by Git branch, with Verify the distance fix selected under feature/ATL-1032-offline-saved-routes." width="1056">
+  <img src="docs/images/branches-light.png" alt="Four jobs grouped under feature/ATL-1032-offline-saved-routes, with the successful Verify the distance fix selected." width="1056">
 </picture>
 
 ### Find a failed test
@@ -198,7 +199,7 @@ the next match.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/find-dark.png">
-  <img src="docs/images/find-light.png" alt="Find highlights the first of two failed Swift expectations in Routes.swift while the next Xcode test is running." width="1056">
+  <img src="docs/images/find-light.png" alt="Find highlights the first of two failed expectations in Test distance rounding while the next Xcode test runs." width="1056">
 </picture>
 
 Find starts with the latest 200 lines. Choose **Up to 200 lines** in
@@ -216,7 +217,7 @@ queue use XcodeQueue. Other projects keep their usual build commands.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/setup-dark.png">
-  <img src="docs/images/setup-light.png" alt="The setup sheet for Atlas with My account selected for Claude Code, Codex CLI and OpenCode, plus the optional Terminal command." width="880">
+  <img src="docs/images/setup-light.png" alt="Atlas setup with My account selected, Claude Code, Codex CLI and OpenCode enabled, and Use xq in Terminal turned on." width="880">
 </picture>
 
 You can also install from any folder in Terminal. Replace `codex` with
@@ -355,12 +356,12 @@ for backup paths and how to proceed without `xq` on PATH.
 ## Run parallel builds
 
 Add a second dedicated builder to run independent jobs side by side.
-Here, Bazel and Xcode are testing two branches at once. A regular Swift
-test waits for both builders to finish.
+Here, Bazel and Xcode are testing two branches at once. A Swift release
+build waits for both builders to finish.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/pool-dark.png">
-  <img src="docs/images/pool-light.png" alt="Two active builder slots running xcodebuild and Bazel tests on their Git branches, with a Swift build waiting." width="1056">
+  <img src="docs/images/pool-light.png" alt="The builder pool runs Xcode tests in slot 1 and Bazel tests in slot 2. A Swift release build waits in the queue." width="1056">
 </picture>
 
 For a new queue, choose **Advanced → Two dedicated** in setup or run
@@ -572,6 +573,24 @@ retry when it has exited. Use the upgraded `xq` for all clients and resume
 when ready. Older clients reject v3 even for status requests. An interrupted
 activation may leave an admitted job waiting. Keep its reference, inspect
 `xq doctor` and use `xq resume` to restart dispatch when the queue is healthy.
+
+### Share a queue diagnostic report
+
+Open the affected project and choose **More (•••) → Diagnostic Report…**.
+If the queue won't load, use **Help → Diagnostic Report…** from the main
+window. Review the JSON, click **Copy Report** and paste it into your
+support conversation. Nothing is sent automatically.
+
+The report compares the last window update with a fresh queue read. It
+includes app and CLI versions, installation status, builder health and the
+selected job's result when available. The bundled CLI identifies which job
+holds each blocked builder, even if a different job is selected. For eligible
+process blocks the app also collects local observations without contacting
+Bazel, running `recheck` or changing the queue.
+
+The preview omits project paths, branch names, commits, job titles,
+commands, logs, tokens and raw error messages. Keep the full output of
+`xq status`, `xq doctor` and individual **Copy Details** messages local.
 
 ### A job finished but the builder stayed blocked
 
