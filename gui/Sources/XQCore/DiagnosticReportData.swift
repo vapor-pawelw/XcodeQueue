@@ -53,6 +53,7 @@ extension DiagnosticReport {
             location_record_unreadable scan_unavailable partial_observation not_recorded not_used
             no_live_candidates live_records_match retired_records_match retirement_unconfirmed
             no_bazel_probe server_files_present output_base_not_found recorded_base_changed
+            server_identity base_identity incomplete worker_record_unconfirmed retired_server_changed
             later_or_stale_client file_changed not_regular unexpected_link_count metadata_unavailable
             hint_mismatch hint_unavailable other_workspace multiple_output_bases search_incomplete
             search_root_unavailable startup_lock_unavailable startup_busy startup_record_unavailable
@@ -167,6 +168,7 @@ extension DiagnosticReport {
         let candidates: [Candidate]?
         let omitted: Int?
         let outputBase: Label?
+        let workerRecord: Label?
         let clientRecordIssue: Label?
         let clientRecordOffsetMs: Int64?
     }

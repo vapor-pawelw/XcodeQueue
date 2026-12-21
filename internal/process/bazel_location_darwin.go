@@ -19,13 +19,46 @@ import (
 
 // A wrapper can put its output base anywhere. Keep the location of the
 // observed JVM for a later targeted check. Never persist its argv, server
-// connection record or command output. This can only narrow verification.
+// connection record or command output. Location alone cannot prove exit.
 type bazelLocationRecord struct {
 	Start    string             `json:"start"`
 	Base     string             `json:"base,omitempty"`
 	Identity model.FileIdentity `json:"identity"`
 	Lock     model.FileIdentity `json:"lock"`
 	Multiple bool               `json:"multiple,omitempty"`
+	Version  int                `json:"version,omitempty"`
+	Server   bazelServerRecord  `json:"server,omitzero"`
+}
+
+// Keep the kernel identity of the JVM and the exact records it served.
+// The startup file will be truncated in place by the next Bazel client.
+type bazelServerRecord struct {
+	PID       int                `json:"pid"`
+	Start     string             `json:"start"`
+	Directory model.FileIdentity `json:"directory"`
+	Cmdline   model.FileIdentity `json:"cmdline"`
+	ClientPID int                `json:"client_pid"`
+	ClientAt  time.Time          `json:"client_at"`
+}
+
+// A discovered path has no receipt. Neither a CLI hint nor a cache search
+// can populate this field. Include the actual sidecar in the second check.
+type bazelReceipt struct {
+	bazelLocationRecord
+	file bazelFileStamp
+}
+
+func (r bazelReceipt) kind() string {
+	switch {
+	case r.Base == "":
+		return "not_recorded"
+	case r.Server != (bazelServerRecord{}):
+		return "server_identity"
+	case r.Version != 0:
+		return "incomplete"
+	default:
+		return "base_identity"
+	}
 }
 
 func bazelLocationPath(loc ports.LogLocation) (string, error) {
@@ -96,20 +129,25 @@ func (h *handle) recordBazelUse(scan scanResult, exit time.Time) {
 
 // Only the original supervisor reads the startup file here. Rechecks use
 // their existing descriptor so closing another one cannot drop a held lock.
-func bazelClientInWindow(base, workspace string, since startTime, exit time.Time) bool {
+func observedBazelClient(base, workspace string, since startTime, exit time.Time) (bazelClientRecord, time.Time, bool) {
 	if !serverRecordMatches(base, "DO_NOT_BUILD_HERE", workspace) {
-		return false
+		return bazelClientRecord{}, time.Time{}, false
 	}
 	f, err := os.OpenFile(filepath.Join(base, "lock"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return false
+		return bazelClientRecord{}, time.Time{}, false
 	}
 	defer f.Close()
 	raw, written, err := readBazelClient(base, f, since, exit)
 	if err != nil {
-		return false
+		return bazelClientRecord{}, time.Time{}, false
 	}
 	client, ok := matchBazelClient(raw, workspace)
+	return client, written, ok
+}
+
+func bazelClientInWindow(base, workspace string, since startTime, exit time.Time) bool {
+	client, written, ok := observedBazelClient(base, workspace, since, exit)
 	if !ok {
 		return false
 	}
@@ -128,6 +166,42 @@ func bazelClientInWindow(base, workspace string, since startTime, exit time.Time
 	}
 	cwd, err := processCwd(client.pid)
 	return err == nil && cwd == client.cwd
+}
+
+// Only the original worker can make this observation. A partial observation
+// still helps locate the base, but cannot take the legacy verification path.
+func (h *handle) captureBazelServer(location bazelLocationRecord, p procInfo) bazelServerRecord {
+	var zero bazelServerRecord
+	ws, err := processCwd(p.PID)
+	if err != nil || h.exitedAt == nil || startTimeOf(*h.exitedAt).before(p.Start) {
+		return zero
+	}
+	client, written, ok := observedBazelClient(location.Base, ws, h.start, *h.exitedAt)
+	if !ok {
+		return zero
+	}
+	// Before group cleanup we deliberately keep the exited leader's PID
+	// reserved. Only that exact, kernel-confirmed zombie counts as stopped.
+	owner, err := client.owner(written)
+	if err != nil || owner != nil && !(owner.Zombie && owner.PID == h.identity.PID && owner.Start == h.start) {
+		return zero
+	}
+	dir := filepath.Join(location.Base, "server")
+	server, err := os.Lstat(dir)
+	if err != nil || !server.IsDir() {
+		return zero
+	}
+	cmd, err := os.Lstat(filepath.Join(dir, "cmdline"))
+	if err != nil || !cmd.Mode().IsRegular() {
+		return zero
+	}
+	dirID, dirErr := fileid.Of(server)
+	cmdID, cmdErr := fileid.Of(cmd)
+	if again, ok := identifyBazelBase(location.Base, h.start); !ok || again != location || dirErr != nil || cmdErr != nil {
+		return zero
+	}
+	return bazelServerRecord{PID: p.PID, Start: p.Start.String(), Directory: dirID, Cmdline: cmdID,
+		ClientPID: client.pid, ClientAt: written.UTC()}
 }
 
 func (h *handle) captureBazelLocation() {
@@ -155,6 +229,8 @@ func (h *handle) captureBazelLocation() {
 		if !ok {
 			return nil
 		}
+		record.Server = h.captureBazelServer(record, p)
+		record.Version = 1
 		if now, err := readProc(p.PID); err != nil || now != p {
 			return nil
 		}
@@ -189,38 +265,45 @@ var (
 	checkMultipleBases  = &bazelRecordError{"multiple_output_bases", "multiple Bazel output bases were used in this checkout"}
 )
 
-func recordedBazelBase(loc ports.LogLocation, since startTime) (string, error) {
+func recordedBazelBase(loc ports.LogLocation, since startTime) (bazelReceipt, error) {
+	var zero bazelReceipt
 	path, err := bazelLocationPath(loc)
 	if err != nil {
-		return "", checkLocationRecord
+		return zero, checkLocationRecord
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
+		return zero, nil
 	}
 	if err != nil {
-		return "", checkLocationRecord
+		return zero, checkLocationRecord
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 16<<10 || info.Mode().Perm()&0077 != 0 ||
 		info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return "", checkLocationRecord
+		return zero, checkLocationRecord
 	}
 	var record bazelLocationRecord
 	buf := make([]byte, info.Size())
-	if _, err := f.ReadAt(buf, 0); err != nil || json.Unmarshal(buf, &record) != nil || record.Start != since.String() {
-		return "", checkLocationRecord
+	if _, err := f.ReadAt(buf, 0); err != nil || json.Unmarshal(buf, &record) != nil || record.Start != since.String() ||
+		record.Version != 0 && record.Version != 1 || record.Version == 0 && record.Server != (bazelServerRecord{}) {
+		return zero, checkLocationRecord
+	}
+	stamp, ok := bazelStamp(info)
+	again, err := os.Lstat(path)
+	if !ok || err != nil || !stamp.matches(again) {
+		return zero, checkLocationRecord
 	}
 	if record.Multiple {
-		return "", checkMultipleBases
+		return zero, checkMultipleBases
 	}
 	base, err := filepath.EvalSymlinks(record.Base)
 	if err != nil || !filepath.IsAbs(base) || base == "/" || base != record.Base {
-		return "", checkRecordedBase
+		return zero, checkRecordedBase
 	}
-	if now, ok := identifyBazelBase(base, since); !ok || now != record {
-		return "", checkRecordedBase
+	if now, ok := identifyBazelBase(base, since); !ok || now.Identity != record.Identity || now.Lock != record.Lock {
+		return zero, checkRecordedBase
 	}
-	return base, nil
+	return bazelReceipt{record, stamp}, nil
 }

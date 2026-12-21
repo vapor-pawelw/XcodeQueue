@@ -59,6 +59,9 @@ that preview on the clipboard. Close and reopen it for a fresh reading.
   custom CLI, selecting the blocking job can help the app inspect it.
 - `processes` includes passive `doctor --bazel` observations for eligible
   blocks. `at_exit` is historical. `observation` is the current reading.
+  If Bazel's client file changed after exit, `worker_record` describes
+  [what the worker saved](../README.md#after-a-live-server-exits).
+  Process IDs, timestamps and file identities remain on the Mac.
   A process category from the log is just a hint. Opening the report
   never contacts Bazel, releases a builder or attempts recovery.
 - Versions describe the app and the CLI it actually used. Terminal and

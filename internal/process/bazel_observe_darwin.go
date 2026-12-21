@@ -82,7 +82,11 @@ func (s *Supervisor) ObserveBazel(ctx context.Context, spec ports.ProcessSpec, l
 	case r.Unknown != 0:
 		r.Observation = "unattributed_process"
 	case r.Observation == "no_live_candidates" && spec.ClientExit.NeedsServerProof():
-		r.OutputBase = observeBazelBase(ctx, spec, since, opts.BazelLocation, &r)
+		if !r.LaunchMatches || !r.ClientRecorded {
+			r.OutputBase = string(checkClientEvidence)
+		} else {
+			r.OutputBase = observeBazelBase(ctx, spec, since, opts.BazelLocation, &r)
+		}
 	case opts.Provided():
 		r.OutputBase = "not_used"
 	}
@@ -279,7 +283,8 @@ func observeBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTi
 	if err != nil {
 		return bazelReason(err)
 	}
-	lock, err := os.OpenFile(filepath.Join(base, "lock"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	report.WorkerRecord = base.receipt.kind()
+	lock, err := os.OpenFile(filepath.Join(base.path, "lock"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "startup_record_unavailable"
 	}
@@ -291,12 +296,18 @@ func observeBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTi
 	if fl.Type != syscall.F_UNLCK {
 		return "startup_busy"
 	}
-	if _, err := retiredBazelEvidence(spec, base, lock, since); err != nil {
-		var mismatch *clientRecordMismatch
-		if errors.As(err, &mismatch) {
-			report.ClientRecordIssue = mismatch.issue
-			report.ClientRecordOffsetMS = mismatch.offsetMS
-		}
+	evidence, err := retiredBazelEvidence(spec, base, lock, since)
+	var mismatch *clientRecordMismatch
+	if !evidence.lock.modified.IsZero() {
+		mismatch = bazelClientWindow(evidence.lock.modified, since, spec.ClientExit.At)
+	} else {
+		errors.As(err, &mismatch)
+	}
+	if mismatch != nil {
+		report.ClientRecordIssue = mismatch.issue
+		report.ClientRecordOffsetMS = mismatch.offsetMS
+	}
+	if err != nil {
 		return bazelReason(err)
 	}
 	return "retired_records_match"

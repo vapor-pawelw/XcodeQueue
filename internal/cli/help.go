@@ -134,6 +134,8 @@ If missing and the same block remains, use xq doctor --bazel JOB --json
 without repeating recheck.
 After a tool_activity_unverified block or a failed command with
 recorded Bazel activity, XQ can check the original server's retirement.
+If the client file changed after exit, this requires an independent record
+from the original worker. A cache path cannot replace that record.
 Run doctor --bazel JOB first. For retired_records_match, review the same
 job and token. Repeat any --bazel-output-base PATH or --bazel-search-root
 DIR option from the report. Do not start Bazel to find a path. XQ repeats

@@ -719,12 +719,19 @@ eligible process block. Check the timing of each field.
   can exit between checks, leaving only a matching JVM. A matching
   record alone never authorizes checkout restoration.
 
-When `output_base` is `later_or_stale_client`, check `client_record_issue`.
-For `after_exit` or `before_launch`, `client_record_offset_ms` measures how
-far the lock file's modification time falls outside the job window. Other
-values describe a file identity or metadata problem. An empty process list
-does not resolve any of these mismatches. Keep the checkout and cache
-untouched and share the report before attempting recovery.
+**If the client file changed after the job**, look at `output_base` and
+`worker_record` together. Bazel reuses its `lock` file for later commands.
+The offset in `client_record_offset_ms` measures when the file changed
+relative to exit (`after_exit`) or launch (`before_launch`). It cannot
+identify who changed it. XQ never releases a builder based on elapsed time.
+
+- `retired_records_match` with `after_exit` means XQ found independent
+  evidence from the original worker. Follow the
+  [job-specific checks](#after-a-live-server-exits) below.
+- `later_or_stale_client`, `worker_record_unconfirmed` or
+  `retired_server_changed` means XQ could not confirm the original server
+  and its retirement. Leave the builder and cache untouched and share the
+  report. A directory hint cannot replace a missing worker record.
 
 If `marked_non_java` appears alongside a `matched` JVM, check the
 `job_marker` candidate. For example, `SWBBuildService` means a Swift
@@ -785,6 +792,14 @@ Use absolute paths from the wrapper configuration or a generated Xcode
 project's `BAZEL_OUTPUT_BASE` setting. A missing explicit path gives
 `hint_unavailable` or `search_root_unavailable`. Omit that option to try
 automatic discovery.
+
+When `client_record_issue=after_exit`, the worker must have saved a private
+record for this job. New workers record the exact JVM and server files
+(`worker_record=server_identity`). Older workers can identify the original
+output directory and lock file (`base_identity`). XQ checks the older
+record against the job's completion, the unchanged JVM launch record and
+the latest client's exit. Missing or incomplete evidence keeps the block.
+Updating XQ does not require migrating the queue or repeating the build.
 
 For a `tool_activity_unverified` job or a failed command with recorded Bazel
 activity, look for **both** `observation=no_live_candidates` and

@@ -40,6 +40,9 @@ type ProcessSpec struct {
 type ClientExit struct {
 	At   time.Time
 	Code int
+	// Available for a completed job. The original supervisor writes
+	// its private evidence before the worker finalizes the job.
+	FinishedAt *time.Time
 	// XQ had to stop a group member after client exit or recorded
 	// unverified daemon activity. An empty scan cannot clear this block.
 	RequireIdleServer bool

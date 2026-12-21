@@ -145,6 +145,23 @@ private func decode(_ text: String) throws -> Object {
         ])
     }
 
+    @Test func workerEvidenceInCopiedReportIsRestrictedToKnownLabels() async throws {
+        let cli = try FakeCLI(); defer { cli.cleanUp() }
+        for value in ["base_identity", "server_identity", "not_recorded", "incomplete", "/private/worker"] {
+            let json = observed.replacingOccurrences(of: #""output_base":"later_or_stale_client""#,
+                with: #""output_base":"retired_records_match","worker_record":"\#(value)","server_pid":12345"#)
+            let runner = ReportRunner(observation: result(json))
+            let model = QueueViewModel(settings: cli.settings, runner: { runner })
+            let object = try decode(await model.diagnosticReport())
+            let reports = try #require(object["processes"] as? [Object])
+            let bazel = try #require(reports.first?["bazel"] as? Object)
+            #expect(bazel["worker_record"] as? String == (value.hasPrefix("/") ? "unknown" : value))
+            #expect(bazel["output_base"] as? String == "retired_records_match")
+            #expect(bazel["client_record_issue"] as? String == "after_exit")
+            #expect(bazel["server_pid"] == nil)
+        }
+    }
+
     @Test func bothSlotsAreInspectedAndBoundToTheRightJob() async throws {
         let cli = try FakeCLI(); defer { cli.cleanUp() }
         var pool = try #require(JSONSerialization.jsonObject(with: Data(blocked.utf8)) as? Object)

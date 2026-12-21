@@ -49,7 +49,7 @@ type handle struct {
 
 	mu       sync.Mutex
 	reason   model.StopReason
-	exited   bool
+	exitedAt *time.Time // Published by supervise on a natural leader exit.
 	abortMsg string
 	stopReq  chan struct{}
 	stopping chan struct{}
@@ -89,7 +89,7 @@ func (h *handle) RequestStop() { h.requestStop(model.StopRequested) }
 func (h *handle) requestStop(reason model.StopReason) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.reason != "" || h.abortMsg != "" || h.exited {
+	if h.reason != "" || h.abortMsg != "" || h.exitedAt != nil {
 		return
 	}
 	h.reason = reason
@@ -100,7 +100,7 @@ func (h *handle) requestStop(reason model.StopReason) {
 func (h *handle) abort(msg string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.reason != "" || h.abortMsg != "" || h.exited {
+	if h.reason != "" || h.abortMsg != "" || h.exitedAt != nil {
 		return
 	}
 	h.abortMsg = msg
@@ -152,7 +152,7 @@ wait:
 		select {
 		case <-leaderDone:
 			h.mu.Lock()
-			h.exited = true
+			h.exitedAt = &exitedAt
 			h.mu.Unlock()
 			break wait
 		case <-h.stopReq:
@@ -445,7 +445,7 @@ func (h *handle) terminate() ([]procInfo, bool, error) {
 		return nil, false, nil
 	}
 	h.mu.Lock()
-	leftovers := h.exited && h.reason == "" && h.abortMsg == ""
+	leftovers := h.exitedAt != nil && h.reason == "" && h.abortMsg == ""
 	h.mu.Unlock()
 	if leftovers && lastErr == nil {
 		// Give short-lived helpers a chance to exit normally. Never defer

@@ -16,7 +16,7 @@ import (
 // helper-only recheck if its daemon file goes missing.
 func clientExit(job model.Job, recheck *ports.ToolRecheck) *ports.ClientExit {
 	return &ports.ClientExit{
-		At: *job.ExitedAt, Code: *job.ExitCode, Recheck: recheck,
+		At: *job.ExitedAt, Code: *job.ExitCode, FinishedAt: job.FinishedAt, Recheck: recheck,
 		RequireIdleServer: job.Diagnostic.Code == model.DiagToolUnverified ||
 			job.Diagnostic.Code == model.DiagServerUnverified && job.Outcome == model.OutcomeFailed,
 	}

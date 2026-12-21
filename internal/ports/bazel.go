@@ -27,8 +27,9 @@ type BazelReport struct {
 	Candidates     []BazelCandidate `json:"candidates,omitempty"`
 	Omitted        int              `json:"omitted,omitempty"`
 	OutputBase     string           `json:"output_base,omitempty"`
-	// Refine later_or_stale_client without exposing the lock file, its
-	// contents or timestamps. Offset is relative to the nearest job boundary.
+	// Describe the worker's independent record and the current lock file
+	// without disclosing paths, process IDs, file contents or timestamps.
+	WorkerRecord         string `json:"worker_record,omitempty"`
 	ClientRecordIssue    string `json:"client_record_issue,omitempty"`
 	ClientRecordOffsetMS *int64 `json:"client_record_offset_ms,omitempty"`
 	IdleProbe            string `json:"idle_probe,omitempty"`

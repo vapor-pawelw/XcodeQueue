@@ -316,8 +316,8 @@ func TestRetiredBazelBaseLocations(t *testing.T) {
 	spec.BazelOutputBase = ""
 	for _, flags := range [][]string{nil, {"--output_base", alias}, {"--output_user_root=" + roots[1]}} {
 		spec.Argv = append(c.spec.Argv, flags...)
-		if got, err := retiredBazelBase(t.Context(), spec, since); err != nil || got != physical {
-			t.Fatalf("flags %q: base %q error %v", flags, got, err)
+		if got, err := retiredBazelBase(t.Context(), spec, since); err != nil || got.path != physical {
+			t.Fatalf("flags %q: base %q error %v", flags, got.path, err)
 		}
 	}
 }

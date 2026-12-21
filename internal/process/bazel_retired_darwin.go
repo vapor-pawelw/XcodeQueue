@@ -18,27 +18,34 @@ import (
 	"xcodequeue/internal/ports"
 )
 
+func originalBazelLaunch(c clientCompletion) error {
+	if !launchMatches(c.spec.Log, *c.leader) {
+		return checkClientEvidence
+	}
+	tools, err := readEvidence(c.spec.Log)
+	if err != nil || !recordedBazelClient(tools) {
+		return checkClientEvidence
+	}
+	return nil
+}
+
 // The JVM removes its live records on idle shutdown. For a completed
 // client that needs positive evidence, require the original launch journal,
-// a last Bazel client in that job's lifetime and a matching output base.
+// the original output base, and a stopped client and server.
 // The client lock only serializes startup. It cannot certify an idle JVM,
 // so checkBazel requires *no* remaining server on either side of this check.
 func checkRetiredBazel(ctx context.Context, c clientCompletion, since startTime, rescan func() error) error {
 	spec := c.spec
-	if !launchMatches(spec.Log, *c.leader) {
-		return errors.New("could not match the original Bazel job launch")
-	}
-	tools, err := readEvidence(spec.Log)
-	if err != nil || !recordedBazelClient(tools) {
-		return errors.New("the original worker did not record a Bazel client. A wrapper alone cannot confirm server activity")
+	if err := originalBazelLaunch(c); err != nil {
+		return err
 	}
 	base, err := retiredBazelBase(ctx, spec, since)
 	if err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(base, "lock"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	lock, err := os.OpenFile(filepath.Join(base.path, "lock"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return errors.New("could not open the original Bazel client lock")
+		return &bazelRecordError{"startup_record_unavailable", "could not open the original Bazel client lock"}
 	}
 	defer func() {
 		if lock != nil {
@@ -49,7 +56,10 @@ func checkRetiredBazel(ctx context.Context, c clientCompletion, since startTime,
 	// truncate or clear the client's record, or start a replacement server.
 	fl := syscall.Flock_t{Type: syscall.F_RDLCK, Whence: 0, Len: 1}
 	if err := syscall.FcntlFlock(lock.Fd(), syscall.F_SETLK, &fl); err != nil {
-		return errors.New("the Bazel output base is busy or its startup lock is unavailable")
+		if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EACCES) {
+			return &bazelRecordError{"startup_busy", "another process holds the Bazel startup lock"}
+		}
+		return &bazelRecordError{"startup_lock_unavailable", "could not obtain the Bazel startup lock"}
 	}
 	before, err := retiredBazelEvidence(spec, base, lock, since)
 	if err != nil {
@@ -59,14 +69,24 @@ func checkRetiredBazel(ctx context.Context, c clientCompletion, since startTime,
 		return err
 	}
 	if members, err := liveMembers(c.leader); err != nil || len(members) != 0 {
-		return errors.New("the original job group could not be verified stopped")
+		return &bazelRecordError{"group_changed", "the original job group could not be verified stopped"}
 	}
-	if current, err := retiredBazelBase(ctx, spec, since); err != nil || current != base {
-		return errors.New("the Bazel output base changed during verification")
+	if err := originalBazelLaunch(c); err != nil {
+		return err
+	}
+	current, err := retiredBazelBase(ctx, spec, since)
+	if err != nil {
+		return err
+	}
+	if current != base {
+		return checkRecordedBase
 	}
 	after, err := retiredBazelEvidence(spec, base, lock, since)
-	if err != nil || before != after {
-		return errors.New("the retired Bazel server records changed during verification")
+	if err != nil {
+		return err
+	}
+	if before != after {
+		return checkRetiredServer
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -78,36 +98,43 @@ func checkRetiredBazel(ctx context.Context, c clientCompletion, since startTime,
 
 // Keep location discovery independent of liveness. Never run Bazel to
 // find a path: that could replace the records we need to inspect.
-func retiredBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTime) (string, error) {
+type bazelBase struct {
+	path    string
+	receipt bazelReceipt
+}
+
+func retiredBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTime) (bazelBase, error) {
 	return locateBazelBase(ctx, spec, since, spec.ClientExit.Recheck.BazelLocation)
 }
 
 var checkHint = &bazelRecordError{"hint_mismatch", "the supplied Bazel location does not match the recorded job"}
 
-func locateBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTime, loc ports.BazelLocation) (string, error) {
+func locateBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTime, loc ports.BazelLocation) (bazelBase, error) {
+	var zero bazelBase
 	root := bazelBuilderRoot(spec)
 	dir, err := filepath.EvalSymlinks(spec.Directory)
 	if root == "" || err != nil || dir != root && !strings.HasPrefix(dir, root+"/") {
-		return "", checkBuilder
+		return zero, checkBuilder
 	}
-	recorded, err := recordedBazelBase(spec.Log, since)
+	receipt, err := recordedBazelBase(spec.Log, since)
 	if err != nil {
-		return "", err
+		return zero, err
 	}
+	recorded := receipt.Base
 	var hint string
 	if loc.OutputBase != "" {
 		hint, err = filepath.EvalSymlinks(loc.OutputBase)
 		if err != nil || hint == "/" {
-			return "", &bazelRecordError{"hint_unavailable", "could not resolve the supplied Bazel output base"}
+			return zero, &bazelRecordError{"hint_unavailable", "could not resolve the supplied Bazel output base"}
 		}
 	}
 	paths, roots, err := bazelOutputPaths(spec, root, dir, hint, recorded)
 	if err != nil {
-		return "", err
+		return zero, err
 	}
 	found, err := recentBazelBase(paths, since)
 	if err != nil {
-		return "", err
+		return zero, err
 	}
 
 	// Explicit startup flags in the command remain authoritative. With
@@ -121,29 +148,29 @@ func locateBazelBase(ctx context.Context, spec ports.ProcessSpec, since startTim
 		}
 		matches, err := searchBazelBases(ctx, root, dir, searchRoots, loc.SearchRoot != "")
 		if err != nil {
-			return "", err
+			return zero, err
 		}
 		candidate, err := recentBazelBase(matches, since)
 		if err != nil {
-			return "", err
+			return zero, err
 		}
 		switch {
 		case found != "" && candidate != "" && found != candidate:
 			// A wrapper may have used both the outer and nested bases.
-			return "", checkMultipleBases
+			return zero, checkMultipleBases
 		case loc.SearchRoot != "" && (found != "" || len(roots) == 0) && candidate != found:
-			return "", checkHint
+			return zero, checkHint
 		case candidate != "":
 			found = candidate
 		}
 	}
 	if found == "" {
-		return "", &bazelRecordError{"output_base_not_found", "could not locate the original Bazel output base. Use doctor --bazel JOB --bazel-search-root PATH for a custom cache without starting Bazel"}
+		return zero, &bazelRecordError{"output_base_not_found", "could not locate the original Bazel output base. Use doctor --bazel JOB --bazel-search-root PATH for a custom cache without starting Bazel"}
 	}
 	if recorded != "" && found != recorded || hint != "" && found != hint {
-		return "", checkHint
+		return zero, checkHint
 	}
-	return found, nil
+	return bazelBase{found, receipt}, nil
 }
 
 // Do not open the lock during discovery. Closing another descriptor to
@@ -248,8 +275,8 @@ func bazelDefaultRoots() []string {
 }
 
 type retiredEvidence struct {
-	client, cmdline   string
-	lastUse, shutdown time.Time
+	client, cmdline       string
+	lock, server, command bazelFileStamp
 }
 
 // Keep the original refusal category for older report consumers. A metadata
@@ -264,90 +291,141 @@ func (e *clientRecordMismatch) Error() string {
 	return "the last Bazel client record cannot be verified (" + e.issue + ")"
 }
 
+// Keep discovery strict. An invocation outside the job window is never
+// evidence that this job ran Bazel.
+func readBazelClient(base string, lock *os.File, since startTime, exit time.Time) (string, time.Time, error) {
+	client, stamp, err := readBazelStartupFile(base, lock)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if issue := bazelClientWindow(stamp.modified, since, exit); issue != nil {
+		return "", time.Time{}, issue
+	}
+	return client, stamp.modified, nil
+}
+
+func bazelClientWindow(written time.Time, since startTime, exit time.Time) *clientRecordMismatch {
+	switch {
+	case startTimeOf(written).before(since):
+		offset := written.Sub(time.Unix(since.Sec, int64(since.Usec)*1000)).Milliseconds()
+		return &clientRecordMismatch{issue: "before_launch", offsetMS: &offset}
+	case written.After(exit):
+		offset := written.Sub(exit).Milliseconds()
+		return &clientRecordMismatch{issue: "after_exit", offsetMS: &offset}
+	}
+	return nil
+}
+
 // Match the descriptor to Bazel's actual client record on both sides of
 // the read. The caller supplies the descriptor to preserve any fcntl lock.
-func readBazelClient(base string, lock *os.File, since startTime, exit time.Time) (string, time.Time, error) {
+func readBazelStartupFile(base string, lock *os.File) (string, bazelFileStamp, error) {
+	var zero bazelFileStamp
 	held, err := lock.Stat()
 	path := filepath.Join(base, "lock")
 	info, statErr := os.Lstat(path)
 	switch {
 	case err != nil || statErr != nil:
-		return "", time.Time{}, &clientRecordMismatch{issue: "metadata_unavailable"}
+		return "", zero, &clientRecordMismatch{issue: "metadata_unavailable"}
 	case !os.SameFile(info, held):
-		return "", time.Time{}, &clientRecordMismatch{issue: "file_changed"}
+		return "", zero, &clientRecordMismatch{issue: "file_changed"}
 	case !info.Mode().IsRegular():
-		return "", time.Time{}, &clientRecordMismatch{issue: "not_regular"}
+		return "", zero, &clientRecordMismatch{issue: "not_regular"}
 	case info.Sys().(*syscall.Stat_t).Nlink != 1:
-		return "", time.Time{}, &clientRecordMismatch{issue: "unexpected_link_count"}
-	case startTimeOf(info.ModTime()).before(since):
-		offset := info.ModTime().Sub(time.Unix(since.Sec, int64(since.Usec)*1000)).Milliseconds()
-		return "", time.Time{}, &clientRecordMismatch{issue: "before_launch", offsetMS: &offset}
-	case info.ModTime().After(exit):
-		offset := info.ModTime().Sub(exit).Milliseconds()
-		return "", time.Time{}, &clientRecordMismatch{issue: "after_exit", offsetMS: &offset}
+		return "", zero, &clientRecordMismatch{issue: "unexpected_link_count"}
 	}
-	client, ok := readBazelRecord(lock, 4096, exit)
+	stamp, stable := bazelStamp(info)
+	client, ok := readBazelRecord(lock, 4096, info.ModTime())
 	after, err := os.Lstat(path)
-	if !ok || err != nil || !os.SameFile(info, after) || info.Size() != after.Size() ||
-		info.ModTime() != after.ModTime() || after.Sys().(*syscall.Stat_t).Nlink != 1 {
-		return "", time.Time{}, checkStartupFile
+	if !stable || !stamp.matches(held) || !ok || err != nil || !stamp.matches(after) || after.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return "", zero, checkStartupFile
 	}
-	return client, info.ModTime(), nil
+	return client, stamp, nil
 }
 
-func retiredBazelEvidence(spec ports.ProcessSpec, base string, lock *os.File, since startTime) (retiredEvidence, error) {
-	var zero retiredEvidence
+func retiredBazelEvidence(spec ports.ProcessSpec, base bazelBase, lock *os.File, since startTime) (retiredEvidence, error) {
+	var evidence retiredEvidence
 	exit := spec.ClientExit.At
-	client, lastUse, err := readBazelClient(base, lock, since, exit)
+	client, stamp, err := readBazelStartupFile(base.path, lock)
 	if err != nil {
-		return zero, err
+		return evidence, err
 	}
-	dir := filepath.Join(base, "server")
+	evidence.client, evidence.lock = client, stamp
+	issue := bazelClientWindow(stamp.modified, since, exit)
+	if issue != nil && (issue.issue != "after_exit" || base.receipt.Base == "") {
+		return evidence, issue
+	}
+	dir := filepath.Join(base.path, "server")
 	server, err := os.Lstat(dir)
 	if err != nil || !server.IsDir() || server.Mode().Perm()&0077 != 0 ||
 		server.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || server.ModTime().Before(exit) {
-		return zero, &bazelRecordError{"retirement_unconfirmed", "no matching Bazel server retirement after client exit"}
+		return evidence, &bazelRecordError{"retirement_unconfirmed", "no matching Bazel server retirement after client exit"}
 	}
+	serverStamp, ok := bazelStamp(server)
+	if !ok {
+		return evidence, checkServerDir
+	}
+	evidence.server = serverStamp
 	for _, name := range []string{"server.pid.txt", "server_info.rawproto", "command_port", "request_cookie", "response_cookie"} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
-			return zero, &bazelRecordError{"server_files_present", "Bazel still has live or incomplete server records"}
+			return evidence, &bazelRecordError{"server_files_present", "Bazel still has live or incomplete server records"}
 		}
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "cmdline"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	cmdPath := filepath.Join(dir, "cmdline")
+	f, err := os.OpenFile(cmdPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return zero, checkArgvRecord
+		return evidence, checkArgvRecord
 	}
 	defer f.Close()
-	cmdline, ok := readBazelRecord(f, 256<<10, exit)
-	if !ok {
-		return zero, checkArgvRecord
+	cmd, err := f.Stat()
+	if err != nil || cmd.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return evidence, checkArgvRecord
 	}
+	commandStamp, stable := bazelStamp(cmd)
+	cmdline, ok := readBazelRecord(f, 256<<10, exit)
+	if !stable || !ok {
+		return evidence, checkArgvRecord
+	}
+	evidence.cmdline, evidence.command = cmdline, commandStamp
 	layout, err := bazelServerLayout(spec, strings.Split(cmdline, "\x00"))
 	if err != nil {
-		return zero, err
+		return evidence, err
 	}
 	actual, err := filepath.EvalSymlinks(layout.output)
-	if err != nil || actual != base || !serverRecordMatches(base, "DO_NOT_BUILD_HERE", layout.workspace) {
-		return zero, checkWorkspaceFile
+	if err != nil || actual != base.path || !serverRecordMatches(base.path, "DO_NOT_BUILD_HERE", layout.workspace) {
+		return evidence, checkWorkspaceFile
 	}
 	jobDir, err := filepath.EvalSymlinks(spec.Directory)
 	if err != nil || !relatedBazelWorkspace(jobDir, layout.workspace) {
-		return zero, &bazelRecordError{"other_workspace", "the retired server belongs to a different workspace in the builder"}
+		return evidence, &bazelRecordError{"other_workspace", "the retired server belongs to a different workspace in the builder"}
 	}
-	if !completedBazelClient(client, layout.workspace, exit) {
-		return zero, &bazelRecordError{"client_unconfirmed", "the Bazel client record does not confirm a stopped client in this workspace"}
+	record, ok := matchBazelClient(client, layout.workspace)
+	if !ok {
+		return evidence, checkClientStopped
 	}
-	return retiredEvidence{client, cmdline, lastUse, server.ModTime()}, nil
+	if issue != nil || base.receipt.Server != (bazelServerRecord{}) {
+		if err := base.receipt.verifyRetirement(since, spec.ClientExit, evidence, record.pid); err != nil {
+			return evidence, err
+		}
+	}
+	ownerBoundary := exit
+	if issue != nil {
+		// The later owner may have been born after the original exit.
+		// Comparing its birth to that exit would mistake it for PID reuse.
+		ownerBoundary = stamp.modified
+	}
+	if owner, err := record.owner(ownerBoundary); err != nil || owner != nil {
+		return evidence, checkClientStopped
+	}
+	if current, err := os.Lstat(cmdPath); err != nil || !commandStamp.matches(current) {
+		return evidence, checkArgvRecord
+	}
+	if current, err := os.Lstat(dir); err != nil || !serverStamp.matches(current) {
+		return evidence, checkServerDir
+	}
+	return evidence, nil
 }
 
-func completedBazelClient(raw, workspace string, exit time.Time) bool {
-	record, ok := matchBazelClient(raw, workspace)
-	if !ok {
-		return false
-	}
-	owner, err := record.owner(exit)
-	return err == nil && owner == nil
-}
+var checkClientStopped = &bazelRecordError{"client_unconfirmed", "the Bazel client record does not confirm a stopped client in this workspace"}
 
 // The startup file identifies the most recent client of this workspace.
 // Recognizing the record is separate from verifying that its owner exited.
@@ -375,10 +453,10 @@ func matchBazelClient(client, workspace string) (bazelClientRecord, bool) {
 }
 
 // A PID still in use can only be discounted if the kernel reports a
-// different process born after this job's client exited.
-func (c bazelClientRecord) owner(exit time.Time) (*procInfo, error) {
+// different process born after this client wrote its record or exited.
+func (c bazelClientRecord) owner(boundary time.Time) (*procInfo, error) {
 	p, err := readProc(c.pid)
-	if errors.Is(err, errNoProcess) || err == nil && startTimeOf(exit).before(p.Start) {
+	if errors.Is(err, errNoProcess) || err == nil && startTimeOf(boundary).before(p.Start) {
 		return nil, nil
 	}
 	if err != nil {

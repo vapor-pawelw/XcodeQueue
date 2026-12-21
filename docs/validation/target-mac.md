@@ -210,7 +210,7 @@ to its own servers during cleanup.
 
 ```sh
 XQ_TEST_BAZEL="$tools_dir/bazel" XQ_E2E_RACE=1 \
-  go test -race -count=1 -run '^Test(BazelIdleServer|BazelBuilderPool|XcodeBazelFailure)$' -v ./tests/e2e
+  go test -race -count=1 -timeout 15m -run '^Test(BazelIdleServer|BazelBuilderPool|BazelLaterClient|XcodeBazelFailure)$' -v ./tests/e2e
 ```
 
 The test submits `info --nofetch workspace` directly and through a local
@@ -242,6 +242,17 @@ same JVM. New workers can verify the idle server at the original exit.
 The replacement case runs a later `shutdown` client and starts another
 JVM in the same output base. Both the intervening client and the new
 server leave the block and the original job ref intact.
+
+[`TestBazelLaterClient`](../../tests/e2e/bazel_later_client_test.go)
+reproduces a successful job with a detached service in an isolated
+workspace. Another fixture client runs on the same warm JVM and replaces
+the client record. After the JVM exits naturally, `ef64175` reports
+`marked_non_java`, `no_live_candidates`, `later_or_stale_client` and
+`after_exit`. The updated CLI checks the original worker record, refuses
+while the startup byte is held and restores the original checkout on
+the guarded recheck. The test covers both the released and current
+worker. The fixture uses real Bazel and a stand-in for the Xcode service.
+Never run another client in a blocked project to reproduce this.
 
 The `retired` and `retired-wrapper` cases let the JVM exit on its own
 idle timeout. A general recovery, a stale token, a mismatched directory
@@ -513,7 +524,9 @@ verification by the exact `recheck` command from `xq status JOB`.
 | `source`, `started` | A process inherited this job's marker or was found in the builder. A warm server can predate the job. |
 | `marked_non_java` | A surviving process is not the JVM. `server_child` and `persistent_worker_flag` are clues about its role, never evidence of idleness. |
 | `later_or_stale_client` | The current startup file cannot establish which client used the output base during the job. Keep the block. |
-| `client_record_issue` | `after_exit`, `before_launch`, `file_changed`, `metadata_unavailable`, `not_regular` or `unexpected_link_count`. This identifies the failed check without sharing the file. |
+| `client_record_issue` | `after_exit`, `before_launch`, `file_changed`, `metadata_unavailable`, `not_regular` or `unexpected_link_count`. A later write stays visible even when the independent worker record matches. |
+| `worker_record` | `server_identity` includes the observed JVM and startup files. `base_identity` identifies an older worker's output directory and lock. `not_recorded` or `incomplete` cannot establish retirement after a later write. The report contains only the category. |
+| `worker_record_unconfirmed`, `retired_server_changed` | The worker's evidence could not be tied to the original job or the same retired JVM. Keep the block. |
 | `client_record_offset_ms` | Signed milliseconds from command exit for a later write or from launch for an earlier write. Sub-millisecond differences round toward zero. A write time alone cannot identify its author. |
 | `workspace_cwd`, `workspace_root`, `java_path`, `server_cmdline` | The process directory, workspace, JVM executable or launch arguments disagree with the expected layout or record. |
 | `server_pid_file`, `server_info_file`, `socket_listener` | XQ cannot match the JVM with its PID file, command endpoint record or listening socket. |
@@ -585,7 +598,9 @@ elapsed time or empty process list alone never releases the slot.
   A worker that identifies the live JVM can retain a small private
   `logs/<stored-job-id>.bazel` file on refusal. It binds the launch time,
   canonical directory and filesystem identities of that directory and
-  its lock. It contains no command arguments or server connection data.
+  its lock. New records also bind the server directory, the JVM's launch
+  file, kernel PID and start time, and the original client PID and write
+  time. The file contains no command arguments or server connection data.
 - For older jobs XQ checks the `DO_NOT_BUILD_HERE` workspace marker in
   the current user's Bazel caches. This includes nested directories used by
   [rules_xcodeproj](https://github.com/MobileNativeFoundation/rules_xcodeproj/blob/main/xcodeproj/internal/templates/runner.sh#L259).
@@ -594,7 +609,20 @@ elapsed time or empty process list alone never releases the slot.
   tools. An explicit search root restricts this lookup to the named
   directory. A matching marker alone cannot establish retirement.
 - XQ checks the saved JVM arguments, installation, workspace and last
-  client record. The client must have used that base during the job.
+  client record. An in-window client record can establish use during
+  the job. A [later client can overwrite the same file](https://github.com/bazelbuild/bazel/blob/9.0.0/src/main/cpp/blaze_util_posix.cc#L626-L667).
+  XQ then requires the original worker's private record from the interval
+  between client exit and job finalization. Cache discovery and command
+  flags alone cannot establish this binding. The registered directory and
+  lock must still have their original filesystem identities.
+- For a later write, the server directory and unchanged launch file must
+  predate the job's exit. The latest client must match that workspace
+  and have stopped. XQ checks PID reuse against the later write, since
+  the original exit can predate the new client's start. New worker
+  records also require the original JVM to have exited and the server
+  directory and launch file to match the recorded identities. With a
+  legacy location record, the entire job must have finished before the
+  later write. A partial new record cannot use the legacy path.
   The private server directory must reflect cleanup after the client's
   exit with the live [server records](https://github.com/bazelbuild/bazel/blob/9.0.0/src/main/java/com/google/devtools/build/lib/server/GrpcServerImpl.java#L459-L497)
   gone. Another client, a partial record or ambiguous evidence can prevent
