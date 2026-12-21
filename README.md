@@ -240,6 +240,9 @@ failure with `escaped_processes` and [builds that use Bazel through
 Xcode or a project script](#when-xcode-runs-bazel). A failure stays failed.
 If new evidence confirms that the original Bazel server has exited,
 the skill allows [one targeted follow-up](#after-a-live-server-exits).
+If the client file changed after exit, both the account and project skills
+require an original worker record and a matching retirement report.
+Updating the helper does not reset the attempt limit.
 XQ verifies the checkout before releasing it. Queue-wide recovery, stopping
 a daemon and changing the pause state remain operator actions.
 

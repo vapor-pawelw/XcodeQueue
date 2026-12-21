@@ -127,6 +127,8 @@ XQ can locate the original output base without build logs or symlinks. If an ear
 
 Confirm the original source, commit, command, outcome, exit code and unchanged `job.recheck_token`. Require `launch_matches=true` and `bazel_client_recorded=true`.
 
+If `client_record_issue=after_exit`, the startup file changed after the command ended. Require `output_base=retired_records_match`. Also require `worker_record` to be either `server_identity` or `base_identity`. Otherwise share the passive report and stop. A time offset, a helper's name or a cache path cannot establish retirement. The following attempt limits still apply.
+
 - With `observation=live_records_match`, only the initial plain recheck is eligible.
 - With `observation=no_live_candidates` and `output_base=retired_records_match`, use the **one** command matching the successful report. This can be the initial check or one follow-up when new evidence resolves an earlier live-server or missing-location refusal.
 - Otherwise stop. Never poll for retirement, repeat a refused retirement check or proceed with unclear attempt history.
