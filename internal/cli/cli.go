@@ -137,7 +137,7 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 	if err != nil {
 		return err
 	}
-	inspect := cmd.name == "status" && (cmd.jobRef == "" || !cmd.json)
+	inspect := cmd.freshWorker || cmd.name == "status" && (cmd.jobRef == "" || !cmd.json)
 	snapshot, err := c.currentSnapshot(ctx, q, cmd.name, inspect)
 	if err != nil {
 		return err
@@ -172,6 +172,28 @@ func (c *CLI) execute(ctx context.Context, cwd string, cmd *command, stdout, std
 	case "pause":
 		return c.pause(ctx, q, snapshot, cmd, stdout)
 	case "resume":
+		if cmd.freshWorker {
+			// Check the live builder and checkout locks before asking a
+			// deadline worker to yield. The runner rechecks at handoff.
+			if !snapshot.PausedAndIdle() {
+				return errors.New("use xq pause and wait for Ready to edit before resuming with --fresh-worker. Check xq doctor if the builder is blocked")
+			}
+			r, ok := c.worker.(interface {
+				ResumeFresh(context.Context, model.Registration, string) error
+			})
+			if !ok {
+				return errors.New("this worker does not support a fresh resume")
+			}
+			token := cmd.ifQueue
+			if token == "" {
+				token = snapshot.DispatchToken()
+			}
+			if err := r.ResumeFresh(ctx, q.reg, token); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(stdout, "Queue resumed. Check xq status for existing jobs before resubmitting.")
+			return err
+		}
 		var resumeErr error
 		if cmd.ifQueue != "" {
 			resumeErr = q.store.SetPausedIfQueue(ctx, false, cmd.ifQueue)

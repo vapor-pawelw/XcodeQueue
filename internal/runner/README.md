@@ -75,9 +75,10 @@ The blocked job retains its journal and pin until explicit recovery succeeds.
 When no dispatch is possible and no waiting deadlines remain, the worker exits
 without lingering.
 
-Recovery, pool setup and snapshot upgrades can request the worker lock. A
-cooperating worker stops taking new jobs and yields after its active slots
-finish. A suspended or older worker that retains the lock still prevents the
+Recovery, pool setup, snapshot upgrades and `resume --fresh-worker` can
+request the worker lock. A cooperating worker stops taking new jobs and
+yields after its active slots finish. A suspended or older worker that
+retains the lock still prevents the
 operation. The new owner keeps polling deadlines during registration and
 checkout verification, pool provisioning and snapshot handoff. An interrupted
 recovery hands outstanding leases to a replacement worker after releasing
@@ -88,6 +89,14 @@ After correcting the startup problem, retry `xq recover` to restart waiting
 deadlines without clearing pause. If a committed snapshot upgrade cannot start
 its compatible worker, inspect `worker.log` and use the upgraded `xq resume`
 when ready to dispatch.
+
+For `resume --fresh-worker`, both the original check and the final dispatch
+transaction require a paused, idle queue with every slot verified. When
+jobs are waiting, the invoking executable starts a worker with the inherited
+locks. After its readiness acknowledgement, the parent probes the checkout
+locks, commits resume and grants permission to dispatch. A refusal before
+resume leaves pause intact and rechecks waiting deadlines. Empty queues
+release the worker lock so the next submitter supplies the build environment.
 
 ### Required LFS paths
 

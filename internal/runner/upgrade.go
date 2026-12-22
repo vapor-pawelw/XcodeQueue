@@ -29,7 +29,7 @@ const (
 var _ ports.StateUpgrader = (*Runner)(nil)
 
 type handoffSpawner interface {
-	spawnWithLock(context.Context, model.Registration, *workerLock, *workerLock) error
+	spawnWithLock(context.Context, model.Registration, *workerLock, *workerLock, func(context.Context) error) error
 }
 
 func (r *Runner) waitForStartup(ctx context.Context, dir string) (*workerLock, error) {
@@ -57,10 +57,10 @@ func (r *Runner) waitForUpgrade(ctx context.Context, dir string) {
 	}
 }
 
-func (r *Runner) startWorker(ctx context.Context, spawner handoffSpawner, reg model.Registration, lock, startup *workerLock) error {
+func (r *Runner) startWorker(ctx context.Context, spawner handoffSpawner, reg model.Registration, lock, startup *workerLock, onReady func(context.Context) error) error {
 	startCtx, cancel := context.WithTimeout(ctx, r.opts.ActivateTimeout)
 	defer cancel()
-	return spawner.spawnWithLock(startCtx, reg, lock, startup)
+	return spawner.spawnWithLock(startCtx, reg, lock, startup, onReady)
 }
 
 func (r *Runner) lockForUpgrade(ctx context.Context, dir string) (*workerLock, error) {
@@ -169,7 +169,7 @@ func (r *Runner) UpgradeState(ctx context.Context, reg model.Registration, write
 	// The child inherits both descriptions, so the queue stays reserved and
 	// reports startup in progress until the handoff is committed or aborted.
 	rearm = false
-	activationErr := r.startWorker(context.WithoutCancel(ctx), spawner, reg, lock, startup)
+	activationErr := r.startWorker(context.WithoutCancel(ctx), spawner, reg, lock, startup, nil)
 	return activationErr, writeErr
 }
 

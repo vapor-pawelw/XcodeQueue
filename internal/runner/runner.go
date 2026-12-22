@@ -138,7 +138,7 @@ func (r *Runner) activate(ctx context.Context, reg model.Registration) error {
 	}
 	if spawner, ok := r.deps.Spawner.(handoffSpawner); ok {
 		defer lock.release()
-		return r.startWorker(ctx, spawner, reg, lock, startup)
+		return r.startWorker(ctx, spawner, reg, lock, startup, nil)
 	}
 	lock.release()
 	if r.deps.Spawner == nil {

@@ -150,6 +150,11 @@ custom choice from then on) and **Keep the Bundled xq** (forgets it). Until one 
 pressed the old path stays saved, so the choice remains offered. Any other saved
 path, and any path chosen in this version, is kept as an explicit override.
 
+Updating the app leaves a running queue worker on its previous code. The
+Resume button uses ordinary `xq resume`. To pass waiting jobs to the new
+worker, follow [Resume after updating xq](../README.md#resume-after-updating-xq)
+with the updated app's `Contents/Helpers/xq` in Terminal.
+
 The repository comes from `--repo`, `XQ_REPOSITORY` or saved preferences:
 
 ```sh

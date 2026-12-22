@@ -104,6 +104,10 @@ type Store interface {
 	// A live conditional pool upgrade that requires pause refuses resume.
 	Resume(ctx context.Context) error
 
+	// ResumeIdle clears pause only on the same idle, verified queue.
+	// A replacement worker must own the worker lock during this transition.
+	ResumeIdle(ctx context.Context, token string) error
+
 	// AcquireMaintenance checks dedicated mode, pause, verified checkout,
 	// builder health and both leases in one transaction. If any condition
 	// fails, it returns ErrMaintenanceDenied without granting ownership.

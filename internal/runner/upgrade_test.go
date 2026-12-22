@@ -17,15 +17,59 @@ import (
 )
 
 type lockHandoffSpawner struct {
-	start func(context.Context, *workerLock) error
+	beforeReady func(context.Context) error
+	start       func(context.Context, *workerLock) error
 }
 
 func (s lockHandoffSpawner) Spawn(context.Context, model.Registration) (<-chan error, error) {
 	panic("state upgrade must hand off its worker lock")
 }
 
-func (s lockHandoffSpawner) spawnWithLock(ctx context.Context, _ model.Registration, lock, _ *workerLock) error {
+func (s lockHandoffSpawner) spawnWithLock(ctx context.Context, _ model.Registration, lock, _ *workerLock, onReady func(context.Context) error) error {
+	if onReady != nil {
+		if s.beforeReady != nil {
+			if err := s.beforeReady(ctx); err != nil {
+				return err
+			}
+		}
+		if err := onReady(ctx); err != nil {
+			return err
+		}
+	}
 	return s.start(ctx, lock)
+}
+
+func TestFreshResumeRearmsDeadlineAfterLateMaintenance(t *testing.T) {
+	var offset atomic.Int64
+	h := newHarness(t, func(o *Options) {
+		o.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	})
+	if _, err := h.store.Pause(t.Context(), false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	job := h.enqueue("waiting", waitForHour)
+	owner := model.ProcessIdentity{PID: 22, GroupID: 22, StartID: "1.0"}
+	h.proc.set(func(p *fakeProcess) {
+		p.lookup = func(int) (model.ProcessIdentity, error) { return owner, nil }
+	})
+	h.r.deps.Spawner = lockHandoffSpawner{
+		// A maintenance client can take the lease after the worker
+		// lock changes hands but before startup is acknowledged.
+		beforeReady: func(ctx context.Context) error {
+			return h.store.AcquireMaintenance(ctx, model.MaintenanceLease{Token: "clean", Owner: owner})
+		},
+		start: h.serveInherited,
+	}
+	if err := h.r.ResumeFresh(t.Context(), h.reg, h.snapshot().DispatchToken()); !errors.Is(err, ports.ErrInvalidTransition) {
+		t.Fatalf("resume during maintenance: %v", err)
+	}
+	offset.Store(int64(2 * time.Hour))
+	h.waitWorkers()
+	snap := h.snapshot()
+	if !snap.Paused || snap.Maintenance == nil || snap.Maintenance.Token != "clean" ||
+		h.job(job.ID).Outcome != model.OutcomeTimedOut || h.repo.pinned(job.ID) || h.co.callList() != "" {
+		t.Fatalf("refused resume stranded a deadline or changed maintenance: %+v", snap)
+	}
 }
 
 func TestStateUpgradeHoldsActualWorkerLockThroughSpawn(t *testing.T) {

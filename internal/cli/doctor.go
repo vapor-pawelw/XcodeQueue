@@ -94,7 +94,7 @@ func (report *doctorReport) record(snapshot model.QueueSnapshot) {
 	report.CheckoutVerified = &snapshot.CheckoutVerified
 	report.Paused = &snapshot.Paused
 	report.DispatchState = snapshot.DispatchState()
-	report.ReadyToEdit = readyToEdit(snapshot)
+	report.ReadyToEdit = snapshot.PausedAndIdle()
 	report.Maintenance = snapshot.Maintenance != nil
 	queued := 0
 	for i := range snapshot.Jobs {

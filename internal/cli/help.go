@@ -92,9 +92,12 @@ active job and pause in one step, use --abort --if-active JOB. You can also
 pass --if-job TOKEN with that job's control_token from xq status JOB --json.
 A changed target leaves dispatch untouched. Check ready_to_edit in
 xq status --json before editing a builder.`},
-	{"resume", "[--if-queue TOKEN]", "Allow the worker to dispatch queued jobs.",
+	{"resume", "[--fresh-worker] [--if-queue TOKEN]", "Allow the worker to dispatch queued jobs.",
 		`Pass --if-queue TOKEN with queue_token from xq status --json to resume only
 the displayed queue. A mismatch leaves dispatch untouched.
+After updating xq, pause and wait for Ready to edit. Use --fresh-worker
+to hand queued work to this binary without cancelling or resubmitting it.
+The queue must be paused, idle and healthy. Wait deadlines still apply.
 The next submission to an empty, healthy queue starts its own worker.
 Use xq doctor to inspect a builder that remains blocked.`},
 	{"doctor", "[--bazel JOB [--bazel-output-base PATH | --bazel-search-root DIR | --probe-idle]] [--json]", "Inspect builder health and recovery diagnostics.",

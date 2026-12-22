@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -857,5 +858,32 @@ func TestSetPausedValidatesRegistrationInsideMutation(t *testing.T) {
 		if before.Paused != paused || before.DispatchToken() != token {
 			t.Fatalf("unexpected dispatch result: %+v", before)
 		}
+	}
+}
+
+func TestResumeIdleRechecksQueueInTransaction(t *testing.T) {
+	ctx := t.Context()
+	s := newStore(t, model.BuilderDedicated)
+	token := mustSnapshot(t, s).DispatchToken()
+	wantErr(t, s.ResumeIdle(ctx, token), ports.ErrInvalidTransition)
+	if _, err := s.Pause(ctx, false, at(0)); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, s.ResumeIdle(ctx, ""), ports.ErrInvalidTransition)
+	wantErr(t, s.ResumeIdle(ctx, "another-queue"), ports.ErrInvalidTransition)
+	lease := model.MaintenanceLease{Token: "clean", Owner: model.ProcessIdentity{PID: 77, GroupID: 77, StartID: "s"}}
+	if err := s.AcquireMaintenance(ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(t, s.StatePath())
+	wantErr(t, s.ResumeIdle(ctx, token), ports.ErrInvalidTransition)
+	if !bytes.Equal(before, readFile(t, s.StatePath())) {
+		t.Fatal("refusal changed the queue during maintenance")
+	}
+	if err := s.EndMaintenance(ctx, lease.Token, verified()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResumeIdle(ctx, token); err != nil || mustSnapshot(t, s).Paused {
+		t.Fatalf("idle resume: %v", err)
 	}
 }

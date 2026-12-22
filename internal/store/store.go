@@ -567,7 +567,7 @@ func (s *Store) SetPausedIfQueue(ctx context.Context, paused bool, token string)
 		_, err := s.pause(ctx, false, ports.JobTarget{}, time.Time{}, token)
 		return err
 	}
-	return s.resume(ctx, token)
+	return s.resume(ctx, token, false)
 }
 
 func checkDispatchToken(st *state, token string) error {
@@ -629,13 +629,24 @@ func (s *Store) pause(ctx context.Context, abort bool, expected ports.JobTarget,
 
 // Resume implements ports.Store.
 func (s *Store) Resume(ctx context.Context) error {
-	return s.resume(ctx, "")
+	return s.resume(ctx, "", false)
 }
 
-func (s *Store) resume(ctx context.Context, token string) error {
+// ResumeIdle checks the handoff preconditions in the dispatch transaction.
+func (s *Store) ResumeIdle(ctx context.Context, token string) error {
+	if token == "" {
+		return fmt.Errorf("%w: expected queue token is empty", ports.ErrInvalidTransition)
+	}
+	return s.resume(ctx, token, true)
+}
+
+func (s *Store) resume(ctx context.Context, token string, idleOnly bool) error {
 	return s.mutate(ctx, "resume", false, func(st *state) (*state, bool, error) {
 		if err := checkDispatchToken(st, token); err != nil {
 			return st, false, err
+		}
+		if idleOnly && !st.snap.PausedAndIdle() {
+			return st, false, fmt.Errorf("%w: the queue must still be paused, idle and verified", ports.ErrInvalidTransition)
 		}
 		if m := st.snap.Maintenance; st.snap.Paused && m != nil && m.PoolSetupLock.Inode != 0 {
 			// A paused upgrade has reserved this queue. Never wait here

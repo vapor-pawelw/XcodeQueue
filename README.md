@@ -463,6 +463,9 @@ that both spellings refer to the same single-link file. This also covers
 snapshots and restoration when other files keep the old directory in place.
 Leave tracked asset files in the builder.
 
+If an older worker is already retrying a case-only rename, follow the
+[worker update steps](#resume-after-updating-xq) to keep the original job.
+
 For an actual conflict, inspect the exact path in the builder's Git index
 with `git -C "$BUILDER" ls-files -- ":(icase,literal)$RELATIVE_PATH"`.
 Before editing the builder, run `xq pause` and wait for `ready_to_edit` in
@@ -524,6 +527,7 @@ normal dispatch. Use the same helper and repository for all checks.
 | `xq pause` | Let running jobs finish and stop dispatching new ones. |
 | `xq pause --abort --if-active job-12` | Pause and stop this job in one operation if it is still active and cancellable. |
 | `xq resume` | Resume dispatch. Resuming an empty, healthy queue leaves startup to the next submission. |
+| `xq resume --fresh-worker` | Hand a paused, idle queue to the updated executable. Keep existing job numbers, order, commits and deadlines. |
 | `xq doctor` | Inspect builder health and recovery diagnostics. |
 | `xq doctor --bazel JOB --json` | Inspect an eligible job's process block, including wrapper failures, without contacting Bazel or releasing the builder. |
 | `xq recheck job-12 --if-block TOKEN` | Ask XQ to verify one completed job that left processes behind. Use the command from `xq status job-12`. |
@@ -564,6 +568,38 @@ setting](https://webdevolutions.blob.core.windows.net/blog/pdf/insider-series-ch
 can add startup time for XIBs, storyboards and asset catalogs. It leaves
 your shell and Xcode preferences untouched. If a toolchain ignores it,
 XQ still checks for surviving processes. See the [Xcode regression and timings](docs/validation/target-mac.md#xcode-file-lists-and-interface-builder).
+
+### Resume after updating xq
+
+Replacing `xq` on disk leaves the existing worker running its previous code.
+A paused queue can still have a worker enforcing wait deadlines. If you
+manage dispatch, run the following from the affected repository with the
+updated executable. Check who paused the queue before resuming it.
+
+```sh
+xq --version
+xq status --history-limit 5
+xq pause
+xq status --history-limit 0
+```
+
+Let active jobs finish. Once the queue is paused and **Ready to edit** is
+true, run the following from a Terminal with the intended build tools.
+
+```sh
+xq resume --fresh-worker
+xq status --history-limit 5
+```
+
+XQ requests ownership between jobs. For waiting work it checks that the
+new worker is ready before clearing pause. A busy checkout, active lease,
+block or maintenance operation prevents the handoff. No process needs to
+be stopped manually. An empty queue leaves startup to the next submission.
+
+After resuming, look for **Job dispatch: enabled**. A queued or running job
+keeps its original reference. Use `xq wait JOB` to follow it. If the job
+already timed out in the queue, check that no replacement is waiting or
+active before submitting again. Use a new request ID for a new attempt.
 
 ### Snapshot checks and upgrades
 

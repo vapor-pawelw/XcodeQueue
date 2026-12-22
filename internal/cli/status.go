@@ -75,7 +75,7 @@ func toQueueStatus(snapshot model.QueueSnapshot, historyLimit *int, project func
 		Paused:         snapshot.Paused,
 		DispatchState:  snapshot.DispatchState(),
 		Builder:        toBuilderStatus(snapshot),
-		ReadyToEdit:    readyToEdit(snapshot),
+		ReadyToEdit:    snapshot.PausedAndIdle(),
 		OmittedHistory: skip,
 		Jobs:           make([]model.JobStatus, 0, len(snapshot.Jobs)-skip),
 	}
@@ -190,18 +190,6 @@ func toBuilderStatus(snapshot model.QueueSnapshot) model.BuilderStatus {
 		}
 	}
 	return builder
-}
-
-func readyToEdit(snapshot model.QueueSnapshot) bool {
-	if !snapshot.Paused || snapshot.Maintenance != nil {
-		return false
-	}
-	for _, slot := range snapshot.BuilderSlots() {
-		if !slot.CheckoutVerified || slot.Block != nil || slot.Active != nil {
-			return false
-		}
-	}
-	return true
 }
 
 func describeQueueState(out *strings.Builder, dispatch model.DispatchState, paused, ready bool) {

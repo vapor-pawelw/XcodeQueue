@@ -50,6 +50,7 @@ working directory from the client event.
 | `xq wait JOB [--timeout DURATION]` | Return the terminal outcome. A client timeout exits 124 and leaves the job queued or running. |
 | `xq cancel JOB [--if-queued] [--if-job TOKEN]` | Cancel a queued job or request cancellation of an active job. The guards require a still-queued job and a matching admission respectively. |
 | `xq pause [--if-queue TOKEN]` / `xq resume [--if-queue TOKEN]` | Pause or resume dispatch. The optional guard requires the registration from the displayed queue. |
+| `xq resume --fresh-worker [--if-queue TOKEN]` | Require paused, verified idle builders. Hand waiting work to the invoking executable after its worker acknowledges startup. Existing wait deadlines continue to apply. |
 | `xq pause --abort` | Pause and request cancellation of the only active job. Multiple active jobs require a target. |
 | `xq pause --abort --if-active JOB [--if-job TOKEN]` | Atomically pause and request cancellation of a matching active job. A refusal leaves pause and the jobs unchanged. |
 | `xq recheck JOB --if-block TOKEN [--bazel-output-base PATH \| --bazel-search-root DIR]` | Revalidate a completed job's process block and restore the corresponding checkout if verified. Preserve the job result, pause and all other blocks. |

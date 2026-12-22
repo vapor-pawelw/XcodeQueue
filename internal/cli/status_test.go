@@ -166,7 +166,7 @@ func TestMaintenancePreventsReadyToEdit(t *testing.T) {
 		Paused:           true,
 		Maintenance:      &model.MaintenanceLease{},
 	}
-	if readyToEdit(snapshot) {
+	if snapshot.PausedAndIdle() {
 		t.Fatal("builder reported ready to edit during maintenance")
 	}
 }

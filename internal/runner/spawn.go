@@ -51,7 +51,7 @@ func (s ExecSpawner) Spawn(ctx context.Context, reg model.Registration) (<-chan 
 	return exited, err
 }
 
-func (s ExecSpawner) spawnWithLock(ctx context.Context, reg model.Registration, lock, startup *workerLock) (err error) {
+func (s ExecSpawner) spawnWithLock(ctx context.Context, reg model.Registration, lock, startup *workerLock, onReady func(context.Context) error) (err error) {
 	read, ready, err := os.Pipe()
 	if err != nil {
 		return err
@@ -100,6 +100,13 @@ func (s ExecSpawner) spawnWithLock(ctx context.Context, reg model.Registration, 
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	// A fresh resume commits dispatch only after the replacement has
+	// checked its registration, while both ownership locks are held.
+	if onReady != nil {
+		if err := onReady(ctx); err != nil {
+			return err
+		}
 	}
 	n, err := permit.Write([]byte{workerPermit})
 	if n == 1 {

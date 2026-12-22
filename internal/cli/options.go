@@ -35,6 +35,7 @@ type command struct {
 	capture  bool
 	includes []string
 
+	freshWorker   bool
 	historyLimit  *int // nil includes all completed jobs.
 	bazelLocation ports.BazelLocation
 	probeIdle     bool
@@ -181,7 +182,15 @@ func parse(args []string) (command, error) {
 			cmd.ifBlock = token
 			return nil
 		})
-	case "resume", "recover":
+	case "resume":
+		flags.BoolFunc("fresh-worker", "", func(value string) error {
+			if value != "true" || cmd.freshWorker {
+				return errors.New("use --fresh-worker once without a value")
+			}
+			cmd.freshWorker = true
+			return nil
+		})
+	case "recover":
 	default:
 		return command{}, fmt.Errorf("unknown command %q. Run xq --help", cmd.name)
 	}

@@ -157,3 +157,17 @@ func (s QueueSnapshot) CanUpgradeState() bool {
 	}
 	return true
 }
+
+// PausedAndIdle requires a verified checkout in every slot. Callers must
+// also probe live checkout locks before permitting edits or a worker handoff.
+func (s QueueSnapshot) PausedAndIdle() bool {
+	if !s.Paused || s.Maintenance != nil {
+		return false
+	}
+	for _, slot := range s.BuilderSlots() {
+		if !slot.CheckoutVerified || slot.Block != nil || slot.Active != nil {
+			return false
+		}
+	}
+	return true
+}
