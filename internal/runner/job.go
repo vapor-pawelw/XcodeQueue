@@ -168,19 +168,17 @@ func (r *run) execute() (bool, error) {
 			}})
 		}
 		diag := model.Diagnostic{
-			Code: "builder_busy",
-			Message: fmt.Sprintf("The builder at %s has changes that prevent staging: %v.",
-				r.builder().Path, err),
-			Hint: fmt.Sprintf("Commit, stash or move the changes in the builder. The queue rechecks every %s.",
-				w.opts().RecheckInterval),
+			Code:    "builder_busy",
+			Message: err.Error(),
+			Hint:    "Pause the queue and wait for Ready to edit before changing the builder. Check the Git index and back up local changes outside the checkout.",
 		}
 		if !errors.Is(err, ports.ErrBuilderBusy) {
 			diag.Code = "builder_unavailable"
 			diag.Message = fmt.Sprintf("The builder at %s could not be verified before staging: %v.", r.builder().Path, err)
-			diag.Hint = fmt.Sprintf("Run xq doctor and fix the builder checkout. The queue rechecks every %s.",
-				w.opts().RecheckInterval)
+			diag.Hint = "Run xq doctor and fix the builder checkout."
 		}
 		if w.slot == 0 {
+			diag.Hint += fmt.Sprintf(" While dispatch is enabled, the queue rechecks every %s.", w.opts().RecheckInterval)
 			return true, r.requeue(diag)
 		}
 		if errors.Is(err, checkoutlock.ErrUnverified) {

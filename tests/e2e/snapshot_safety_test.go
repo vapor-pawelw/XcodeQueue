@@ -266,6 +266,9 @@ func TestSnapshotAcceptsCaseOnlyRenames(t *testing.T) {
 	f.git(f.task, "mv", "app/Sources", "app/sources-temp")
 	f.git(f.task, "mv", "app/sources-temp", "app/sources")
 	f.initQueue(f.task)
+	// Keep the old directory spelling on disk on case-insensitive volumes.
+	sibling := filepath.Join(f.builder, "app", "Sources", "local.tmp")
+	writeFile(t, sibling, "local output")
 	evidence := f.path("renamed-job.json")
 	id, _ := f.submit(f.task, []string{"--snapshot"}, fixtureArgv(
 		"read=app/version", "read=app/sources/main.txt", "record="+evidence))
@@ -275,6 +278,12 @@ func TestSnapshotAcceptsCaseOnlyRenames(t *testing.T) {
 	rec := f.record(evidence)
 	if rec.Reads["app/version"] != "v0\n" || rec.Reads["app/sources/main.txt"] != "source\n" {
 		t.Fatalf("case-only rename snapshot read unexpected files: %+v", rec.Reads)
+	}
+	if got, err := os.ReadFile(sibling); err != nil || string(got) != "local output" {
+		t.Fatalf("untracked sibling changed: %q, %v", got, err)
+	}
+	if status := f.status(); status.Builder.Health != "healthy" {
+		t.Fatalf("builder was not restored: %+v", status.Builder)
 	}
 }
 

@@ -297,6 +297,11 @@ func TestGitMainWorktreeBusyRequeue(t *testing.T) {
 	if j := findJob(snap, "job"); j.Phase != model.PhaseQueued || j.Sequence != job.Sequence || !snap.CheckoutVerified {
 		t.Fatalf("not requeued at its position: %+v", j)
 	}
+	diag := findJob(snap, "job").Diagnostic
+	if strings.Count(diag.Message, q.builder) != 1 || !strings.Contains(diag.Hint, "Ready to edit") ||
+		!strings.Contains(diag.Hint, "rechecks every 50ms") {
+		t.Fatalf("missing safe edit or retry guidance: %+v", diag)
+	}
 	if data, _ := os.ReadFile(edit); string(data) != "user edit\n" || q.head() != "refs/heads/main" {
 		t.Fatal("busy main worktree was changed")
 	}

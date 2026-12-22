@@ -68,10 +68,13 @@ func (tree worktree) checkCollisions(ctx context.Context, index indexPaths, from
 	if err != nil {
 		return err
 	}
-	probe := collisionProbe{root: tree.path, index: index, directories: make(map[string]bool), snapshot: len(tree.env) != 0}
 	fields := nulFields(diff)
 	if len(fields)%2 != 0 {
 		return fmt.Errorf("unexpected Git tree diff")
+	}
+	probe := collisionProbe{
+		root: tree.path, index: index, directories: make(map[string]bool),
+		snapshot: len(tree.env) != 0, diff: fields,
 	}
 	for i := 0; i < len(fields); i += 2 {
 		if err := ctx.Err(); err != nil {
@@ -87,7 +90,7 @@ func (tree worktree) checkCollisions(ctx context.Context, index indexPaths, from
 			}
 		}
 		if change[0] == ":000000" || (change[1] != "000000" && change[0][1:] != change[1]) {
-			if err := probe.checkTarget(ctx, name); err != nil {
+			if err := probe.checkTarget(ctx, name, change[1]); err != nil {
 				return err
 			}
 		}
@@ -100,6 +103,8 @@ type collisionProbe struct {
 	index       indexPaths
 	directories map[string]bool
 	snapshot    bool
+	diff        []string
+	renames     worktreeid.CaseFiles
 }
 
 func (probe collisionProbe) checkSubmodule(name string) error {
@@ -116,7 +121,7 @@ func (probe collisionProbe) checkSubmodule(name string) error {
 	return nil
 }
 
-func (probe collisionProbe) checkTarget(ctx context.Context, name string) error {
+func (probe *collisionProbe) checkTarget(ctx context.Context, name, mode string) error {
 	exists, err := probe.checkDirectory(path.Dir(name))
 	if err != nil || !exists {
 		return err
@@ -128,6 +133,9 @@ func (probe collisionProbe) checkTarget(ctx context.Context, name string) error 
 	}
 	if err != nil {
 		return err
+	}
+	if _, tracked := probe.index[name]; !tracked && info.Mode().IsRegular() && strings.HasPrefix(mode, "100") {
+		return probe.checkFileRename(name, info)
 	}
 	trackedPath, err := probe.trackedPath(name, info)
 	if err != nil {
@@ -157,7 +165,7 @@ func (probe collisionProbe) checkTarget(ctx context.Context, name string) error 
 	})
 }
 
-func (probe collisionProbe) checkDirectory(name string) (bool, error) {
+func (probe *collisionProbe) checkDirectory(name string) (bool, error) {
 	if name == "." {
 		return true, nil
 	}
@@ -197,7 +205,7 @@ func (probe collisionProbe) checkDirectory(name string) (bool, error) {
 	return true, nil
 }
 
-func (probe collisionProbe) trackedPath(name string, info os.FileInfo) (string, error) {
+func (probe *collisionProbe) trackedPath(name string, info os.FileInfo) (string, error) {
 	if _, tracked := probe.index[name]; tracked {
 		return name, nil
 	}
@@ -214,6 +222,41 @@ func (probe collisionProbe) trackedPath(name string, info os.FileInfo) (string, 
 		return actual, err
 	}
 	return "", err
+}
+
+// A clean index can include this file under a different spelling. Only
+// consider an actual removal and addition in the no-renames diff. Adding a
+// second spelling while retaining the first is still a conflict.
+func (probe *collisionProbe) checkFileRename(name string, info os.FileInfo) error {
+	if probe.renames == nil {
+		var added, removed []string
+		for i := 0; i < len(probe.diff); i += 2 {
+			header, file := probe.diff[i], probe.diff[i+1]
+			switch {
+			case strings.HasSuffix(header, " A"):
+				added = append(added, file)
+			case strings.HasSuffix(header, " D"):
+				removed = append(removed, file)
+			}
+		}
+		probe.renames = worktreeid.PairCaseFiles(added, removed)
+	}
+	if dir, tracked := probe.index[probe.renames[name]]; !tracked || dir {
+		return untrackedCollision(name)
+	}
+	root, err := os.OpenRoot(probe.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	same, err := probe.renames.SameEntry(root, name, info)
+	if err != nil {
+		return err
+	}
+	if !same {
+		return untrackedCollision(name)
+	}
+	return nil
 }
 
 func untrackedCollision(path string) error {

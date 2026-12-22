@@ -110,6 +110,64 @@ func TestPreflightAndStageRejectConflicts(t *testing.T) {
 	}
 }
 
+func TestCheckoutCaseOnlyRenames(t *testing.T) {
+	const oldAsset = "Icons.xcassets/giftCoin.imageset/Contents.json"
+	const newAsset = "Icons.xcassets/GiftCoin.imageset/Contents.json"
+	for _, sibling := range []bool{false, true} {
+		t.Run(fmt.Sprintf("untracked-sibling=%t", sibling), func(t *testing.T) {
+			f := newFixture(t, model.BuilderDedicated)
+			writeFile(t, f.builder.Path, oldAsset, "original asset")
+			writeFile(t, f.builder.Path, "Header.h", "original header")
+			git(t, f.builder.Path, "add", "--", oldAsset, "Header.h")
+			git(t, f.builder.Path, "commit", "-qm", "builder inputs")
+			if sibling {
+				// Git can retain the original directory spelling through a
+				// switch when there are generated files in that directory.
+				writeFile(t, f.builder.Path, "Icons.xcassets/giftCoin.imageset/local.tmp", "keep")
+			}
+			writeFile(t, f.task, newAsset, "new asset")
+			writeFile(t, f.task, "header.h", "new header")
+			git(t, f.task, "add", "--", newAsset, "header.h")
+			git(t, f.task, "commit", "-qm", "new spelling")
+			f.target = git(t, f.task, "rev-parse", "HEAD")
+
+			saved := f.stage(t)
+			assertFile(t, f.builder.Path, newAsset, "new asset")
+			assertFile(t, f.builder.Path, "header.h", "new header")
+			if err := f.checkout.Restore(t.Context(), f.builder, f.target, saved); err != nil {
+				t.Fatal(err)
+			}
+			if got := fixtureHead(t, f.builder.Path); got != saved {
+				t.Fatalf("restored checkout = %+v, want %+v", got, saved)
+			}
+			assertFile(t, f.builder.Path, oldAsset, "original asset")
+			assertFile(t, f.builder.Path, "Header.h", "original header")
+			if sibling {
+				assertFile(t, f.builder.Path, "Icons.xcassets/giftCoin.imageset/local.tmp", "keep")
+			}
+			f.assertTaskUnchanged(t)
+		})
+	}
+}
+
+func TestCheckoutRejectsSecondSpellingOfRetainedFile(t *testing.T) {
+	f := newFixture(t, model.BuilderDedicated)
+	if _, err := os.Lstat(filepath.Join(f.builder.Path, "BASE.txt")); errors.Is(err, os.ErrNotExist) {
+		t.Skip("case-sensitive checkout")
+	}
+	// Construct a tree carrying both spellings without checking it out.
+	blob := git(t, f.task, "rev-parse", "HEAD:staged-only.txt")
+	git(t, f.task, "-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", "100644", blob, "BASE.txt")
+	git(t, f.task, "commit", "-qm", "retain base.txt and add BASE.txt")
+	target := git(t, f.task, "rev-parse", "HEAD")
+	before := captureBuilder(t, f.builder.Path, "base.txt")
+	_, err := f.checkout.Preflight(t.Context(), f.builder, target)
+	assertError(t, err, ports.ErrBuilderBusy, "BASE.txt")
+	if got := captureBuilder(t, f.builder.Path, "base.txt"); got != before {
+		t.Fatalf("changed builder: got %+v, want %+v", got, before)
+	}
+}
+
 func TestRestoreBlocksMovedBranch(t *testing.T) {
 	f := newFixture(t, model.BuilderMain)
 	saved := f.stage(t)

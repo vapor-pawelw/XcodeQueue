@@ -450,6 +450,27 @@ registration.
   queue and wait for `ready_to_edit` in `xq status --json` before editing there.
   Resume the queue when the worktree is clean and available again.
 
+### When a job reports `builder_busy`
+
+XQ stopped before running the command to protect files in the builder.
+A single builder keeps the job in line and retries every five seconds while
+dispatch is enabled. Its wait deadline still applies. Check `xq status JOB`
+before submitting another copy.
+
+On a case-insensitive volume a commit can rename `Icons/star.imageset` to
+`Icons/Star.imageset`. XQ checks the removed and added Git paths and verifies
+that both spellings refer to the same single-link file. This also covers
+snapshots and restoration when other files keep the old directory in place.
+Leave tracked asset files in the builder.
+
+For an actual conflict, inspect the exact path in the builder's Git index
+with `git -C "$BUILDER" ls-files -- ":(icase,literal)$RELATIVE_PATH"`.
+Before editing the builder, run `xq pause` and wait for `ready_to_edit` in
+`xq status --json`. Back up local changes. If you confirm a separate untracked
+or ignored file is in the way, move only that file outside the checkout.
+Resume with `xq resume` when the builder is ready. Avoid blanket cleanup
+and forced checkouts.
+
 ### Job references and retries
 
 Save the reference printed by `xq run` to check or follow a specific job

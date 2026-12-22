@@ -338,7 +338,9 @@ func (c snapshotCapture) verifyRemovedPaths(ctx context.Context, commit string, 
 	if err != nil {
 		return err
 	}
-	for _, name := range snapshotRecords(raw) {
+	removed := snapshotRecords(raw)
+	renames := worktreeid.PairCaseFiles(removed, names)
+	for _, name := range removed {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -350,7 +352,7 @@ func (c snapshotCapture) verifyRemovedPaths(ctx context.Context, commit string, 
 			// Its captured descendants already verified the directory.
 			continue
 		}
-		if err := c.verifyRemovedPath(name, names, entries); err != nil {
+		if err := c.verifyRemovedPath(name, names, entries, renames); err != nil {
 			return fmt.Errorf("verify removed snapshot input %q: %w", name, err)
 		}
 	}
@@ -363,7 +365,7 @@ func hasSnapshotDescendants(names []string, name string) bool {
 	return next < len(names) && strings.HasPrefix(names[next], prefix)
 }
 
-func (c snapshotCapture) verifyRemovedPath(name string, names []string, entries map[string]snapshotEntry) error {
+func (c snapshotCapture) verifyRemovedPath(name string, names []string, entries map[string]snapshotEntry, renames worktreeid.CaseFiles) error {
 	dir := ""
 	for component := range strings.SplitSeq(path.Dir(name), "/") {
 		if component == "." {
@@ -400,13 +402,18 @@ func (c snapshotCapture) verifyRemovedPath(name string, names []string, entries 
 		return nil
 	case err != nil:
 		return err
-	default:
-		retained, err := c.retainedCaseAlias(name, info, names, entries)
-		if err != nil || retained {
-			return err
-		}
-		return errors.New("path reappeared in the builder")
 	}
+	var retained bool
+	if info.Mode().IsRegular() {
+		// The target spelling has already passed byte and mode checks.
+		retained, err = renames.SameEntry(c.root, name, info)
+	} else {
+		retained, err = c.retainedCaseAlias(name, info, names, entries)
+	}
+	if err != nil || retained {
+		return err
+	}
+	return errors.New("path reappeared in the builder")
 }
 
 // On case-insensitive filesystems the discarded spelling of a case-only
